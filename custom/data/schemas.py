@@ -1,4 +1,4 @@
-"""Pydantic v2 data contracts for the Fincept Futures AI & Whale Terminal data layer.
+"""Pydantic v2 data contracts for the Asteria AI & Whale Terminal data layer.
 
 All market, orderbook, technical indicator, Hyperliquid whale positioning, whale
 role/delta events, real-time WebSocket tick windows, historical funding points, and

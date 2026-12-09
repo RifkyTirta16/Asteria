@@ -1,4 +1,4 @@
-"""Offline & live walk-forward research modules for Fincept Futures."""
+"""Offline & live walk-forward research modules for Asteria."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Bloomberg-style Rich Terminal UI for Fincept Futures AI & Whale Terminal.
+"""Bloomberg-style Rich Terminal UI for Asteria AI & Whale Terminal.
 
 Run with ONE command:
     .venv/bin/python -m custom.cli
@@ -296,7 +296,7 @@ def _build_header_panel(
     )
 
     line1 = (
-        f"[bold bright_white]FINCEPT FUTURES AI & WHALE TERMINAL[/bold bright_white]  "
+        f"[bold bright_white]ASTERIA AI & WHALE TERMINAL[/bold bright_white]  "
         f"[dim]|[/dim]  [cyan]{ts_str}[/cyan]  "
         f"[dim]|[/dim]  [bold black on yellow] PAPER ONLY (NO LIVE EXECUTION) [/bold black on yellow]"
     )
@@ -1115,7 +1115,7 @@ def render_backtest_report(console: Console, report: BacktestReport) -> None:
     ret_color = "bold green" if overall.net_return_pct >= 0.0 else "bold red"
 
     header_line1 = (
-        f"[bold bright_white]FINCEPT FUTURES WALK-FORWARD BACKTEST[/bold bright_white]  "
+        f"[bold bright_white]ASTERIA WALK-FORWARD BACKTEST[/bold bright_white]  "
         f"[dim]|[/dim]  [cyan]{','.join(report.symbols)}[/cyan]  "
         f"[dim]|[/dim]  [bold magenta]{report.strategy_profile}[/bold magenta] (trail={report.trailing_stop_enabled})  "
         f"[dim]|[/dim]  [bold black on yellow] ZERO-LOOKAHEAD ({report.days}d, "
@@ -1275,7 +1275,7 @@ def render_backtest_comparison(
     """Render side-by-side comparison of baseline_legacy vs regime_filtered backtest reports."""
     compact = console.width < WIDE_LAYOUT_MIN_WIDTH
     header_line1 = (
-        f"[bold bright_white]FINCEPT FUTURES STRATEGY COMPARISON[/bold bright_white]  "
+        f"[bold bright_white]ASTERIA STRATEGY COMPARISON[/bold bright_white]  "
         f"[dim]|[/dim]  [cyan]{','.join(regime.symbols)}[/cyan]  "
         f"[dim]|[/dim]  [bold black on yellow] {regime.days}d WALK-FORWARD (ZERO LOOKAHEAD) [/bold black on yellow]"
     )
@@ -1750,7 +1750,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m custom.cli",
         description=(
-            "Fincept Futures AI & Whale Terminal — Bloomberg-style Crypto Perpetuals "
+            "Asteria — Bloomberg-style Crypto Perpetuals "
             "CLI Dashboard, Live WebSocket Stream, & Walk-Forward Backtester (PAPER ONLY)."
         ),
     )

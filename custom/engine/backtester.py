@@ -1,4 +1,4 @@
-"""Honest Walk-Forward Out-of-Sample Backtester for Fincept Futures AI & Whale Terminal.
+"""Honest Walk-Forward Out-of-Sample Backtester for Asteria AI & Whale Terminal.
 
 STRICT INTEGRITY GUARANTEES:
 - Zero lookahead: at bar `i` (open timestamp `t_i`, closing at `t_i + 1h`),

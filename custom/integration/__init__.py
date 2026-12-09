@@ -1,4 +1,4 @@
-"""Integration bridges between Fincept Futures Custom Engine and FinceptTerminal.
+"""Integration bridges between the Asteria custom engine and FinceptTerminal.
 
 Attributes are resolved lazily (PEP 562) so `python -m custom.integration.mcp_server`
 and `python -m custom.integration.finagent_bridge` do not trigger runpy's

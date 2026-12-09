@@ -1,4 +1,4 @@
-"""Shared pytest configuration and fixtures for Fincept Futures AI & Whale Terminal."""
+"""Shared pytest configuration and fixtures for Asteria AI & Whale Terminal."""
 
 from __future__ import annotations
 

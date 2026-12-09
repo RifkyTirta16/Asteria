@@ -1,4 +1,4 @@
-"""MCP JSON-RPC 2.0 stdio server exposing Fincept Futures tools.
+"""MCP JSON-RPC 2.0 stdio server exposing Asteria tools.
 
 Follows MCP 2024-11-05 newline-delimited JSON-RPC over stdin/stdout:
 - stdout is reserved exclusively for JSON-RPC responses (UTF-8, strict JSON).
@@ -27,7 +27,7 @@ from custom.engine.paper_trader import PAPER_TRADING_ONLY, PaperTrader
 from custom.engine.risk_gate import RiskGate
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
-SERVER_NAME = "fincept-futures-custom-mcp"
+SERVER_NAME = "asteria-custom-mcp"
 SERVER_VERSION = "1.0.0"
 
 _JSONRPC_INVALID_REQUEST = -32600

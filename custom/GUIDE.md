@@ -1,6 +1,6 @@
-# Fincept Futures AI & Whale Terminal — Panduan Teknis, Arsitektur & Debugging (MVP)
+# Asteria — Panduan Teknis, Arsitektur & Debugging (MVP)
 
-Dokumen ini adalah peta lengkap untuk membaca, melacak, men-debug secara manual, dan mengevaluasi secara kritis seluruh kode **Fincept Futures AI & Whale Terminal** di direktori `custom/`.
+Dokumen ini adalah peta lengkap untuk membaca, melacak, men-debug secara manual, dan mengevaluasi secara kritis seluruh kode **Asteria** di direktori `custom/`.
 
 > **STATUS KEAMANAN MVP (`PAPER TRADING ONLY`)**
 > - Proyek ini **100% simulasi paper trading** (`PAPER_TRADING_ONLY = True`).
@@ -95,7 +95,7 @@ Agar tidak terjadi kesalahan skala 100x saat debugging atau ekstensi:
 
 ## 2. Perintah Lengkap Menjalankan Dashboard, Paper Trade, & Tests
 
-Semua perintah dijalankan dari root proyek `/home/jarvis/fincept-futures` menggunakan Python terisolasi `.venv/bin/python` (jangan gunakan `pip` global).
+Semua perintah dijalankan dari root workspace menggunakan Python terisolasi `.venv/bin/python` (jangan gunakan `pip` global).
 
 ### A. Konfigurasi Opsional `.env`
 Terminal berjalan langsung **tanpa `.env` dan tanpa API key** (menggunakan mode `deterministic_fallback` + data live Hyperliquid). Untuk mengaktifkan BYOK LLM atau Etherscan V2:

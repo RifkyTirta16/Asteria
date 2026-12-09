@@ -317,7 +317,7 @@ def dispatch_finagent_payload(
 
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        description="FinceptTerminal-compatible stdin/stream bridge for Fincept Futures custom agents."
+        description="FinceptTerminal-compatible stdin/stream bridge for Asteria custom agents."
     )
     parser.add_argument("--stdin", action="store_true", help="Read JSON request payload from stdin.")
     parser.add_argument("--stream", action="store_true", help="Emit THINKING:/TOKEN:/DONE: stream lines.")

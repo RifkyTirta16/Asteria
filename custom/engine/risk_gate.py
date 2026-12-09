@@ -1,4 +1,4 @@
-"""Hardcoded deterministic risk engine for Fincept Futures AI & Whale Terminal.
+"""Hardcoded deterministic risk engine for Asteria AI & Whale Terminal.
 
 NON-NEGOTIABLE DESIGN RULE:
 - Zero LLM calls, zero network calls, zero probabilistic overrides.

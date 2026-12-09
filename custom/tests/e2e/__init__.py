@@ -1,1 +1,1 @@
-"""Opaque-box 4-tier E2E test suite for Fincept Futures (`custom/`)."""
+"""Opaque-box 4-tier E2E test suite for Asteria (`custom/`)."""

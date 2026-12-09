@@ -1,1 +1,1 @@
-"""Test suite for Fincept Futures AI & Whale Terminal."""
+"""Test suite for Asteria AI & Whale Terminal."""

@@ -1,4 +1,4 @@
-"""Local SQLite Paper Trading Simulator for Fincept Futures AI & Whale Terminal.
+"""Local SQLite Paper Trading Simulator for Asteria AI & Whale Terminal.
 
 STRICTLY PAPER TRADING ONLY:
 - `PAPER_TRADING_ONLY = True`

@@ -1,9 +1,8 @@
-# Project Handoff — Fincept Futures AI & Whale Terminal
+# Asteria — Project Handoff
 
 ## Workspace & Repo Layout
-- Root workspace: `/home/jarvis/fincept-futures`
-- Upstream cloned repo: `/home/jarvis/fincept-futures/FinceptTerminal` (FinceptTerminal v4.0.1, C++20/Qt6 UI + embedded Python scripts)
-- Custom code directory: `/home/jarvis/fincept-futures/custom/` (isolated here so upstream stays clean and easy to integrate)
+- `FinceptTerminal/`: bundled FinceptTerminal source (C++20/Qt6 UI + embedded Python scripts), stored directly in this repository.
+- `custom/`: Asteria-specific modules for data collection, analysis, risk controls, paper trading, and integrations.
 
 ## Key Verified Findings from FinceptTerminal
 1. **Native Hyperliquid C++ code:** `FinceptTerminal/fincept-qt/src/trading/exchanges/hyperliquid/`
@@ -11,7 +10,7 @@
 3. **AI Agent Config System (JSON-driven):** `FinceptTerminal/fincept-qt/scripts/agents/finagent_core/configs/`
    - Note: default `trading_agent.json` is US-equities only (`yfinance`, shares, earnings). We are building Crypto Perpetuals / Futures equivalents modeled after its strict structured-output & risk-discipline philosophy.
 4. **Local Machine Environment:**
-   - OS: Linux, Python `3.14.8` (`httpx`, `requests`, `aiohttp`, `pandas`, `numpy`, `websockets` available; create an isolated `.venv` inside `/home/jarvis/fincept-futures/.venv` for any extra packages like `pytest`, `rich`, `pydantic`).
+   - Use an isolated `.venv` in the workspace for Python dependencies such as `pytest`, `rich`, and `pydantic`.
    - `cmake`, `ninja`, and `Qt 6.8.3` are **NOT installed** yet — do **NOT** attempt a full C++/Qt6 compile in Phase 1. Focus on a rock-solid, tested, runnable Python core + terminal UI first, keeping schemas compatible with `finagent_core` / `fincept_mcp` for later GUI integration.
 
 ## Non-Negotiable Engineering Rules

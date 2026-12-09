@@ -1,10 +1,10 @@
-# Fincept Futures AI & Whale Terminal
+# Asteria — AI & Whale Terminal
 
-Custom financial terminal & AI futures trading project built on top of **FinceptTerminal**, tailored specifically for **Crypto Futures / Perpetuals** and **On-Chain Whale & Wallet Tracking**.
+Asteria is a financial terminal and AI-assisted research project focused on **Crypto Futures / Perpetuals** and **On-Chain Whale & Wallet Tracking**. Its source tree includes FinceptTerminal alongside Asteria's custom modules; both are stored directly in this repository.
 
 ## Struktur Direktori
-- `FinceptTerminal/` — Source code utama FinceptTerminal (C++20 / Qt6 UI & Trading Engine + Python Agents, Data Connectors, & MCP).
-- `custom/` *(rencana)* — Modul tambahan khusus kita (On-Chain Etherscan/Hyperliquid Whale Tracker, Komite AI Futures, & Custom Strategies).
+- `FinceptTerminal/` — Source code FinceptTerminal (C++20 / Qt6 UI & Trading Engine + Python Agents, Data Connectors, & MCP), included as regular project files.
+- `custom/` — Modul Asteria (On-Chain Etherscan/Hyperliquid Whale Tracker, Komite AI Futures, & Custom Strategies).
 
 ## Fokus Kustomisasi Kita
 1. **Crypto Futures & Perpetuals Core**: Fokus eksekusi & analisa derivatif (*Funding Rate, Open Interest, Liquidations, Orderbook Imbalance*).
