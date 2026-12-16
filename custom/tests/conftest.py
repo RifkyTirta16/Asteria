@@ -27,3 +27,5 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "live: tests that call real external public APIs (Hyperliquid).",
     )
+    if hasattr(config.option, "asyncio_mode"):
+        config.option.asyncio_mode = "auto"

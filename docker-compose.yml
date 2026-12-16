@@ -1,0 +1,82 @@
+# docker-compose.yml — Asteria pengembangan lokal (full-stack, SQLite + Redis)
+# Gunakan: docker compose up -d --build
+# Frontend Next.js meneruskan /api/*, /healthz, /readyz -> http://backend:8000.
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: custom/api/Dockerfile.backend
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - DATABASE_URL=sqlite+aiosqlite:///./data/asteria_storage.db
+      - REDIS_URL=redis://redis:6379/0
+      - PAPER_TRADING_ONLY=True
+      - LIVE_EXECUTION_HARD_DISABLED=True
+      - COOKIE_SECURE=false
+      - CORS_ORIGINS=http://localhost:3000
+      - LOG_LEVEL=DEBUG
+      - ASTERIA_MASTER_KEY=${ASTERIA_MASTER_KEY:-MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXZ4eHc=}
+      - API_JWT_SECRET=${API_JWT_SECRET:-dev-jwt-secret-do-not-use-in-production}
+    volumes:
+      - ./custom:/app/custom:ro
+      - ./data:/app/data
+    depends_on:
+      - redis
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  ingestor:
+    build:
+      context: .
+      dockerfile: custom/workers/Dockerfile.ingestor
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - DATABASE_URL=sqlite+aiosqlite:///./data/asteria_storage.db
+      - REDIS_URL=redis://redis:6379/0
+      - SYMBOLS=BTC,ETH,SOL
+      - COLLECTION_INTERVAL_SECONDS=30
+    volumes:
+      - ./custom:/app/custom:ro
+      - ./data:/app/data
+    depends_on:
+      - redis
+      - backend
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    ports:
+      - "6379:6379"
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./web
+      dockerfile: Dockerfile.frontend
+    environment:
+      - BACKEND_INTERNAL_URL=http://backend:8000
+      - NEXT_PUBLIC_API_URL=
+      - NEXT_PUBLIC_WS_URL=ws://localhost:8000
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+
+volumes:
+  redisdata:

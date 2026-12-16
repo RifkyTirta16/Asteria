@@ -1,0 +1,121 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: asteria
+          POSTGRES_PASSWORD: asteria
+          POSTGRES_DB: asteria
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U asteria -d asteria"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r custom/requirements.txt
+
+      - name: Static AST & Safety Guard Audit
+        run: |
+          python - <<'PY'
+          import ast, pathlib, sys
+          from custom.engine.paper_trader import PAPER_TRADING_ONLY
+          from custom.engine.copilot import PAPER_COPILOT_ONLY, LIVE_EXECUTION_HARD_DISABLED
+
+          assert PAPER_TRADING_ONLY is True
+          assert PAPER_COPILOT_ONLY is True
+          assert LIVE_EXECUTION_HARD_DISABLED is True
+
+          root = pathlib.Path("custom")
+          errors = []
+          for py in sorted(root.rglob("*.py")):
+              if "tests" in py.parts or "__pycache__" in py.parts or "migrations" in py.parts:
+                  continue
+              tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+              for node in ast.walk(tree):
+                  if isinstance(node, ast.ExceptHandler):
+                      is_bare = node.type is None
+                      is_silent = len(node.body) == 1 and isinstance(node.body[0], ast.Pass)
+                      if is_bare or is_silent:
+                          errors.append(f"{py}:{node.lineno}: bare/silent except")
+                  if isinstance(node, ast.ClassDef):
+                      bases = [ast.unparse(b) for b in node.bases]
+                      if any(b.endswith("BaseModel") for b in bases):
+                          if "allow_inf_nan=False" not in ast.unparse(node) and not any("StrictBaseModel" in b for b in bases):
+                              errors.append(f"{py}:{node.lineno}: {node.name} missing allow_inf_nan=False")
+          if errors:
+              print("\n".join(errors))
+              sys.exit(1)
+          print("AST & paper-only safety audit PASSED.")
+          PY
+
+      - name: Run offline test suite
+        env:
+          DATABASE_URL: sqlite+aiosqlite:///:memory:
+          ASTERIA_MASTER_KEY: ${{ secrets.ASTERIA_MASTER_KEY || 'MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXZ4eHc=' }}
+          REDIS_URL: ""
+        run: |
+          python -m pytest custom/tests/ --ignore=custom/tests/e2e --ignore=custom/tests/test_live_hyperliquid.py -q
+
+      - name: Alembic migration check
+        env:
+          DATABASE_URL: postgresql+asyncpg://asteria:asteria@localhost:5432/asteria
+        run: |
+          python -m alembic upgrade head
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install frontend deps
+        working-directory: web
+        run: npm ci
+
+      - name: TypeScript check
+        working-directory: web
+        run: npm run typecheck
+
+      - name: Lint
+        working-directory: web
+        run: npm run lint
+
+      - name: Build
+        working-directory: web
+        run: npm run build

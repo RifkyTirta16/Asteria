@@ -33,7 +33,10 @@ from custom.data.schemas import (
     OrderbookSummary,
     PerpMarketData,
     TimeframeIndicators,
+    WhalePosition,
+    WhaleWalletSnapshot,
 )
+from custom.data.snapshot_store import SnapshotStore
 from custom.engine.ai_desk import AITradingDesk
 from custom.engine.models import (
     BacktestBarDecisionRecord,
@@ -329,6 +332,8 @@ class WalkForwardBacktester:
         close_open_at_end: bool = True,
         strategy_profile: StrategyProfileLiteral = "regime_filtered",
         enable_trailing_stop: Optional[bool] = None,
+        snapshot_store: Optional[SnapshotStore] = None,
+        snapshot_staleness_ms: Optional[int] = None,
     ) -> None:
         if not math.isfinite(initial_balance_usd) or initial_balance_usd <= 0.0:
             raise ValueError(f"initial_balance_usd must be finite and > 0, got {initial_balance_usd}")
@@ -342,10 +347,16 @@ class WalkForwardBacktester:
             raise ValueError(f"train_ratio must be in [0.1, 0.9], got {train_ratio}")
         if warmup_bars < 50:
             raise ValueError(f"warmup_bars must be >= 50 so EMA-50 & ATR-14 are valid, got {warmup_bars}")
-        if strategy_profile not in ("regime_filtered", "baseline_legacy"):
+        if strategy_profile not in ("regime_filtered", "baseline_legacy", "range_mean_reversion"):
             raise ValueError(
-                f"Unsupported strategy_profile={strategy_profile!r}; expected 'regime_filtered' or 'baseline_legacy'."
+                f"Unsupported strategy_profile={strategy_profile!r}; expected 'regime_filtered', 'baseline_legacy', or 'range_mean_reversion'."
             )
+        if snapshot_store is not None and not isinstance(snapshot_store, SnapshotStore):
+            raise TypeError("snapshot_store must be a SnapshotStore instance.")
+        if snapshot_staleness_ms is not None and (
+            not math.isfinite(snapshot_staleness_ms) or snapshot_staleness_ms <= 0.0
+        ):
+            raise ValueError(f"snapshot_staleness_ms must be a positive number or None, got {snapshot_staleness_ms!r}")
 
         self.risk_config: RiskConfig = risk_config if risk_config is not None else RiskConfig()
         self.initial_balance_usd: float = float(initial_balance_usd)
@@ -361,6 +372,94 @@ class WalkForwardBacktester:
             if enable_trailing_stop is None
             else bool(enable_trailing_stop)
         )
+        self.snapshot_store: Optional[SnapshotStore] = snapshot_store
+        self.snapshot_staleness_ms: Optional[int] = (
+            None if snapshot_staleness_ms is None else int(snapshot_staleness_ms)
+        )
+
+    def _replay_snapshot_store(
+        self,
+        snapshot: MarketWhaleSnapshot,
+        markets_now: dict[str, PerpMarketData],
+        bar_close_dt: datetime,
+    ) -> None:
+        """Overlay real L2 orderbook & latest whale state from `self.snapshot_store`.
+
+        Strict zero-lookahead: only snapshots recorded at or before this bar's close
+        (`timestamp_ms <= bar_close_ms`) are used. A staleness cap (if configured) skips
+        basi snapshots so the backtest never relies on outdated whale/L2 state. Store or
+        query errors degrade honestly into `snapshot.warnings` instead of fabricating data
+        or aborting the backtest.
+        """
+        if self.snapshot_store is None:
+            return
+        bar_close_ms = int(bar_close_dt.timestamp() * 1000)
+        staleness_ms = self.snapshot_staleness_ms
+
+        # --- Latest L2 orderbook per symbol (at or before bar close) ---
+        for sym, market in list(markets_now.items()):
+            try:
+                rows = self.snapshot_store.query_l2_snapshots(symbol=sym, as_of_ms=bar_close_ms)
+            except Exception as exc:
+                snapshot.warnings.append(
+                    f"snapshot_store L2 query failed for {sym}: {exc}"
+                )
+                continue
+            if not rows:
+                continue
+            row = rows[0]
+            try:
+                row_ts = int(row["timestamp_ms"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if staleness_ms is not None and (bar_close_ms - row_ts) > staleness_ms:
+                continue
+            try:
+                best_bid = float(row["best_bid"])
+                best_ask = float(row["best_ask"])
+                market.orderbook = OrderbookSummary(
+                    best_bid=best_bid,
+                    best_ask=best_ask,
+                    mid_price=(best_bid + best_ask) / 2.0,
+                    spread_bps=float(row["spread_bps"]),
+                    bid_notional_top_n=float(row["bid_depth_usd"]),
+                    ask_notional_top_n=float(row["ask_depth_usd"]),
+                    imbalance_ratio=float(row["imbalance_ratio"]),
+                    levels=10,
+                )
+            except (KeyError, TypeError, ValueError) as exc:
+                snapshot.warnings.append(
+                    f"snapshot_store L2 row malformed for {sym}: {exc}"
+                )
+
+        # --- Latest whale state per wallet (at or before bar close) ---
+        try:
+            whale_rows = self.snapshot_store.query_whale_snapshots_at(as_of_ms=bar_close_ms)
+        except Exception as exc:
+            snapshot.warnings.append(f"snapshot_store whale query failed: {exc}")
+            whale_rows = []
+        whales: list[WhaleWalletSnapshot] = []
+        for row in whale_rows:
+            try:
+                positions: list[WhalePosition] = []
+                for p in json.loads(row["positions_json"] or "[]"):
+                    positions.append(WhalePosition(**p))
+                whales.append(
+                    WhaleWalletSnapshot(
+                        wallet=str(row["address"]),
+                        label=str(row["label"]),
+                        wallet_type=str(row["wallet_type"]),
+                        account_value_usd=float(row["account_value_usd"]),
+                        total_notional_usd=float(row["total_notional_usd"]),
+                        withdrawable_usd=float(row["withdrawable_usd"]),
+                        positions=positions,
+                        fetch_error=row["fetch_error"],
+                    )
+                )
+            except (KeyError, TypeError, ValueError) as exc:
+                snapshot.warnings.append(f"snapshot_store whale row malformed: {exc}")
+        snapshot.whales = whales
+
 
     def run(
         self,
@@ -639,6 +738,12 @@ class WalkForwardBacktester:
                         ),
                         warnings=[],
                     )
+
+                    # 3b) Optional point-in-time L2 & whale replay from the persistent
+                    # snapshot store. Strict zero-lookahead: only snapshots recorded at or
+                    # before this bar's close are used; a staleness cap (if configured) skips
+                    # basi snapshots so the backtest never relies on outdated whale/L2 state.
+                    self._replay_snapshot_store(snapshot, markets_now, bar_close_dt)
 
                     # Evaluate symbols sequentially, refreshing live account state after each open
                     for sym in target_symbols:

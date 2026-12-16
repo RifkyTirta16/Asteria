@@ -1,0 +1,98 @@
+# docker-compose.prod.yml — Asteria produksi (full-stack PostgreSQL + Redis)
+# Gunakan: docker compose -f docker-compose.prod.yml up -d --build
+# Wajib di .env produksi: ASTERIA_MASTER_KEY (32B base64), API_JWT_SECRET, PG_PASSWORD, CORS_ORIGINS
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: asteria
+      POSTGRES_USER: asteria
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_password
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U asteria -d asteria"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    secrets:
+      - pg_password
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: custom/api/Dockerfile.backend
+    env_file:
+      - .env
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://asteria:${PG_PASSWORD}@postgres:5432/asteria
+      - REDIS_URL=redis://redis:6379/0
+      - PAPER_TRADING_ONLY=True
+      - LIVE_EXECUTION_HARD_DISABLED=True
+      - COOKIE_SECURE=true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  ingestor:
+    build:
+      context: .
+      dockerfile: custom/workers/Dockerfile.ingestor
+    env_file:
+      - .env
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://asteria:${PG_PASSWORD}@postgres:5432/asteria
+      - REDIS_URL=redis://redis:6379/0
+      - SYMBOLS=BTC,ETH,SOL
+      - COLLECTION_INTERVAL_SECONDS=30
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./web
+      dockerfile: Dockerfile.frontend
+    environment:
+      - BACKEND_INTERNAL_URL=http://backend:8000
+      - NEXT_PUBLIC_API_URL=
+      - NEXT_PUBLIC_WS_URL=${NEXT_PUBLIC_WS_URL:-wss://localhost:8000}
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
+
+secrets:
+  pg_password:
+    file: ./secrets/pg_password.txt

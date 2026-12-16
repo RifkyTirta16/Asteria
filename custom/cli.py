@@ -20,6 +20,7 @@ import argparse
 import json
 import math
 import os
+import signal
 import sys
 import time
 from datetime import datetime, timezone
@@ -43,12 +44,14 @@ from custom.data.hyperliquid import (
     TimeframeLiteral,
 )
 from custom.data.schemas import (
+    L2BookSnapshotRecord,
     MarketWhaleSnapshot,
     PerpMarketData,
     TickPriceWindow,
     TimeframeIndicators,
     WhaleWalletSnapshot,
 )
+from custom.data.snapshot_store import SnapshotStore
 from custom.data.ws_feed import (
     HyperliquidWebSocketError,
     HyperliquidWebSocketFeed,
@@ -1916,6 +1919,33 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Override SQLite paper trading DB path (default: PAPER_DB_PATH env or custom/paper_trading.db).",
     )
     parser.add_argument(
+        "--snapshot-db",
+        type=str,
+        default="custom/snapshots.db",
+        metavar="PATH",
+        help="SQLite snapshot store path for --watch --ws recording (default: custom/snapshots.db).",
+    )
+    parser.add_argument(
+        "--no-record-snapshots",
+        action="store_true",
+        default=False,
+        help="Disable automatic snapshot recording to --snapshot-db during --watch --ws.",
+    )
+    parser.add_argument(
+        "--max-cycles",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Exit watch mode after N cycles (smoke-run safety bound).",
+    )
+    parser.add_argument(
+        "--max-seconds",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="Exit watch mode after N seconds (smoke-run safety bound).",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         dest="as_json",
@@ -1963,6 +1993,7 @@ def run_once(
     ws_windows: Optional[dict[str, TickPriceWindow]] = None,
     previous_whales: Optional[Sequence[WhaleWalletSnapshot]] = None,
     whales_out: Optional[list[WhaleWalletSnapshot]] = None,
+    snapshot_out: Optional[list[MarketWhaleSnapshot]] = None,
     strategy_profile: StrategyProfileLiteral = "regime_filtered",
     trailing_stop: Optional[bool] = None,
 ) -> int:
@@ -2008,6 +2039,9 @@ def run_once(
         if previous_whales is not None:
             collect_kwargs["previous_whales"] = previous_whales
         snapshot = collect_market_whale_snapshot(**collect_kwargs)
+        if snapshot_out is not None:
+            snapshot_out.clear()
+            snapshot_out.append(snapshot)
         if whales_out is not None:
             whales_out.clear()
             whales_out.extend(snapshot.whales)
@@ -2211,6 +2245,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         sys.stderr.write("Error: --ws-seconds must be a finite number > 0.\n")
         return 2
 
+    if args.max_cycles is not None and (not isinstance(args.max_cycles, int) or args.max_cycles < 1):
+        sys.stderr.write("Error: --max-cycles must be an integer >= 1.\n")
+        return 2
+
+    if args.max_seconds is not None and (not math.isfinite(args.max_seconds) or args.max_seconds <= 0.0):
+        sys.stderr.write("Error: --max-seconds must be a finite number > 0.\n")
+        return 2
+
     resolved_days = args.days if args.days is not None else (45 if args.graduation_check else 14)
     if resolved_days < 1:
         sys.stderr.write("Error: --days must be >= 1.\n")
@@ -2309,17 +2351,37 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             )
 
         # Watch mode: execute one-off paper action only on the first tick, track whale deltas across ticks
+        # and (optionally) record every cycle to the persistent snapshot store.
         first_tick = True
         prev_whales: Optional[list[WhaleWalletSnapshot]] = None
         curr_whales_buf: list[WhaleWalletSnapshot] = []
+        snap_buf: list[MarketWhaleSnapshot] = []
+        record_snapshots = not args.no_record_snapshots
+        store: Optional[SnapshotStore] = None
+        if record_snapshots:
+            store = SnapshotStore(args.snapshot_db)
         ws_feed: Optional[HyperliquidWebSocketFeed] = (
             HyperliquidWebSocketFeed(symbols).start() if use_ws else None
         )
+        start_mono = time.monotonic()
+        cycle_count = 0
+
+        def _term_handler(signum: int, frame: Any) -> None:
+            # Terjemah SIGTERM/SIGINT menjadi KeyboardInterrupt sehingga loop watch
+            # dapat ditutup bersih (finally menutup store & WS feed) dan mengembalikan 0.
+            raise KeyboardInterrupt
+
+        signal.signal(signal.SIGTERM, _term_handler)
+        signal.signal(signal.SIGINT, _term_handler)
+
         try:
             if ws_feed is not None:
                 # Brief warmup so initial WebSocket allMids frames arrive before tick 1
                 time.sleep(min(2.0, args.watch))
             while True:
+                # Honour hard time budget before doing any work in this cycle.
+                if args.max_seconds is not None and (time.monotonic() - start_mono) >= args.max_seconds:
+                    break
                 if not args.as_json:
                     console.clear()
                 ws_tick_windows = ws_feed.snapshot_and_reset_windows() if ws_feed is not None else None
@@ -2337,18 +2399,37 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     ws_windows=ws_tick_windows,
                     previous_whales=prev_whales,
                     whales_out=curr_whales_buf,
+                    snapshot_out=snap_buf,
                     strategy_profile=args.strategy,
                     trailing_stop=args.trailing_stop,
                 )
                 prev_whales = list(curr_whales_buf)
                 first_tick = False
+
+                # Record this cycle's market + whale + L2 snapshot (zero fake data).
+                if store is not None and snap_buf:
+                    ws_orderbooks: list[L2BookSnapshotRecord] = []
+                    if ws_feed is not None:
+                        ws_orderbooks = ws_feed.drain_orderbook_snapshots()
+                    store.record_cycle(
+                        snap_buf[0],
+                        ws_orderbooks=ws_orderbooks,
+                        ws_windows=list(ws_tick_windows.values()) if ws_tick_windows else None,
+                    )
+                cycle_count += 1
+                if args.max_cycles is not None and cycle_count >= args.max_cycles:
+                    break
                 if not args.as_json:
                     ws_tag = " + LIVE WS" if ws_feed is not None else ""
                     console.print(
-                        f"[dim]Watching every {args.watch:.0f}s (PAPER ONLY{ws_tag}). Press Ctrl+C to stop.[/dim]"
+                        f"[dim]Watching every {args.watch:.0f}s (PAPER ONLY{ws_tag}). "
+                        f"Cycle {cycle_count}" + (f" / {args.max_cycles}" if args.max_cycles else "") +
+                        ". Press Ctrl+C to stop.[/dim]"
                     )
                 time.sleep(args.watch)
         finally:
+            if store is not None:
+                store.close()
             if ws_feed is not None:
                 ws_feed.stop()
     except KeyboardInterrupt:

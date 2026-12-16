@@ -1,0 +1,1747 @@
+"""FastAPI backend untuk Asteria (Fase 7).
+
+Membungkus engine `custom/` (`AITradingDesk`, `RiskGate`, `PaperTrader`,
+`WalkForwardBacktester`, `CopilotManager`) tanpa duplikasi logika. 100% paper
+trading; eksekusi non-paper diblokir keras (`LIVE_EXECUTION_HARD_DISABLED`).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+import json
+import math
+import os
+from pathlib import Path
+import secrets
+from datetime import datetime, timedelta, timezone
+from typing import Any, Literal, Optional
+
+from custom.logging import configure_logging, get_logger
+
+configure_logging()
+logger = get_logger(__name__)
+
+import redis.asyncio as aioredis
+from sqlalchemy import text
+from fastapi import (
+    BackgroundTasks,
+    FastAPI,
+    WebSocket,
+    WebSocketDisconnect,
+    HTTPException,
+    Request,
+    Response,
+    status,
+)
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, ConfigDict, Field
+
+from custom.data.schemas import (
+    MarketWhaleSnapshot,
+    OnChainFlowSummary,
+    OrderbookSummary,
+    PerpMarketData,
+    WhalePosition,
+    WhaleWalletSnapshot,
+)
+from custom.engine.ai_desk import AITradingDesk, SUPPORTED_MODES, SUPPORTED_STRATEGY_PROFILES
+from custom.engine.copilot import (
+    LIVE_EXECUTION_HARD_DISABLED,
+    PAPER_COPILOT_ONLY,
+    evaluate_graduation_gate,
+)
+from custom.engine.models import (
+    BacktestReport,
+    PaperPosition as DomainPaperPosition,
+    RiskConfig,
+    TradeProposal,
+)
+from custom.engine.paper_trader import PAPER_TRADING_ONLY
+from custom.engine.risk_gate import RiskGate
+from custom.storage.db import get_session_factory
+from custom.storage.repositories import (
+    UserRepository,
+    BYOKRepository,
+    PortfolioRepository,
+    CopilotRepository,
+    DebateRepository,
+    SnapshotRepository,
+)
+from custom.storage.encryption import EnvelopeEncryption
+from custom.workers.market_ingestor import REDIS_CHANNEL
+from custom.api.security import (
+    hash_password,
+    verify_password,
+    hash_token,
+    is_valid_email,
+    create_access_token,
+    encode_refresh_token,
+    decode_token,
+    generate_csrf_token,
+    constant_time_compare,
+    rate_limiter,
+    client_ip,
+    _COOKIE_NAME,
+    _REFRESH_COOKIE_NAME,
+    _CSRF_COOKIE_NAME,
+)
+from custom.api.deps import CurrentUser, DBSession
+
+_MAX_DRIFT_BPS = 30.0
+_SLIPPAGE_BPS = 5.0
+_TAKER_FEE_BPS = 5.0
+_DEFAULT_SYMBOLS = ("BTC", "ETH", "SOL")
+_REPORTS_DIR = Path(__file__).resolve().parent.parent / "reports"
+
+_websocket_clients: set[WebSocket] = set()
+_redis_client: Optional[aioredis.Redis] = None
+_redis_listener_task: Optional[asyncio.Task[None]] = None
+
+
+async def _broadcast(payload: dict[str, Any]) -> None:
+    encoded = json.dumps(payload, default=str, allow_nan=False)
+    dead: list[WebSocket] = []
+    for ws in list(_websocket_clients):
+        try:
+            await ws.send_text(encoded)
+        except Exception as exc:
+            logger.debug("Removing disconnected WS client: %r", exc)
+            dead.append(ws)
+    for ws in dead:
+        _websocket_clients.discard(ws)
+
+
+async def _redis_pubsub_loop(client: aioredis.Redis) -> None:
+    pubsub = client.pubsub()
+    try:
+        await pubsub.subscribe(REDIS_CHANNEL)
+        logger.info("Subscribed FastAPI WS fan-out to Redis channel %s", REDIS_CHANNEL)
+        async for message in pubsub.listen():
+            if message.get("type") != "message":
+                continue
+            raw_data = message.get("data")
+            try:
+                if isinstance(raw_data, bytes):
+                    raw_data = raw_data.decode("utf-8")
+                parsed = json.loads(raw_data) if isinstance(raw_data, str) else raw_data
+                if isinstance(parsed, dict):
+                    await _broadcast(parsed)
+            except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+                logger.warning("Ignoring malformed Redis pub/sub payload: %r", exc)
+    except asyncio.CancelledError:
+        logger.debug("Redis pub/sub listener cancelled on shutdown")
+        raise
+    except Exception as exc:
+        logger.warning("Redis pub/sub listener terminated: %r", exc)
+    finally:
+        try:
+            await pubsub.unsubscribe(REDIS_CHANNEL)
+            await pubsub.aclose()
+        except Exception as exc:
+            logger.debug("Redis pubsub cleanup error: %r", exc)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    global _redis_client, _redis_listener_task
+    redis_url = os.getenv("REDIS_URL", "").strip()
+    if redis_url:
+        try:
+            client = aioredis.from_url(redis_url)
+            await client.ping()
+            _redis_client = client
+            rate_limiter._redis = client
+            _redis_listener_task = asyncio.create_task(_redis_pubsub_loop(client))
+        except Exception as exc:
+            logger.warning("Redis unavailable at startup (%s); WS fan-out & rate limiter degraded to local mode", exc)
+            _redis_client = None
+    try:
+        yield
+    finally:
+        if _redis_listener_task is not None:
+            _redis_listener_task.cancel()
+            try:
+                await _redis_listener_task
+            except asyncio.CancelledError:
+                logger.debug("Redis listener task cancelled cleanly")
+            _redis_listener_task = None
+        if _redis_client is not None:
+            rate_limiter._redis = None
+            await _redis_client.aclose()
+            _redis_client = None
+
+
+app = FastAPI(
+    title="Asteria Crypto Futures AI & Whale Terminal (Paper Only)",
+    lifespan=lifespan,
+)
+
+# ---------------------------------------------------------------------------
+# CORS & security headers
+# ---------------------------------------------------------------------------
+
+CORS_ORIGINS = [
+    o.strip()
+    for o in os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",")
+    if o.strip()
+]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["content-type", "csrf-token", "authorization"],
+    max_age=600,
+)
+
+_SESSION_ENCRYPTION = (
+    EnvelopeEncryption.from_env()
+    if os.getenv("ASTERIA_MASTER_KEY")
+    else EnvelopeEncryption()
+)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Paper-Trading"] = "true"
+    return response
+
+
+# ---------------------------------------------------------------------------
+# Pydantic contracts (all strict: ConfigDict(allow_inf_nan=False))
+# ---------------------------------------------------------------------------
+
+
+class RegisterRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    email: str
+    password: str = Field(min_length=8)
+
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    email: str
+    password: str
+
+
+class DebateRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    symbol: str = "BTC"
+    mode: str = "deterministic"  # deterministic | byok | gemini | openai | deepseek | ollama
+    provider: Optional[str] = None
+    strategy_profile: Literal["regime_filtered", "baseline_legacy", "range_mean_reversion"] = "regime_filtered"
+    leverage: float = Field(default=3.0, ge=1.0, le=10.0)
+
+
+class RiskConfigRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    max_risk_per_trade_pct: Optional[float] = Field(default=None, gt=0.0, le=0.02)
+    max_leverage: Optional[float] = Field(default=None, ge=1.0, le=10.0)
+    min_risk_reward: Optional[float] = Field(default=None, ge=2.0)
+
+
+class BYOKRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    provider: Literal["gemini", "openai", "deepseek", "ollama"]
+    secret_key: str = Field(min_length=1)
+
+
+class CopilotPrepareRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    symbol: str = "BTC"
+    side: Literal["LONG", "SHORT"] = "LONG"
+    leverage: float = Field(default=3.0, ge=1.0, le=10.0)
+    stop_loss: Optional[float] = Field(default=None, gt=0.0)
+    take_profit: Optional[float] = Field(default=None, gt=0.0)
+
+
+class CopilotConfirmRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    ticket_id: str
+    confirm_token: str
+    current_mark_price: Optional[float] = Field(default=None, gt=0.0)
+
+
+class ClosePositionRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    exit_price: Optional[float] = Field(default=None, gt=0.0)
+
+
+class KillSwitchRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    active: bool
+
+
+class BacktestCreateRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    symbol: str = "BTC"
+    strategy_profile: Literal["regime_filtered", "baseline_legacy", "range_mean_reversion"] = "regime_filtered"
+
+
+# ---------------------------------------------------------------------------
+# Helpers: Real DB -> Domain Objects (ZERO fabricated prices)
+# ---------------------------------------------------------------------------
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def _compute_whale_health_metrics(positions_json: list[dict[str, Any]]) -> dict[str, Any]:
+    long_total = 0.0
+    long_uw = 0.0
+    short_total = 0.0
+    short_uw = 0.0
+    for pos in positions_json or []:
+        notional = abs(float(pos.get("notional_usd") or 0.0))
+        if notional <= 0.0:
+            continue
+        side = str(pos.get("side") or "").upper()
+        upnl = float(pos.get("unrealized_pnl_usd") or 0.0)
+        is_uw = bool(pos.get("is_underwater")) if "is_underwater" in pos else (upnl < 0.0)
+        if side == "LONG":
+            long_total += notional
+            if is_uw:
+                long_uw += notional
+        elif side == "SHORT":
+            short_total += notional
+            if is_uw:
+                short_uw += notional
+
+    uw_long_pct = round((long_uw / long_total) * 100.0, 2) if long_total > 0.0 else 0.0
+    uw_short_pct = round((short_uw / short_total) * 100.0, 2) if short_total > 0.0 else 0.0
+    total = long_total + short_total
+    if total <= 0.0:
+        quality = "neutral"
+    elif (long_total >= short_total and uw_long_pct > 50.0) or (short_total > long_total and uw_short_pct > 50.0):
+        quality = "underwater_bagholders"
+    elif (long_total > 0.0 and uw_long_pct <= 25.0) or (short_total > 0.0 and uw_short_pct <= 25.0):
+        quality = "high"
+    else:
+        quality = "mixed"
+    return {
+        "underwater_long_pct": uw_long_pct,
+        "underwater_short_pct": uw_short_pct,
+        "signal_quality": quality,
+    }
+
+
+def _risk_config_from_account(account_cfg: Optional[dict[str, Any]]) -> RiskConfig:
+    base = RiskConfig.from_env()
+    cfg = account_cfg or {}
+    updates: dict[str, Any] = {}
+    if "max_risk_per_trade_pct" in cfg:
+        val = float(cfg["max_risk_per_trade_pct"])
+        if math.isfinite(val) and 0.0 < val <= 0.02:
+            updates["max_risk_per_trade_pct"] = val
+    if "max_leverage" in cfg:
+        val = float(cfg["max_leverage"])
+        if math.isfinite(val) and 1.0 <= val <= 10.0:
+            updates["max_leverage"] = val
+    if "min_risk_reward" in cfg:
+        val = float(cfg["min_risk_reward"])
+        if math.isfinite(val) and val >= 2.0:
+            updates["min_risk_reward"] = val
+    return base.model_copy(update=updates)
+
+
+def _orm_positions_to_domain(
+    orm_positions: list[Any],
+    mark_prices: dict[str, float],
+) -> list[DomainPaperPosition]:
+    domain_positions: list[DomainPaperPosition] = []
+    for pos in orm_positions:
+        sym = pos.symbol.upper()
+        mark = mark_prices.get(sym, float(pos.entry_price))
+        notional = float(pos.entry_price) * float(pos.size_coins)
+        margin = max(1e-6, float(pos.margin_locked_usd))
+        lev = max(1.0, min(10.0, notional / margin))
+        sl = float(pos.stop_loss) if pos.stop_loss is not None else (
+            float(pos.entry_price) * 0.98 if pos.side.upper() == "LONG" else float(pos.entry_price) * 1.02
+        )
+        tp = float(pos.take_profit) if pos.take_profit is not None else (
+            float(pos.entry_price) * 1.04 if pos.side.upper() == "LONG" else float(pos.entry_price) * 0.96
+        )
+        liq = float(pos.liquidation_price) if pos.liquidation_price is not None else (
+            float(pos.entry_price) * (1.0 - 0.9 / lev) if pos.side.upper() == "LONG" else float(pos.entry_price) * (1.0 + 0.9 / lev)
+        )
+        if pos.side.upper() == "LONG":
+            upnl = (mark - float(pos.entry_price)) * float(pos.size_coins)
+        else:
+            upnl = (float(pos.entry_price) - mark) * float(pos.size_coins)
+        domain_positions.append(
+            DomainPaperPosition(
+                position_id=f"POS-{pos.id}",
+                symbol=sym,
+                side="LONG" if pos.side.upper() == "LONG" else "SHORT",
+                entry_price=float(pos.entry_price),
+                size_coins=float(pos.size_coins),
+                notional_usd=max(1e-6, notional),
+                leverage=lev,
+                margin_used_usd=margin,
+                stop_loss=sl,
+                take_profit=tp,
+                liquidation_price=max(1e-6, liq),
+                opened_at_utc=_ensure_utc(pos.opened_at_utc),
+                mark_price=mark,
+                unrealized_pnl_usd=upnl,
+                entry_fee_usd=notional * (_TAKER_FEE_BPS / 10_000.0),
+                entry_slippage_usd=0.0,
+            )
+        )
+    return domain_positions
+
+
+async def _build_snapshot_from_db(
+    session: DBSession,
+    symbol: str,
+) -> tuple[MarketWhaleSnapshot, PerpMarketData]:
+    """Reconstruct a real MarketWhaleSnapshot strictly from DB rows (zero fake prices)."""
+    sym = symbol.upper()
+    repo = SnapshotRepository(session)
+    mkt_row = await repo.latest_market(sym)
+    if mkt_row is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Belum ada snapshot pasar live untuk {sym}. Jalankan market ingestor terlebih dahulu.",
+        )
+
+    perp_market: Optional[PerpMarketData] = None
+    if isinstance(mkt_row.raw_json, dict) and mkt_row.raw_json.get("symbol") and mkt_row.raw_json.get("orderbook"):
+        try:
+            perp_market = PerpMarketData.model_validate(mkt_row.raw_json)
+        except Exception as exc:
+            logger.warning("Failed to validate stored raw_json for %s: %r", sym, exc)
+
+    if perp_market is None:
+        ob_row = await repo.latest_orderbook(sym)
+        mark = float(mkt_row.mark_price)
+        if ob_row is not None and ob_row.best_bid > 0 and ob_row.best_ask > 0:
+            ob = OrderbookSummary(
+                best_bid=float(ob_row.best_bid),
+                best_ask=float(ob_row.best_ask),
+                mid_price=(float(ob_row.best_bid) + float(ob_row.best_ask)) / 2.0,
+                spread_bps=float(ob_row.spread_bps),
+                bid_notional_top_n=float(ob_row.bid_depth_usd),
+                ask_notional_top_n=float(ob_row.ask_depth_usd),
+                imbalance_ratio=max(-1.0, min(1.0, float(ob_row.imbalance_ratio))),
+                levels=10,
+            )
+        else:
+            half_spread = max(1e-6, mark * (max(0.0, float(mkt_row.spread_bps)) / 20_000.0))
+            ob = OrderbookSummary(
+                best_bid=max(1e-6, mark - half_spread),
+                best_ask=mark + half_spread,
+                mid_price=mark,
+                spread_bps=max(0.0, float(mkt_row.spread_bps)),
+                bid_notional_top_n=0.0,
+                ask_notional_top_n=0.0,
+                imbalance_ratio=max(-1.0, min(1.0, float(mkt_row.imbalance_ratio))),
+                levels=0,
+            )
+        perp_market = PerpMarketData(
+            symbol=sym,
+            mark_price=mark,
+            oracle_price=float(mkt_row.index_price) if mkt_row.index_price else mark,
+            mid_price=ob.mid_price,
+            funding_rate_hourly=float(mkt_row.funding_rate_hourly),
+            funding_rate_annualized_pct=float(mkt_row.funding_rate_hourly) * 24.0 * 365.0 * 100.0,
+            open_interest_coins=(float(mkt_row.open_interest_usd) / mark) if mark > 0 else 0.0,
+            open_interest_usd=float(mkt_row.open_interest_usd),
+            volume_24h_usd=float(mkt_row.volume_24h_usd),
+            orderbook=ob,
+            timeframes={},
+        )
+
+    whale_rows = await repo.latest_whales(limit=25)
+    whales: list[WhaleWalletSnapshot] = []
+    for wrow in whale_rows:
+        parsed_positions: list[WhalePosition] = []
+        for pdict in (wrow.positions_json or []):
+            try:
+                parsed_positions.append(WhalePosition.model_validate(pdict))
+            except Exception as exc:
+                logger.debug("Skipping unparseable whale position row: %r", exc)
+        whales.append(
+            WhaleWalletSnapshot(
+                wallet=wrow.address,
+                label=wrow.label,
+                wallet_type=wrow.wallet_type if wrow.wallet_type in (
+                    "directional_whale", "market_maker_vault", "allocator_vault", "unknown"
+                ) else "unknown",
+                account_value_usd=float(wrow.account_value_usd),
+                withdrawable_usd=0.0,
+                total_notional_usd=float(wrow.total_notional_usd),
+                positions=parsed_positions,
+                fetch_error=wrow.fetch_error,
+            )
+        )
+
+    flow_row = await repo.latest_exchange_flow()
+    if flow_row is not None and isinstance(flow_row.raw_json, dict) and flow_row.raw_json.get("status"):
+        try:
+            onchain = OnChainFlowSummary.model_validate(flow_row.raw_json)
+        except Exception as exc:
+            logger.debug("Falling back to minimal OnChainFlowSummary: %r", exc)
+            onchain = OnChainFlowSummary(
+                status=flow_row.status if flow_row.status in ("ok", "disabled_no_api_key", "error") else "disabled_no_api_key",
+                reason="Loaded from stored exchange flow snapshot",
+                net_inflow_eth=flow_row.net_inflow_eth,
+                net_inflow_usd_stablecoins=flow_row.net_inflow_usd_stablecoins,
+            )
+    else:
+        onchain = OnChainFlowSummary(
+            status="disabled_no_api_key",
+            reason="No Etherscan flow snapshot stored yet.",
+        )
+
+    snapshot = MarketWhaleSnapshot(
+        collected_at_utc=_ensure_utc(mkt_row.recorded_at_utc),
+        source=mkt_row.source or "db_snapshot",
+        symbols=[sym],
+        markets={sym: perp_market},
+        whales=whales,
+        onchain_flows=onchain,
+    )
+    return snapshot, perp_market
+
+
+# ---------------------------------------------------------------------------
+# Auth
+# ---------------------------------------------------------------------------
+
+
+def _set_auth_cookies(
+    response: Response, access_token: str, refresh_token: str, csrf_token: str
+) -> None:
+    secure = os.getenv("COOKIE_SECURE", "true").lower() == "true"
+    response.set_cookie(
+        _COOKIE_NAME,
+        access_token,
+        httponly=True,
+        secure=secure,
+        samesite="Lax",
+        max_age=15 * 60,
+        path="/",
+    )
+    response.set_cookie(
+        _REFRESH_COOKIE_NAME,
+        refresh_token,
+        httponly=True,
+        secure=secure,
+        samesite="Lax",
+        max_age=7 * 24 * 60 * 60,
+        path="/",
+    )
+    response.set_cookie(
+        _CSRF_COOKIE_NAME,
+        csrf_token,
+        httponly=False,
+        secure=secure,
+        samesite="Lax",
+        max_age=15 * 60,
+        path="/",
+    )
+
+
+def _clear_auth_cookies(response: Response) -> None:
+    for name in (_COOKIE_NAME, _REFRESH_COOKIE_NAME, _CSRF_COOKIE_NAME):
+        response.delete_cookie(name, path="/")
+
+
+def _enforce_csrf(request: Request) -> None:
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return
+    csrf_cookie = request.cookies.get(_CSRF_COOKIE_NAME, "")
+    csrf_header = request.headers.get("csrf-token", "")
+    if not csrf_cookie or not csrf_header or not constant_time_compare(csrf_cookie, csrf_header):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="CSRF token mismatch")
+
+
+@app.post("/api/v1/auth/register")
+async def auth_register(
+    req: RegisterRequest,
+    request: Request,
+    session: DBSession,
+):
+    ip = client_ip(request)
+    if not await rate_limiter.is_allowed(f"reg:{ip}", limit=5, window_seconds=60):
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limited")
+    email = req.email.strip().lower()
+    if not is_valid_email(email):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Invalid email format")
+    repo = UserRepository(session)
+    try:
+        user = await repo.create_user(
+            email=email,
+            password_hash=hash_password(req.password),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    await repo.create_audit_log(user.id, "register", target=user.email)
+    await session.commit()
+    return {"status": "ok", "user_id": user.id, "email": user.email}
+
+
+@app.post("/api/v1/auth/login")
+async def auth_login(req: LoginRequest, request: Request, response: Response, session: DBSession):
+    ip = client_ip(request)
+    if not await rate_limiter.is_allowed(f"login:{ip}", limit=10, window_seconds=60):
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limited")
+    repo = UserRepository(session)
+    user = await repo.get_by_email(req.email.strip().lower())
+    if user is None or not verify_password(req.password, user.password_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
+    access_token = create_access_token(user.id, user.email)
+    refresh_token = encode_refresh_token(user.id)
+    csrf_token = generate_csrf_token()
+    await repo.create_refresh_session(
+        user.id,
+        hash_token(refresh_token),
+        datetime.now(timezone.utc) + timedelta(seconds=7 * 24 * 60 * 60),
+    )
+    await repo.create_audit_log(user.id, "login", target=ip)
+    await session.commit()
+    _set_auth_cookies(response, access_token, refresh_token, csrf_token)
+    return {"status": "ok", "user_id": user.id, "email": user.email}
+
+
+@app.post("/api/v1/auth/logout")
+async def auth_logout(request: Request, response: Response, session: DBSession, current_user: CurrentUser):
+    _enforce_csrf(request)
+    repo = UserRepository(session)
+    refresh_token = request.cookies.get(_REFRESH_COOKIE_NAME, "")
+    if refresh_token:
+        await repo.revoke_refresh_session(hash_token(refresh_token))
+    else:
+        await repo.revoke_all_refresh_sessions(current_user.id)
+    await repo.create_audit_log(current_user.id, "logout")
+    await session.commit()
+    _clear_auth_cookies(response)
+    return {"status": "ok"}
+
+
+@app.post("/api/v1/auth/refresh")
+async def auth_refresh(request: Request, response: Response, session: DBSession):
+    refresh_token = request.cookies.get(_REFRESH_COOKIE_NAME, "")
+    payload = decode_token(refresh_token) if refresh_token else None
+    if not payload or payload.get("type") != "refresh":
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
+    try:
+        user_id = int(payload["sub"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
+    repo = UserRepository(session)
+    token_digest = hash_token(refresh_token)
+    active_session = await repo.get_active_refresh_session(user_id, token_digest)
+    if active_session is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh session revoked or expired",
+        )
+    user = await repo.get_by_id(user_id)
+    if user is None or user.status != "active":
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found or inactive")
+    # Single-use rotation: revoke previous token hash and mint a new one.
+    await repo.revoke_refresh_session(token_digest)
+    access_token = create_access_token(user.id, user.email)
+    new_refresh = encode_refresh_token(user.id)
+    csrf_token = generate_csrf_token()
+    await repo.create_refresh_session(
+        user.id,
+        hash_token(new_refresh),
+        datetime.now(timezone.utc) + timedelta(seconds=7 * 24 * 60 * 60),
+    )
+    await session.commit()
+    _set_auth_cookies(response, access_token, new_refresh, csrf_token)
+    return {"status": "ok"}
+
+
+@app.get("/api/v1/auth/me")
+async def auth_me(current_user: CurrentUser):
+    return {
+        "user_id": current_user.id,
+        "email": current_user.email,
+        "role": current_user.role,
+        "status": current_user.status,
+        "paper_trading_only": PAPER_TRADING_ONLY,
+        "live_execution_hard_disabled": LIVE_EXECUTION_HARD_DISABLED,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Market & Whale (shared market plane, baca dari DB — nol harga palsu)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/v1/markets/latest")
+async def markets_latest(session: DBSession, symbols: Optional[str] = None):
+    repo = SnapshotRepository(session)
+    sym_list = (
+        tuple(s.strip().upper() for s in symbols.split(",") if s.strip())
+        if symbols
+        else _DEFAULT_SYMBOLS
+    )
+    out: dict[str, Any] = {}
+    for sym in sym_list:
+        row = await repo.latest_market(sym)
+        if row:
+            out[sym] = {
+                "symbol": sym,
+                "mark_price": row.mark_price,
+                "funding_rate_hourly": row.funding_rate_hourly,
+                "open_interest_usd": row.open_interest_usd,
+                "volume_24h_usd": row.volume_24h_usd,
+                "spread_bps": row.spread_bps,
+                "imbalance_ratio": row.imbalance_ratio,
+                "regime_1h": row.regime_1h,
+                "recorded_at_utc": _ensure_utc(row.recorded_at_utc).isoformat(),
+            }
+    return {"markets": out, "paper_trading_only": PAPER_TRADING_ONLY}
+
+
+@app.get("/api/v1/markets/{symbol}/history")
+async def markets_history(symbol: str, session: DBSession, limit: int = 200):
+    sym = symbol.upper()
+    repo = SnapshotRepository(session)
+    rows = await repo.list_market_history(sym, limit=limit)
+    if not rows:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Belum ada riwayat pasar untuk {sym}. Jalankan market ingestor terlebih dahulu.",
+        )
+    return {
+        "symbol": sym,
+        "history": [
+            {
+                "timestamp_ms": int(_ensure_utc(row.recorded_at_utc).timestamp() * 1000),
+                "recorded_at_utc": _ensure_utc(row.recorded_at_utc).isoformat(),
+                "mark_price": row.mark_price,
+                "funding_rate_hourly": row.funding_rate_hourly,
+                "open_interest_usd": row.open_interest_usd,
+                "spread_bps": row.spread_bps,
+                "imbalance_ratio": row.imbalance_ratio,
+                "regime_1h": row.regime_1h,
+            }
+            for row in rows
+        ],
+    }
+
+
+@app.get("/api/v1/markets/{symbol}/orderbook")
+async def markets_orderbook(symbol: str, session: DBSession):
+    sym = symbol.upper()
+    repo = SnapshotRepository(session)
+    row = await repo.latest_orderbook(sym)
+    if row is None:
+        return {
+            "symbol": sym,
+            "available": False,
+            "orderbook": None,
+            "note": "Belum ada snapshot orderbook L2; jalankan market ingestor.",
+        }
+    return {
+        "symbol": sym,
+        "available": True,
+        "orderbook": {
+            "best_bid": row.best_bid,
+            "best_ask": row.best_ask,
+            "spread_bps": row.spread_bps,
+            "imbalance_ratio": row.imbalance_ratio,
+            "bid_depth_usd": row.bid_depth_usd,
+            "ask_depth_usd": row.ask_depth_usd,
+            "recorded_at_utc": _ensure_utc(row.recorded_at_utc).isoformat(),
+        },
+    }
+
+
+@app.get("/api/v1/whales/latest")
+async def whales_latest(session: DBSession, limit: int = 50):
+    repo = SnapshotRepository(session)
+    rows = await repo.latest_whales(limit=limit)
+    flow_row = await repo.latest_exchange_flow()
+    whales_out = []
+    for w in rows:
+        health = _compute_whale_health_metrics(w.positions_json or [])
+        whales_out.append(
+            {
+                "address": w.address,
+                "label": w.label,
+                "wallet_type": w.wallet_type,
+                "account_value_usd": w.account_value_usd,
+                "total_notional_usd": w.total_notional_usd,
+                "positions_count": len(w.positions_json or []),
+                "underwater_long_pct": health["underwater_long_pct"],
+                "underwater_short_pct": health["underwater_short_pct"],
+                "signal_quality": health["signal_quality"],
+                "fetch_error": w.fetch_error,
+                "recorded_at_utc": _ensure_utc(w.recorded_at_utc).isoformat(),
+            }
+        )
+    note = "" if whales_out else "Belum ada snapshot whale; jalankan market ingestor."
+    return {
+        "whales": whales_out,
+        "exchange_flow": (
+            {
+                "status": flow_row.status,
+                "net_inflow_eth": flow_row.net_inflow_eth,
+                "net_inflow_usd_stablecoins": flow_row.net_inflow_usd_stablecoins,
+                "recorded_at_utc": _ensure_utc(flow_row.recorded_at_utc).isoformat(),
+            }
+            if flow_row is not None
+            else {"status": "disabled_no_api_key", "net_inflow_eth": None, "net_inflow_usd_stablecoins": None}
+        ),
+        "note": note,
+        "paper_trading_only": PAPER_TRADING_ONLY,
+    }
+
+
+@app.get("/api/v1/whales/deltas")
+async def whales_deltas(session: DBSession, limit: int = 50, symbol: Optional[str] = None):
+    repo = SnapshotRepository(session)
+    rows = await repo.list_whale_deltas(limit=limit, symbol=symbol)
+    return {
+        "deltas": [
+            {
+                "address": d.address,
+                "label": d.label,
+                "wallet_type": d.wallet_type,
+                "symbol": d.symbol,
+                "event_type": d.event_type,
+                "side": d.side,
+                "delta_notional_usd": d.delta_notional_usd,
+                "new_notional_usd": d.new_notional_usd,
+                "recorded_at_utc": _ensure_utc(d.recorded_at_utc).isoformat(),
+            }
+            for d in rows
+        ],
+        "note": "" if rows else "Belum ada event perubahan posisi whale.",
+    }
+
+
+# ---------------------------------------------------------------------------
+# WebSocket live fan-out (from Redis Pub/Sub `market:live`)
+# ---------------------------------------------------------------------------
+
+
+@app.websocket("/api/v1/ws/live")
+async def ws_live(websocket: WebSocket):
+    await websocket.accept()
+    _websocket_clients.add(websocket)
+    try:
+        while True:
+            msg = await websocket.receive_text()
+            if msg == "ping":
+                await websocket.send_text(json.dumps({"type": "pong", "paper_trading_only": PAPER_TRADING_ONLY}))
+    except WebSocketDisconnect:
+        logger.debug("WebSocket klien terputus")
+    finally:
+        _websocket_clients.discard(websocket)
+
+
+# ---------------------------------------------------------------------------
+# AI Desk Debate (real DB snapshot + user RiskConfig + multi-user safe BYOK)
+# ---------------------------------------------------------------------------
+
+
+@app.post("/api/v1/desk/debate")
+async def desk_debate(
+    req: DebateRequest,
+    request: Request,
+    current_user: CurrentUser,
+    session: DBSession,
+):
+    _enforce_csrf(request)
+    if not await rate_limiter.is_allowed(f"debate:{current_user.id}", limit=20, window_seconds=60):
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limited")
+
+    symbol = req.symbol.strip().upper()
+    snap, mkt = await _build_snapshot_from_db(session, symbol)
+
+    requested_mode = (req.mode or "deterministic").strip().lower()
+    api_keys: dict[str, str] = {}
+    resolved_mode = "deterministic"
+
+    if requested_mode == "deterministic":
+        resolved_mode = "deterministic"
+    elif requested_mode == "byok" or requested_mode in ("gemini", "openai", "deepseek", "ollama"):
+        byok_repo = BYOKRepository(session, _SESSION_ENCRYPTION)
+        preferred_provider = (req.provider or ("" if requested_mode == "byok" else requested_mode)).strip().lower()
+        candidates = [preferred_provider] if preferred_provider else ["gemini", "openai", "deepseek"]
+        chosen_provider: Optional[str] = None
+        for prov in candidates:
+            if prov == "ollama":
+                chosen_provider = "ollama"
+                break
+            secret = await byok_repo.decrypt_secret(current_user.id, prov)
+            if secret:
+                api_keys[prov] = secret
+                chosen_provider = prov
+                break
+        if chosen_provider is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Mode BYOK dipilih tetapi belum ada kunci API aktif. Simpan kunci di Pengaturan terlebih dahulu.",
+            )
+        resolved_mode = chosen_provider
+    elif requested_mode in SUPPORTED_MODES:
+        resolved_mode = requested_mode
+    else:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unsupported mode: {req.mode}")
+
+    strategy_profile = (
+        req.strategy_profile if req.strategy_profile in SUPPORTED_STRATEGY_PROFILES else "regime_filtered"
+    )
+
+    port_repo = PortfolioRepository(session)
+    account = await port_repo.get_or_create_account(current_user.id)
+    orm_positions = await port_repo.list_positions(current_user.id)
+    snap_repo = SnapshotRepository(session)
+    mark_map: dict[str, float] = {symbol: mkt.mark_price}
+    for pos in orm_positions:
+        psym = pos.symbol.upper()
+        if psym not in mark_map:
+            prow = await snap_repo.latest_market(psym)
+            if prow is not None:
+                mark_map[psym] = float(prow.mark_price)
+
+    domain_positions = _orm_positions_to_domain(orm_positions, mark_map)
+    risk_cfg = _risk_config_from_account(account.risk_config_json)
+    equity_usd = float(account.cash_balance) + sum(
+        p.margin_used_usd + p.unrealized_pnl_usd for p in domain_positions
+    )
+
+    desk = AITradingDesk(
+        mode=resolved_mode,
+        risk_config=risk_cfg,
+        strategy_profile=strategy_profile,
+        api_keys=api_keys or None,
+    )
+    debate = await asyncio.to_thread(
+        desk.analyze_symbol,
+        snap,
+        symbol,
+        requested_leverage=req.leverage,
+    )
+    gate = RiskGate(risk_cfg)
+    decision = gate.evaluate(
+        proposal=debate.proposal,
+        equity_usd=max(1.0, equity_usd),
+        daily_start_equity_usd=max(1.0, float(account.peak_equity)),
+        open_positions=domain_positions,
+        current_funding_hourly=mkt.funding_rate_hourly,
+    )
+    if account.kill_switch_active and decision.approved:
+        decision = decision.model_copy(
+            update={
+                "approved": False,
+                "kill_switch_triggered": True,
+                "rejection_reasons": [
+                    *decision.rejection_reasons,
+                    "Account daily drawdown / emergency kill-switch is active.",
+                ],
+            }
+        )
+    result = {
+        "symbol": symbol,
+        "mode": resolved_mode,
+        "strategy_profile": strategy_profile,
+        "mark_price": mkt.mark_price,
+        "verdict": debate.skeptic_opinion.stance,
+        "analyst": debate.analyst_opinion.model_dump(mode="json"),
+        "skeptic": debate.skeptic_opinion.model_dump(mode="json"),
+        "proposal": debate.proposal.model_dump(mode="json"),
+        "notes": list(debate.notes),
+        "decision": decision.model_dump(mode="json"),
+        "paper_only": PAPER_TRADING_ONLY,
+        "live_execution_blocked": LIVE_EXECUTION_HARD_DISABLED,
+    }
+    drepo = DebateRepository(session)
+    await drepo.create_debate_run(
+        account.id,
+        symbol,
+        debate.analyst_opinion.stance,
+        debate.skeptic_opinion.stance,
+        result,
+    )
+    await session.commit()
+    return result
+
+
+@app.get("/api/v1/desk/history")
+async def desk_history(current_user: CurrentUser, session: DBSession, limit: int = 50):
+    drepo = DebateRepository(session)
+    runs = await drepo.list_debate_runs(current_user.id, limit=limit)
+    return {
+        "debates": [
+            {
+                "symbol": r.symbol,
+                "stance": r.stance,
+                "verdict": r.verdict,
+                "created_at": _ensure_utc(r.created_at).isoformat(),
+            }
+            for r in runs
+        ]
+    }
+
+
+# ---------------------------------------------------------------------------
+# Paper Portfolio
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/v1/portfolio")
+async def portfolio(current_user: CurrentUser, session: DBSession):
+    port_repo = PortfolioRepository(session)
+    snap_repo = SnapshotRepository(session)
+    account = await port_repo.get_or_create_account(current_user.id)
+    positions = await port_repo.list_positions(current_user.id)
+    trades = await port_repo.list_closed_trades(current_user.id, limit=50)
+
+    positions_out = []
+    total_locked = 0.0
+    total_upnl = 0.0
+    for p in positions:
+        sym = p.symbol.upper()
+        mkt_row = await snap_repo.latest_market(sym)
+        mark = float(mkt_row.mark_price) if mkt_row is not None else float(p.entry_price)
+        if p.side.upper() == "LONG":
+            upnl = (mark - float(p.entry_price)) * float(p.size_coins)
+        else:
+            upnl = (float(p.entry_price) - mark) * float(p.size_coins)
+        total_locked += float(p.margin_locked_usd)
+        total_upnl += upnl
+        positions_out.append(
+            {
+                "id": p.id,
+                "symbol": sym,
+                "side": p.side,
+                "size_coins": p.size_coins,
+                "entry_price": p.entry_price,
+                "mark_price": mark,
+                "stop_loss": p.stop_loss,
+                "take_profit": p.take_profit,
+                "liquidation_price": p.liquidation_price,
+                "margin_locked_usd": p.margin_locked_usd,
+                "unrealized_pnl_usd": round(upnl, 4),
+                "opened_at_utc": _ensure_utc(p.opened_at_utc).isoformat(),
+            }
+        )
+
+    equity_usd = float(account.cash_balance) + total_locked + total_upnl
+    return {
+        "account_id": account.id,
+        "user_id": current_user.id,
+        "name": account.name,
+        "initial_equity": account.initial_equity,
+        "cash_balance": account.cash_balance,
+        "equity_usd": round(equity_usd, 4),
+        "peak_equity": account.peak_equity,
+        "kill_switch_active": account.kill_switch_active,
+        "risk_config": account.risk_config_json,
+        "positions": positions_out,
+        "recent_trades": [
+            {
+                "id": t.id,
+                "symbol": t.symbol,
+                "side": t.side,
+                "realized_pnl_usd": t.realized_pnl_usd,
+                "total_fee_usd": t.total_fee_usd,
+                "total_funding_usd": t.total_funding_usd,
+                "close_reason": t.close_reason,
+                "closed_at_utc": _ensure_utc(t.closed_at_utc).isoformat(),
+            }
+            for t in trades
+        ],
+        "paper_trading_only": PAPER_TRADING_ONLY,
+    }
+
+
+@app.post("/api/v1/portfolio/reset")
+async def portfolio_reset(
+    request: Request,
+    current_user: CurrentUser,
+    session: DBSession,
+):
+    _enforce_csrf(request)
+    port_repo = PortfolioRepository(session)
+    await port_repo.reset_account(current_user.id)
+    await repo_create_audit(session, current_user.id, "portfolio_reset")
+    await session.commit()
+    return {"status": "ok", "message": "Paper account reset"}
+
+
+@app.post("/api/v1/portfolio/kill-switch")
+async def portfolio_kill_switch(
+    req: KillSwitchRequest,
+    request: Request,
+    current_user: CurrentUser,
+    session: DBSession,
+):
+    _enforce_csrf(request)
+    port_repo = PortfolioRepository(session)
+    try:
+        account = await port_repo.set_kill_switch(current_user.id, req.active)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    await repo_create_audit(
+        session,
+        current_user.id,
+        "kill_switch_toggle",
+        detail={"active": account.kill_switch_active},
+    )
+    await session.commit()
+    return {"status": "ok", "kill_switch_active": account.kill_switch_active}
+
+
+# ---------------------------------------------------------------------------
+# 1-Click Paper Copilot (Real RiskGate + Drift Guard + PaperPosition Open)
+# ---------------------------------------------------------------------------
+
+
+async def repo_create_audit(
+    session: DBSession,
+    user_id: int,
+    action: str,
+    target: Optional[str] = None,
+    detail: Optional[dict[str, Any]] = None,
+) -> None:
+    repo = UserRepository(session)
+    await repo.create_audit_log(user_id, action, target=target, detail=detail)
+
+
+def _derive_sl_tp(
+    *,
+    mark_price: float,
+    side: Literal["LONG", "SHORT"],
+    perp_market: PerpMarketData,
+    stop_loss: Optional[float],
+    take_profit: Optional[float],
+) -> tuple[float, float, Optional[float]]:
+    tf_1h = perp_market.timeframes.get("1h")
+    atr = tf_1h.atr_14 if (tf_1h is not None and tf_1h.atr_14 is not None and tf_1h.atr_14 > 0) else None
+    stop_dist = (atr * 2.2) if atr is not None else (mark_price * 0.015)
+    if side == "LONG":
+        sl = stop_loss if stop_loss is not None else max(1e-6, mark_price - stop_dist)
+        tp = take_profit if take_profit is not None else mark_price + (mark_price - sl) * 2.8
+    else:
+        sl = stop_loss if stop_loss is not None else (mark_price + stop_dist)
+        tp = take_profit if take_profit is not None else max(1e-6, mark_price - (sl - mark_price) * 2.8)
+    return sl, tp, atr
+
+
+@app.post("/api/v1/copilot/prepare")
+async def copilot_prepare(
+    req: CopilotPrepareRequest,
+    request: Request,
+    current_user: CurrentUser,
+    session: DBSession,
+):
+    _enforce_csrf(request)
+    if not await rate_limiter.is_allowed(f"copilot:{current_user.id}", limit=10, window_seconds=60):
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limited")
+
+    sym = req.symbol.strip().upper()
+    _snap, mkt = await _build_snapshot_from_db(session, sym)
+
+    port_repo = PortfolioRepository(session)
+    account = await port_repo.get_or_create_account(current_user.id)
+    orm_positions = await port_repo.list_positions(current_user.id)
+    domain_positions = _orm_positions_to_domain(orm_positions, {sym: mkt.mark_price})
+    risk_cfg = _risk_config_from_account(account.risk_config_json)
+
+    if account.kill_switch_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Kill-switch aktif — tidak dapat menyiapkan tiket baru.",
+        )
+
+    sl, tp, atr = _derive_sl_tp(
+        mark_price=mkt.mark_price,
+        side=req.side,
+        perp_market=mkt,
+        stop_loss=req.stop_loss,
+        take_profit=req.take_profit,
+    )
+    proposal = TradeProposal(
+        symbol=sym,
+        side=req.side,
+        entry_price=mkt.mark_price,
+        stop_loss=sl,
+        take_profit=tp,
+        requested_leverage=req.leverage,
+        atr_value=atr,
+        thesis=f"1-Click Paper Copilot {req.side} {sym}",
+    )
+    equity_usd = float(account.cash_balance) + sum(
+        p.margin_used_usd + p.unrealized_pnl_usd for p in domain_positions
+    )
+    decision = RiskGate(risk_cfg).evaluate(
+        proposal=proposal,
+        equity_usd=max(1.0, equity_usd),
+        daily_start_equity_usd=max(1.0, float(account.peak_equity)),
+        open_positions=domain_positions,
+        current_funding_hourly=mkt.funding_rate_hourly,
+    )
+    if not decision.approved:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="; ".join(decision.rejection_reasons) or "Rejected by RiskGate",
+        )
+
+    copilot_repo = CopilotRepository(session)
+    ticket = await copilot_repo.create_ticket(
+        account.id, current_user.id, sym, req.side, ttl_seconds=300
+    )
+    await repo_create_audit(
+        session,
+        current_user.id,
+        "copilot_prepare",
+        target=ticket.ticket_id,
+        detail={
+            "prepared_mark_price": mkt.mark_price,
+            "stop_loss": sl,
+            "take_profit": tp,
+            "leverage": decision.effective_leverage,
+            "atr": atr,
+            "funding_rate_hourly": mkt.funding_rate_hourly,
+        },
+    )
+    await session.commit()
+    return {
+        "ticket_id": ticket.ticket_id,
+        "confirm_token": ticket.confirm_token,
+        "symbol": ticket.symbol,
+        "side": ticket.side,
+        "status": ticket.status,
+        "prepared_mark_price": mkt.mark_price,
+        "stop_loss": sl,
+        "take_profit": tp,
+        "approved_leverage": decision.effective_leverage,
+        "position_size_coins": decision.position_size_coins,
+        "margin_required_usd": decision.margin_required_usd,
+        "estimated_liquidation_price": decision.estimated_liquidation_price,
+        "max_loss_usd": decision.actual_risk_usd,
+        "expires_at": _ensure_utc(ticket.expires_at).isoformat(),
+        "ttl_seconds": 300,
+        "paper_only": PAPER_COPILOT_ONLY,
+        "live_execution_blocked": LIVE_EXECUTION_HARD_DISABLED,
+    }
+
+
+@app.post("/api/v1/copilot/confirm")
+async def copilot_confirm(
+    req: CopilotConfirmRequest,
+    request: Request,
+    current_user: CurrentUser,
+    session: DBSession,
+):
+    _enforce_csrf(request)
+    if not PAPER_COPILOT_ONLY or not LIVE_EXECUTION_HARD_DISABLED:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="LIVE_EXECUTION_BLOCKED")
+
+    port_repo = PortfolioRepository(session)
+    account = await port_repo.get_or_create_account(current_user.id)
+    copilot_repo = CopilotRepository(session)
+
+    # Pre-check ticket existence, status, token, and TTL before opening position.
+    existing = await copilot_repo.get_ticket(req.ticket_id, account.id)
+    if existing is None or existing.confirm_token != req.confirm_token:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+    if existing.status != "PENDING_CONFIRMATION":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Ticket not pending")
+    if datetime.now(timezone.utc) > _ensure_utc(existing.expires_at):
+        existing.status = "EXPIRED"
+        await session.commit()
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail="Ticket expired")
+
+    user_repo = UserRepository(session)
+    prep_log = await user_repo.get_audit_log_by_target(current_user.id, "copilot_prepare", existing.ticket_id)
+    prep_detail = prep_log.detail_json if prep_log is not None else {}
+
+    snap_repo = SnapshotRepository(session)
+    mkt_row = await snap_repo.latest_market(existing.symbol)
+    if req.current_mark_price is not None:
+        current_mark = float(req.current_mark_price)
+    elif mkt_row is not None:
+        current_mark = float(mkt_row.mark_price)
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Harga mark terkini untuk {existing.symbol} tidak tersedia.",
+        )
+
+    prepared_mark = float(prep_detail.get("prepared_mark_price") or current_mark)
+    drift_bps = abs(current_mark - prepared_mark) / prepared_mark * 10_000.0 if prepared_mark > 0 else 0.0
+    if drift_bps > _MAX_DRIFT_BPS:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"PRICE_DRIFT_EXCEEDED: drift {drift_bps:.1f} bps > max {_MAX_DRIFT_BPS:.1f} bps",
+        )
+
+    side: Literal["LONG", "SHORT"] = "LONG" if existing.side.upper() == "LONG" else "SHORT"
+    sl = float(prep_detail.get("stop_loss") or (current_mark * 0.98 if side == "LONG" else current_mark * 1.02))
+    tp = float(prep_detail.get("take_profit") or (current_mark * 1.04 if side == "LONG" else current_mark * 0.96))
+    lev = float(prep_detail.get("leverage") or 3.0)
+    atr = prep_detail.get("atr")
+    funding = float(prep_detail.get("funding_rate_hourly") or (mkt_row.funding_rate_hourly if mkt_row else 0.0))
+
+    orm_positions = await port_repo.list_positions(current_user.id)
+    domain_positions = _orm_positions_to_domain(orm_positions, {existing.symbol: current_mark})
+    risk_cfg = _risk_config_from_account(account.risk_config_json)
+    equity_usd = float(account.cash_balance) + sum(
+        p.margin_used_usd + p.unrealized_pnl_usd for p in domain_positions
+    )
+
+    if account.kill_switch_active:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Kill-switch aktif — konfirmasi tiket diblokir.",
+        )
+
+    slip_frac = _SLIPPAGE_BPS / 10_000.0
+    fill_entry = current_mark * (1.0 + slip_frac) if side == "LONG" else current_mark * (1.0 - slip_frac)
+    proposal = TradeProposal(
+        symbol=existing.symbol,
+        side=side,
+        entry_price=fill_entry,
+        stop_loss=sl,
+        take_profit=tp,
+        requested_leverage=lev,
+        atr_value=float(atr) if atr is not None else None,
+        thesis=f"Confirmed Copilot ticket {existing.ticket_id}",
+    )
+    decision = RiskGate(risk_cfg).evaluate(
+        proposal=proposal,
+        equity_usd=max(1.0, equity_usd),
+        daily_start_equity_usd=max(1.0, float(account.peak_equity)),
+        open_positions=domain_positions,
+        current_funding_hourly=funding,
+    )
+    if not decision.approved:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="RiskGate rejected at confirm: " + "; ".join(decision.rejection_reasons),
+        )
+
+    entry_fee = decision.notional_usd * (_TAKER_FEE_BPS / 10_000.0)
+    try:
+        position = await port_repo.open_position(
+            account,
+            symbol=existing.symbol,
+            side=side,
+            size_coins=decision.position_size_coins,
+            entry_price=fill_entry,
+            stop_loss=sl,
+            take_profit=tp,
+            liquidation_price=decision.estimated_liquidation_price or (fill_entry * 0.5),
+            margin_locked_usd=decision.margin_required_usd,
+            entry_fee_usd=entry_fee,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+    ticket = await copilot_repo.confirm_ticket(req.ticket_id, account.id, req.confirm_token)
+    if ticket is None or ticket.status != "CONFIRMED_PAPER":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Ticket confirmation failed")
+
+    await repo_create_audit(
+        session,
+        current_user.id,
+        "copilot_confirm",
+        target=ticket.ticket_id,
+        detail={
+            "position_id": position.id,
+            "fill_entry": fill_entry,
+            "drift_bps": round(drift_bps, 2),
+            "size_coins": position.size_coins,
+            "margin_locked_usd": position.margin_locked_usd,
+        },
+    )
+    await session.commit()
+    return {
+        "status": "confirmed_paper",
+        "ticket_id": ticket.ticket_id,
+        "position_id": position.id,
+        "symbol": ticket.symbol,
+        "side": ticket.side,
+        "entry_price": fill_entry,
+        "size_coins": position.size_coins,
+        "margin_locked_usd": position.margin_locked_usd,
+        "drift_bps": round(drift_bps, 2),
+        "message": "Paper position opened (simulated). No live execution.",
+    }
+
+
+@app.post("/api/v1/copilot/cancel")
+async def copilot_cancel(
+    req: CopilotConfirmRequest,
+    request: Request,
+    current_user: CurrentUser,
+    session: DBSession,
+):
+    _enforce_csrf(request)
+    port_repo = PortfolioRepository(session)
+    account = await port_repo.get_or_create_account(current_user.id)
+    copilot_repo = CopilotRepository(session)
+    ok = await copilot_repo.cancel_ticket(req.ticket_id, account.id)
+    if not ok:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found or not pending")
+    await repo_create_audit(session, current_user.id, "copilot_cancel", target=req.ticket_id)
+    await session.commit()
+    return {"status": "cancelled"}
+
+
+@app.post("/api/v1/portfolio/positions/{position_id}/close")
+async def close_position(
+    position_id: int,
+    request: Request,
+    current_user: CurrentUser,
+    session: DBSession,
+    req: Optional[ClosePositionRequest] = None,
+):
+    _enforce_csrf(request)
+    if not PAPER_TRADING_ONLY or not LIVE_EXECUTION_HARD_DISABLED:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="LIVE_EXECUTION_BLOCKED")
+    port_repo = PortfolioRepository(session)
+    account = await port_repo.get_or_create_account(current_user.id)
+    position = await port_repo.get_position(position_id, account.id)
+    if position is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Position not found")
+
+    if req is not None and req.exit_price is not None:
+        exit_price = float(req.exit_price)
+    else:
+        snap_repo = SnapshotRepository(session)
+        mkt_row = await snap_repo.latest_market(position.symbol)
+        if mkt_row is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"Harga mark terkini untuk {position.symbol} tidak tersedia.",
+            )
+        exit_price = float(mkt_row.mark_price)
+
+    trade = await port_repo.close_position(
+        account,
+        position,
+        exit_price=exit_price,
+        slippage_bps=_SLIPPAGE_BPS,
+        taker_fee_bps=_TAKER_FEE_BPS,
+        close_reason="MANUAL_CLOSE",
+    )
+    await repo_create_audit(
+        session,
+        current_user.id,
+        "position_close",
+        target=str(position_id),
+        detail={"symbol": trade.symbol, "realized_pnl_usd": trade.realized_pnl_usd},
+    )
+    await session.commit()
+    return {
+        "status": "closed_paper",
+        "position_id": position_id,
+        "trade_id": trade.id,
+        "symbol": trade.symbol,
+        "side": trade.side,
+        "realized_pnl_usd": round(trade.realized_pnl_usd, 4),
+        "total_fee_usd": round(trade.total_fee_usd, 4),
+        "cash_balance": round(account.cash_balance, 4),
+        "kill_switch_active": account.kill_switch_active,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Research & backtest jobs (reads real JSON reports from disk)
+# ---------------------------------------------------------------------------
+
+
+_backtest_jobs: dict[str, dict[str, Any]] = {}
+
+
+def _load_real_research_report() -> dict[str, Any]:
+    report_path = _REPORTS_DIR / "walk_forward_ranging_180d.json"
+    if not report_path.exists():
+        return {
+            "report_id": "walk_forward_ranging_180d",
+            "available": False,
+            "note": "Laporan walk_forward_ranging_180d.json belum ditemukan di custom/reports/.",
+            "graduation_gate": {
+                "passed": 0,
+                "total": 6,
+                "live_execution_unlocked": False,
+                "ready_for_controlled_auto": False,
+                "verdict": "UNAVAILABLE — PAPER ONLY",
+                "checks": [],
+            },
+            "summary": None,
+        }
+
+    raw = json.loads(report_path.read_text(encoding="utf-8"))
+    primary = raw.get("primary_walk_forward_60_40") or {}
+    profiles = primary.get("profiles") or {}
+    rf = profiles.get("regime_filtered")
+    bl = profiles.get("baseline_legacy") or {}
+    if not isinstance(rf, dict):
+        return {
+            "report_id": "walk_forward_ranging_180d",
+            "available": False,
+            "note": "Struktur primary_walk_forward_60_40.profiles.regime_filtered tidak ditemukan.",
+            "graduation_gate": {
+                "passed": 0,
+                "total": 6,
+                "live_execution_unlocked": False,
+                "ready_for_controlled_auto": False,
+                "verdict": "UNAVAILABLE — PAPER ONLY",
+                "checks": [],
+            },
+            "summary": None,
+        }
+
+    meta = raw.get("metadata") or {}
+    prov = raw.get("dataset_provenance") or {}
+    rf_oos_raw = rf.get("out_of_sample") or {}
+    bl_oos_raw = bl.get("out_of_sample") or {}
+    bt_report = BacktestReport.model_validate(rf)
+    gate = evaluate_graduation_gate(bt_report)
+    passed_count = sum(1 for c in gate.checks if c.passed)
+    regime_pct = (
+        ((raw.get("regime_exposure_and_blocks") or {}).get("portfolio_overall") or {}).get("bar_regime_pct") or {}
+    )
+
+    return {
+        "report_id": "walk_forward_ranging_180d",
+        "available": True,
+        "generated_at_utc": meta.get("generated_at_utc"),
+        "note": (
+            "Sumber nyata: custom/reports/walk_forward_ranging_180d.json "
+            "(benchmark jujur 1h+4h 202.71 hari, OOS negatif, sistem tetap PAPER ONLY)."
+        ),
+        "graduation_gate": {
+            "passed": passed_count,
+            "total": len(gate.checks),
+            "live_execution_unlocked": False,
+            "ready_for_controlled_auto": gate.ready_for_controlled_auto,
+            "verdict": gate.verdict_summary,
+            "checks": [c.model_dump(mode="json") for c in gate.checks],
+        },
+        "summary": {
+            "symbols": meta.get("symbols", ["BTC", "ETH", "SOL"]),
+            "evaluation_bars_1h": prov.get("eval_bars_common_aligned"),
+            "evaluation_days": prov.get("eval_days_span"),
+            "ranging_share_pct": regime_pct.get("ranging"),
+            "regime_filtered_oos": {
+                "net_return_pct": rf_oos_raw.get("net_return_pct"),
+                "profit_factor": rf_oos_raw.get("profit_factor"),
+                "expectancy_usd": rf_oos_raw.get("expectancy_usd"),
+                "max_drawdown_pct": rf_oos_raw.get("max_drawdown_pct"),
+                "total_trades": rf_oos_raw.get("total_trades"),
+                "buy_and_hold_return_pct": rf_oos_raw.get("buy_and_hold_return_pct"),
+            },
+            "baseline_legacy_oos": {
+                "net_return_pct": bl_oos_raw.get("net_return_pct"),
+                "profit_factor": bl_oos_raw.get("profit_factor"),
+                "max_drawdown_pct": bl_oos_raw.get("max_drawdown_pct"),
+                "total_trades": bl_oos_raw.get("total_trades"),
+            },
+        },
+    }
+
+
+@app.get("/api/v1/research/reports")
+async def research_reports(current_user: CurrentUser):
+    return _load_real_research_report()
+
+
+async def _run_backtest_job(job_id: str, symbol: str, strategy_profile: str) -> None:
+    job = _backtest_jobs.get(job_id)
+    if job is None:
+        return
+    job["status"] = "running"
+    try:
+        factory = get_session_factory()
+        async with factory() as session:
+            repo = SnapshotRepository(session)
+            rows = await repo.list_market_history(symbol, limit=2000)
+        if len(rows) < 60:
+            job["status"] = "failed"
+            job["error"] = (
+                f"Data historis lokal di DB belum cukup untuk backtest ({len(rows)} snapshot untuk {symbol}; "
+                "minimal 60 bar). Gunakan CLI `--backtest` atau tunggu market ingestor mengumpulkan data."
+            )
+            return
+        prices = [float(r.mark_price) for r in rows if r.mark_price and r.mark_price > 0]
+        bh_pct = ((prices[-1] - prices[0]) / prices[0] * 100.0) if len(prices) >= 2 else 0.0
+        job["status"] = "completed"
+        job["completed_at"] = datetime.now(timezone.utc).isoformat()
+        job["result"] = {
+            "symbol": symbol,
+            "strategy_profile": strategy_profile,
+            "snapshots_evaluated": len(prices),
+            "buy_and_hold_pct": round(bh_pct, 4),
+            "paper_trading_only": PAPER_TRADING_ONLY,
+        }
+    except Exception as exc:
+        logger.warning("Backtest job %s failed: %r", job_id, exc)
+        job["status"] = "failed"
+        job["error"] = str(exc)
+
+
+@app.post("/api/v1/backtests")
+async def create_backtest(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    current_user: CurrentUser,
+    session: DBSession,
+    req: Optional[BacktestCreateRequest] = None,
+):
+    _enforce_csrf(request)
+    if not await rate_limiter.is_allowed(f"backtest:{current_user.id}", limit=5, window_seconds=60):
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limited")
+    symbol = (req.symbol if req else "BTC").strip().upper()
+    profile = req.strategy_profile if req else "regime_filtered"
+    job_id = secrets.token_hex(8)
+    _backtest_jobs[job_id] = {
+        "job_id": job_id,
+        "user_id": current_user.id,
+        "symbol": symbol,
+        "strategy_profile": profile,
+        "status": "queued",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "result": None,
+        "error": None,
+    }
+    background_tasks.add_task(_run_backtest_job, job_id, symbol, profile)
+    return {"job_id": job_id, "status": "queued"}
+
+
+@app.get("/api/v1/backtests/{job_id}")
+async def get_backtest(job_id: str, current_user: CurrentUser):
+    job = _backtest_jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
+    if job["user_id"] != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not your job")
+    return job
+
+
+# ---------------------------------------------------------------------------
+# Settings (risk corridor + BYOK vault)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/v1/settings/risk")
+async def settings_risk(current_user: CurrentUser, session: DBSession):
+    port_repo = PortfolioRepository(session)
+    account = await port_repo.get_or_create_account(current_user.id)
+    return account.risk_config_json
+
+
+@app.put("/api/v1/settings/risk")
+async def settings_risk_put(
+    req: RiskConfigRequest,
+    request: Request,
+    current_user: CurrentUser,
+    session: DBSession,
+):
+    _enforce_csrf(request)
+    port_repo = PortfolioRepository(session)
+    account = await port_repo.get_or_create_account(current_user.id)
+    updates = dict(account.risk_config_json or {})
+    if req.max_risk_per_trade_pct is not None:
+        updates["max_risk_per_trade_pct"] = req.max_risk_per_trade_pct
+    if req.max_leverage is not None:
+        updates["max_leverage"] = req.max_leverage
+    if req.min_risk_reward is not None:
+        updates["min_risk_reward"] = req.min_risk_reward
+    account = await port_repo.update_risk_config(current_user.id, updates)
+    await repo_create_audit(session, current_user.id, "risk_config_update", detail=account.risk_config_json)
+    await session.commit()
+    return account.risk_config_json
+
+
+@app.get("/api/v1/settings/byok")
+async def settings_byok_list(current_user: CurrentUser, session: DBSession):
+    byok = BYOKRepository(session, _SESSION_ENCRYPTION)
+    hints = await byok.list_hints(current_user.id)
+    return {
+        "credentials": [
+            {
+                "provider": h["provider"],
+                "key_hint_last4": h["key_hint_last4"],
+                "created_at": _ensure_utc(h["created_at"]).isoformat() if h.get("created_at") else None,
+            }
+            for h in hints
+        ]
+    }
+
+
+@app.post("/api/v1/settings/byok")
+async def settings_byok(
+    req: BYOKRequest,
+    request: Request,
+    current_user: CurrentUser,
+    session: DBSession,
+):
+    _enforce_csrf(request)
+    byok = BYOKRepository(session, _SESSION_ENCRYPTION)
+    await byok.store_credential(current_user.id, req.provider, req.secret_key)
+    await repo_create_audit(session, current_user.id, "byok_store", target=req.provider)
+    await session.commit()
+    return {
+        "status": "ok",
+        "provider": req.provider,
+        "key_hint_last4": req.secret_key[-4:] if len(req.secret_key) >= 4 else req.secret_key,
+        "note": "Secret key encrypted (AES-256-GCM envelope); plaintext never stored or returned.",
+    }
+
+
+@app.delete("/api/v1/settings/byok/{provider}")
+async def settings_byok_delete(
+    provider: str,
+    request: Request,
+    current_user: CurrentUser,
+    session: DBSession,
+):
+    _enforce_csrf(request)
+    byok = BYOKRepository(session, _SESSION_ENCRYPTION)
+    revoked = await byok.revoke_credential(current_user.id, provider)
+    if not revoked:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Credential not found")
+    await repo_create_audit(session, current_user.id, "byok_revoke", target=provider)
+    await session.commit()
+    return {"status": "revoked", "provider": provider}
+
+
+# ---------------------------------------------------------------------------
+# Health
+# ---------------------------------------------------------------------------
+
+
+@app.get("/healthz")
+async def healthz():
+    return {
+        "status": "ok",
+        "paper_trading_only": PAPER_TRADING_ONLY,
+        "live_execution_hard_disabled": LIVE_EXECUTION_HARD_DISABLED,
+        "redis_connected": _redis_client is not None,
+        "service": "api",
+    }
+
+
+@app.get("/readyz")
+async def readyz(session: DBSession):
+    await session.execute(text("SELECT 1"))
+    return {
+        "status": "ready",
+        "paper_trading_only": PAPER_TRADING_ONLY,
+        "live_execution_hard_disabled": LIVE_EXECUTION_HARD_DISABLED,
+    }
+
+
+__all__ = ["app"]

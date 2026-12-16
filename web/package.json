@@ -1,0 +1,36 @@
+{
+  "name": "asteria-web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Asteria — Crypto Futures AI & Whale Terminal (Public Multi-User Web App, Paper Trading Only)",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "lint": "next lint",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "next": "16.5.1",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "lightweight-charts": "^4.2.0",
+    "@tanstack/react-query": "^5.66.0",
+    "zod": "^3.24.1",
+    "clsx": "^2.1.1",
+    "tailwind-merge": "^2.6.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.0",
+    "@types/node": "^22.13.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "tailwindcss": "^3.4.17",
+    "postcss": "^8.5.0",
+    "autoprefixer": "^10.4.20",
+    "eslint": "^9.21.0",
+    "eslint-config-next": "16.5.1",
+    "playwright": "^1.51.0"
+  }
+}

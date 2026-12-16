@@ -18,6 +18,7 @@ from custom import cli
 from custom.data.schemas import Candle, FundingHistoryPoint
 from custom.engine.backtester import (
     WalkForwardBacktester,
+    _build_split_metrics,
     _compute_sharpe_and_sortino,
 )
 from custom.engine.models import (
@@ -224,6 +225,70 @@ def test_sharpe_and_sortino_math_and_edge_cases() -> None:
     assert got_sharpe is not None and got_sortino is not None
     assert got_sharpe == pytest.approx(exp_sharpe, rel=1e-12)
     assert got_sortino == pytest.approx(exp_sortino, rel=1e-12)
+
+
+def test_sharpe_sortino_and_split_metrics_overflow_and_degenerate_guards() -> None:
+    # Extreme single-step jump must not raise OverflowError; returns finite Sharpe (no negative returns -> sortino None)
+    sh_jump, so_jump = _compute_sharpe_and_sortino([1.0, 1e200, 1e200])
+    assert sh_jump is not None and math.isfinite(sh_jump)
+    assert so_jump is None
+
+    # Extreme jump followed by pullback with representable scaled downside -> both Sharpe and Sortino finite
+    sh_jump_neg, so_jump_neg = _compute_sharpe_and_sortino([1.0, 1e100, 0.5e100])
+    assert sh_jump_neg is not None and math.isfinite(sh_jump_neg)
+    assert so_jump_neg is not None and math.isfinite(so_jump_neg)
+
+    # Step return overflowing float64 -> (None, None)
+    assert _compute_sharpe_and_sortino([1e-200, 1e200, 1e200]) == (None, None)
+
+    # NaN / Inf / -Inf elements -> (None, None)
+    for bad_series in (
+        [float("nan"), 100.0, 101.0],
+        [100.0, float("nan"), 101.0],
+        [100.0, 101.0, float("inf")],
+        [100.0, 101.0, float("-inf")],
+    ):
+        assert _compute_sharpe_and_sortino(bad_series) == (None, None)
+
+    # prev_eq <= 0 anywhere in preceding steps -> (None, None)
+    for non_pos_series in (
+        [0.0, 100.0, 105.0],
+        [-10.0, 100.0, 105.0],
+        [100.0, 0.0, 105.0],
+        [100.0, -5.0, 105.0],
+    ):
+        assert _compute_sharpe_and_sortino(non_pos_series) == (None, None)
+
+    # Constant non-zero return series (+10% each bar) -> zero variance, non-zero mean -> (None, None)
+    assert _compute_sharpe_and_sortino([100.0, 110.0, 121.0, 133.1]) == (None, None)
+
+    # _build_split_metrics rejects non-finite net_return_pct and excess_return_vs_bh_pct explicitly
+    now = datetime.now(timezone.utc)
+    with pytest.raises(ValueError, match="Non-finite split net_return_pct"):
+        _build_split_metrics(
+            window_name="overall",
+            start_utc=now,
+            end_utc=now,
+            bars_evaluated=3,
+            start_equity=1e-200,
+            end_equity=1e200,
+            equity_series=[1e-200, 1e200, 1e200],
+            trades=[],
+            buy_and_hold_return_pct=0.0,
+        )
+
+    with pytest.raises(ValueError, match="Non-finite split excess_return_vs_bh_pct"):
+        _build_split_metrics(
+            window_name="overall",
+            start_utc=now,
+            end_utc=now,
+            bars_evaluated=3,
+            start_equity=1.0,
+            end_equity=1e306,
+            equity_series=[1.0, 1e306, 1e306],
+            trades=[],
+            buy_and_hold_return_pct=-1e308,
+        )
 
 
 # ---------------------------------------------------------------------------

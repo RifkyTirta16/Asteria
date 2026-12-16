@@ -269,6 +269,28 @@ class TickPriceWindow(_StrictBaseModel):
         return _ensure_utc(value)
 
 
+class L2BookSnapshotRecord(_StrictBaseModel):
+    """A single orderbook L2 snapshot captured from the public WebSocket feed or a REST poll.
+
+    `timestamp_ms` is the frame/candle observation time in epoch milliseconds and is used
+    for strict point-in-time (zero-lookahead) queries (`recorded_at_utc <= bar_close_utc`).
+    `exchange_time_ms` is the upstream exchange timestamp when available (REST polls may
+    not expose it, hence `Optional`).
+    """
+
+    symbol: str
+    observed_at_utc: datetime
+    timestamp_ms: int = Field(..., ge=0, description="Observation time in Unix epoch milliseconds.")
+    exchange_time_ms: Optional[int] = Field(default=None, ge=0)
+    source: Literal["ws_l2Book", "rest_l2Book"] = "ws_l2Book"
+    orderbook: OrderbookSummary
+
+    @field_validator("observed_at_utc")
+    @classmethod
+    def _normalize_observed_at(cls, value: datetime) -> datetime:
+        return _ensure_utc(value)
+
+
 class MarketWhaleSnapshot(_StrictBaseModel):
     """Top-level unified market, whale positioning, and on-chain flow snapshot."""
 
@@ -480,6 +502,7 @@ __all__ = [
     "Candle",
     "ExchangeFlowEvent",
     "FundingHistoryPoint",
+    "L2BookSnapshotRecord",
     "MarketWhaleSnapshot",
     "OnChainFlowSummary",
     "OrderbookSummary",

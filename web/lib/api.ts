@@ -1,0 +1,426 @@
+/** Klien API bersama untuk frontend Asteria (Fase 8).
+ *
+ * - Menggunakan endpoint relatif `/api/v1/*` (Next.js rewrite → backend FastAPI di :8000).
+ * - Mengirim `credentials: "include"` agar cookie httpOnly (access/refresh token) ikut serta.
+ * - Menambahkan header `csrf-token` dari cookie `asteria_csrf_token` pada request yang mengubah state.
+ * - Mengarahkan ke `/login` secara otomatis saat 401 (session kedaluwarsa / tidak sah).
+ */
+
+import { getCookie } from "./cookies";
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
+
+const CSRF_COOKIE_NAME = "asteria_csrf_token";
+
+function csrfToken(): string {
+  if (typeof document === "undefined") return "";
+  return getCookie(CSRF_COOKIE_NAME) || "";
+}
+
+export interface ApiError extends Error {
+  status: number;
+  detail?: string;
+}
+
+async function handleResponse(res: Response): Promise<any> {
+  let body: any = null;
+  const contentType = res.headers.get("content-type") || "";
+  if (contentType.includes("application/json")) {
+    try {
+      body = await res.json();
+    } catch {
+      body = null;
+    }
+  } else {
+    body = await res.text();
+  }
+  if (!res.ok) {
+    const detail = body && typeof body === "object" ? body.detail : undefined;
+    const err: ApiError = Object.assign(new Error(detail ?? `Request failed (${res.status})`), {
+      status: res.status,
+      detail,
+    });
+    throw err;
+  }
+  return body;
+}
+
+function requestHeaders(method: string, extra: Record<string, string> = {}): HeadersInit {
+  const headers: Record<string, string> = { ...extra };
+  if (method !== "GET" && method !== "HEAD") {
+    const token = csrfToken();
+    if (token) headers["csrf-token"] = token;
+  }
+  return headers;
+}
+
+export async function apiRequest(
+  path: string,
+  { method = "GET", body, headers }: { method?: string; body?: any; headers?: Record<string, string> } = {}
+): Promise<any> {
+  const url = `${API_BASE}${path}`;
+  const init: RequestInit = {
+    method,
+    headers: {
+      "content-type": "application/json",
+      ...requestHeaders(method, headers),
+    },
+    credentials: "include",
+  };
+  if (body !== undefined) init.body = JSON.stringify(body);
+  const res = await fetch(url, init);
+  return handleResponse(res);
+}
+
+// ---------------------------------------------------------------------------
+// Auth
+// ---------------------------------------------------------------------------
+
+export interface AuthUser {
+  user_id: number;
+  email: string;
+  role: string;
+  status: string;
+  paper_trading_only: boolean;
+  live_execution_hard_disabled: boolean;
+}
+
+export async function apiLogin(email: string, password: string): Promise<AuthUser> {
+  const data = await apiRequest("/api/v1/auth/login", {
+    method: "POST",
+    body: { email, password },
+  });
+  return data;
+}
+
+export async function apiRegister(email: string, password: string): Promise<any> {
+  return apiRequest("/api/v1/auth/register", { method: "POST", body: { email, password } });
+}
+
+export async function apiLogout(): Promise<any> {
+  return apiRequest("/api/v1/auth/logout", { method: "POST" });
+}
+
+export async function apiMe(): Promise<AuthUser> {
+  return apiRequest("/api/v1/auth/me");
+}
+
+export async function apiRefresh(): Promise<any> {
+  return apiRequest("/api/v1/auth/refresh", { method: "POST" });
+}
+
+// ---------------------------------------------------------------------------
+// Market & Whale (shared market plane)
+// ---------------------------------------------------------------------------
+
+export interface MarketQuote {
+  symbol: string;
+  mark_price: number;
+  funding_rate_hourly: number;
+  open_interest_usd: number;
+  volume_24h_usd?: number;
+  spread_bps?: number;
+  imbalance_ratio?: number;
+  regime_1h?: string | null;
+  recorded_at_utc?: string;
+}
+
+export interface MarketHistoryPoint {
+  timestamp_ms: number;
+  recorded_at_utc: string;
+  mark_price: number;
+  funding_rate_hourly: number;
+  open_interest_usd: number;
+  spread_bps: number;
+  imbalance_ratio: number;
+  regime_1h?: string | null;
+}
+
+export async function apiMarketsLatest(): Promise<Record<string, MarketQuote>> {
+  const data = await apiRequest("/api/v1/markets/latest");
+  return data.markets || {};
+}
+
+export async function apiMarketHistory(symbol: string, limit = 200): Promise<MarketHistoryPoint[]> {
+  const data = await apiRequest(`/api/v1/markets/${encodeURIComponent(symbol)}/history?limit=${limit}`);
+  return data.history || [];
+}
+
+export async function apiWhalesLatest(limit = 50): Promise<any> {
+  return apiRequest(`/api/v1/whales/latest?limit=${limit}`);
+}
+
+export async function apiWhalesDeltas(limit = 50, symbol?: string): Promise<any> {
+  const query = symbol ? `?limit=${limit}&symbol=${encodeURIComponent(symbol)}` : `?limit=${limit}`;
+  return apiRequest(`/api/v1/whales/deltas${query}`);
+}
+
+// ---------------------------------------------------------------------------
+// AI Desk
+// ---------------------------------------------------------------------------
+
+export interface DebateRequest {
+  symbol: string;
+  mode?: "deterministic" | "byok" | "gemini" | "openai" | "deepseek" | "ollama";
+  provider?: string;
+  strategy_profile?: "regime_filtered" | "baseline_legacy" | "range_mean_reversion";
+  leverage?: number;
+}
+
+export interface DebateResult {
+  symbol: string;
+  mode: string;
+  strategy_profile?: string;
+  mark_price?: number;
+  verdict: string;
+  analyst?: any;
+  skeptic?: any;
+  proposal?: any;
+  notes?: string[];
+  decision: any;
+  paper_only: boolean;
+  live_execution_blocked: boolean;
+}
+
+export async function apiDeskDebate(req: DebateRequest): Promise<DebateResult> {
+  return apiRequest("/api/v1/desk/debate", { method: "POST", body: req });
+}
+
+export interface DebateRun {
+  symbol: string;
+  stance: string;
+  verdict: string;
+  created_at: string;
+}
+
+export async function apiDeskHistory(limit = 50): Promise<DebateRun[]> {
+  const data = await apiRequest(`/api/v1/desk/history?limit=${limit}`);
+  return data.debates || [];
+}
+
+// ---------------------------------------------------------------------------
+// Paper Portfolio
+// ---------------------------------------------------------------------------
+
+export interface PaperPosition {
+  id: number;
+  symbol: string;
+  side: string;
+  size_coins: number;
+  entry_price: number;
+  mark_price?: number;
+  stop_loss?: number | null;
+  take_profit?: number | null;
+  liquidation_price?: number | null;
+  margin_locked_usd: number;
+  unrealized_pnl_usd: number;
+  opened_at_utc: string;
+}
+
+export interface ClosedTrade {
+  id?: number;
+  symbol: string;
+  side: string;
+  realized_pnl_usd: number;
+  total_fee_usd: number;
+  total_funding_usd?: number;
+  close_reason: string;
+  closed_at_utc: string;
+}
+
+export interface Portfolio {
+  account_id: number;
+  user_id: number;
+  name: string;
+  initial_equity: number;
+  cash_balance: number;
+  equity_usd: number;
+  peak_equity: number;
+  kill_switch_active: boolean;
+  risk_config: any;
+  positions: PaperPosition[];
+  recent_trades: ClosedTrade[];
+  paper_trading_only: boolean;
+}
+
+export async function apiPortfolio(): Promise<Portfolio> {
+  return apiRequest("/api/v1/portfolio");
+}
+
+export async function apiPortfolioReset(): Promise<any> {
+  return apiRequest("/api/v1/portfolio/reset", { method: "POST" });
+}
+
+export async function apiSetKillSwitch(active: boolean): Promise<{ status: string; kill_switch_active: boolean }> {
+  return apiRequest("/api/v1/portfolio/kill-switch", { method: "POST", body: { active } });
+}
+
+export async function apiClosePosition(positionId: number): Promise<any> {
+  return apiRequest(`/api/v1/portfolio/positions/${positionId}/close`, { method: "POST" });
+}
+
+// ---------------------------------------------------------------------------
+// 1-Click Paper Copilot
+// ---------------------------------------------------------------------------
+
+export interface CopilotPrepareRequest {
+  symbol: string;
+  side: "LONG" | "SHORT";
+  leverage?: number;
+}
+
+export interface CopilotTicket {
+  ticket_id: string;
+  confirm_token: string;
+  symbol: string;
+  side: string;
+  status: string;
+  expires_at: string;
+  ttl_seconds: number;
+  paper_only: boolean;
+  live_execution_blocked: boolean;
+}
+
+export async function apiCopilotPrepare(req: CopilotPrepareRequest): Promise<CopilotTicket> {
+  return apiRequest("/api/v1/copilot/prepare", { method: "POST", body: req });
+}
+
+export interface CopilotConfirmRequest {
+  ticket_id: string;
+  confirm_token: string;
+}
+
+export async function apiCopilotConfirm(req: CopilotConfirmRequest): Promise<any> {
+  return apiRequest("/api/v1/copilot/confirm", { method: "POST", body: req });
+}
+
+export async function apiCopilotCancel(req: CopilotConfirmRequest): Promise<any> {
+  return apiRequest("/api/v1/copilot/cancel", { method: "POST", body: req });
+}
+
+// ---------------------------------------------------------------------------
+// Settings (risk corridor + BYOK)
+// ---------------------------------------------------------------------------
+
+export interface RiskConfig {
+  max_risk_per_trade_pct: number;
+  max_leverage: number;
+  min_risk_reward: number;
+  mandatory_stop_loss: boolean;
+  kill_switch_active: boolean;
+}
+
+export async function apiSettingsRisk(): Promise<RiskConfig> {
+  return apiRequest("/api/v1/settings/risk");
+}
+
+export interface RiskConfigUpdate {
+  max_risk_per_trade_pct?: number;
+  max_leverage?: number;
+  min_risk_reward?: number;
+}
+
+export async function apiSettingsRiskPut(updates: RiskConfigUpdate): Promise<RiskConfig> {
+  return apiRequest("/api/v1/settings/risk", { method: "PUT", body: updates });
+}
+
+export interface ByokRequest {
+  provider: string;
+  secret_key: string;
+}
+
+export interface ByokHint {
+  provider: string;
+  key_hint_last4: string | null;
+  created_at: string | null;
+}
+
+export async function apiSettingsByokList(): Promise<ByokHint[]> {
+  const data = await apiRequest("/api/v1/settings/byok");
+  return data.credentials || [];
+}
+
+export async function apiSettingsByok(req: ByokRequest): Promise<any> {
+  return apiRequest("/api/v1/settings/byok", { method: "POST", body: req });
+}
+
+export async function apiSettingsByokDelete(provider: string): Promise<any> {
+  return apiRequest(`/api/v1/settings/byok/${provider}`, { method: "DELETE" });
+}
+
+// ---------------------------------------------------------------------------
+// Research & Graduation Gate
+// ---------------------------------------------------------------------------
+
+export interface GateCheckItem {
+  name: string;
+  passed: boolean;
+  actual: string;
+  threshold: string;
+  detail: string;
+}
+
+export interface GraduationGate {
+  passed: number;
+  total: number;
+  live_execution_unlocked: boolean;
+  ready_for_controlled_auto?: boolean;
+  verdict?: string;
+  checks: GateCheckItem[];
+}
+
+export interface ResearchReport {
+  report_id: string;
+  available: boolean;
+  generated_at_utc?: string | null;
+  note: string;
+  graduation_gate: GraduationGate;
+  summary?: {
+    symbols: string[];
+    evaluation_bars_1h?: number | null;
+    evaluation_days?: number | null;
+    ranging_share_pct?: number | null;
+    regime_filtered_oos?: {
+      net_return_pct?: number | null;
+      profit_factor?: number | null;
+      expectancy_usd?: number | null;
+      max_drawdown_pct?: number | null;
+      total_trades?: number | null;
+      buy_and_hold_return_pct?: number | null;
+    };
+    baseline_legacy_oos?: {
+      net_return_pct?: number | null;
+      profit_factor?: number | null;
+      max_drawdown_pct?: number | null;
+      total_trades?: number | null;
+    };
+  } | null;
+}
+
+export async function apiResearchReports(): Promise<ResearchReport> {
+  return apiRequest("/api/v1/research/reports");
+}
+
+// ---------------------------------------------------------------------------
+// Backtest jobs
+// ---------------------------------------------------------------------------
+
+export async function apiCreateBacktest(): Promise<{ job_id: string; status: string }> {
+  return apiRequest("/api/v1/backtests", { method: "POST" });
+}
+
+export async function apiGetBacktest(job_id: string): Promise<any> {
+  return apiRequest(`/api/v1/backtests/${job_id}`);
+}
+
+// ---------------------------------------------------------------------------
+// Health
+// ---------------------------------------------------------------------------
+
+export async function apiHealth(): Promise<any> {
+  return apiRequest("/healthz");
+}
+
+export async function apiReady(): Promise<any> {
+  return apiRequest("/readyz");
+}

@@ -1,0 +1,366 @@
+"""Model SQLAlchemy 2.0 untuk lapisan penyimpanan Asteria (Fase 6).
+
+Tabel dibagi menjadi dua lapangan tegas:
+- **Shared Market Plane** (tidak ada `user_id`; ditulis HANYA oleh Ingestion Worker,
+  dibaca oleh semua pengguna): pasar, orderbook L2, posisi whale, delta whale, aliran bursa.
+- **Private User Plane** (setiap tabel wajib punya `user_id` + foreign key + index;
+  di Postgrekas dipasang Row-Level Security pada Fase 6/9): pengguna, sesi refresh,
+  kredensial LLM milik user (envelope enkripsi), akun paper, posisi, riwayat perdagangan,
+  tiket copilot, jalur debat, audit log.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+from typing import Optional
+
+from sqlalchemy import (
+    Integer,
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    JSON,
+    Numeric,
+    String,
+    Text,
+    func,
+    text,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+from custom.storage.db import Base
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# ---------------------------------------------------------------------------
+# Shared Market Plane (ditulis oleh Ingestion Worker, dibaca oleh semua user)
+# ---------------------------------------------------------------------------
+
+
+class MarketSnapshot(Base):
+    __tablename__ = "market_snapshots"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    recorded_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True, nullable=False
+    )
+    symbol: Mapped[str] = mapped_column(String(16), index=True, nullable=False)
+    source: Mapped[str] = mapped_column(String(32), nullable=False, default="ingestor")
+    mark_price: Mapped[float] = mapped_column(Float, nullable=False)
+    index_price: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    funding_rate_hourly: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    open_interest_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    volume_24h_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    spread_bps: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    imbalance_ratio: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    regime_1h: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    raw_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+
+    __table_args__ = (
+        Index("ix_market_snapshots_symbol_recorded", "symbol", "recorded_at_utc"),
+    )
+
+
+class OrderbookL2Snapshot(Base):
+    __tablename__ = "orderbook_l2_snapshots"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    recorded_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True, nullable=False
+    )
+    symbol: Mapped[str] = mapped_column(String(16), index=True, nullable=False)
+    best_bid: Mapped[float] = mapped_column(Float, nullable=False)
+    best_ask: Mapped[float] = mapped_column(Float, nullable=False)
+    spread_bps: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    imbalance_ratio: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    bid_depth_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    ask_depth_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    raw_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+
+    __table_args__ = (
+        Index("ix_orderbook_l2_symbol_recorded", "symbol", "recorded_at_utc"),
+    )
+
+
+class WhalePositionSnapshot(Base):
+    __tablename__ = "whale_position_snapshots"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    recorded_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True, nullable=False
+    )
+    address: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    label: Mapped[str] = mapped_column(String(128), nullable=False)
+    wallet_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    account_value_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    total_notional_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    positions_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    fetch_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    __table_args__ = (
+        Index("ix_whale_position_address_recorded", "address", "recorded_at_utc"),
+    )
+
+
+class WhaleDeltaEvent(Base):
+    __tablename__ = "whale_delta_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    recorded_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True, nullable=False
+    )
+    address: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    label: Mapped[str] = mapped_column(String(128), nullable=False)
+    wallet_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    symbol: Mapped[str] = mapped_column(String(16), index=True, nullable=False)
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    side: Mapped[str] = mapped_column(String(8), nullable=False)
+    delta_notional_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    new_notional_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+
+    __table_args__ = (
+        Index("ix_whale_delta_symbol_recorded", "symbol", "recorded_at_utc"),
+    )
+
+
+class ExchangeFlowSnapshot(Base):
+    __tablename__ = "exchange_flow_snapshots"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    recorded_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True, nullable=False
+    )
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    net_inflow_eth: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    net_inflow_usd_stablecoins: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    raw_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+
+
+# ---------------------------------------------------------------------------
+# Private User Plane (wajib `user_id`; anti-IDOR di lapis repository + RLS PG)
+# ---------------------------------------------------------------------------
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    role: Mapped[str] = mapped_column(String(32), nullable=False, default="trader")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    paper_accounts: Mapped[list["PaperAccount"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    refresh_sessions: Mapped[list["RefreshSession"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    llm_credentials: Mapped[list["UserLLMCredential"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    audit_logs: Mapped[list["AuditLog"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+
+
+class RefreshSession(Base):
+    __tablename__ = "refresh_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    token_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    user: Mapped["User"] = relationship(back_populates="refresh_sessions")
+
+
+class UserLLMCredential(Base):
+    """Envelope-encrypted BYOK LLM key milik user; nol plaintext di DB/log."""
+
+    __tablename__ = "user_llm_credentials"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    encrypted_key_ciphertext: Mapped[str] = mapped_column(Text, nullable=False)
+    encrypted_dek: Mapped[str] = mapped_column(Text, nullable=False)
+    key_hint_last4: Mapped[Optional[str]] = mapped_column(String(4), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    user: Mapped["User"] = relationship(back_populates="llm_credentials")
+
+    __table_args__ = (
+        Index("ix_user_llm_credentials_user_provider", "user_id", "provider", unique=True),
+    )
+
+
+class PaperAccount(Base):
+    __tablename__ = "paper_accounts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(128), nullable=False, default="Paper Account")
+    initial_equity: Mapped[float] = mapped_column(Float, nullable=False, default=10_000.0)
+    cash_balance: Mapped[float] = mapped_column(Float, nullable=False, default=10_000.0)
+    peak_equity: Mapped[float] = mapped_column(Float, nullable=False, default=10_000.0)
+    risk_config_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    kill_switch_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    user: Mapped["User"] = relationship(back_populates="paper_accounts")
+    positions: Mapped[list["PaperPosition"]] = relationship(
+        back_populates="account", cascade="all, delete-orphan"
+    )
+    closed_trades: Mapped[list["ClosedTrade"]] = relationship(
+        back_populates="account", cascade="all, delete-orphan"
+    )
+    copilot_tickets: Mapped[list["CopilotTicket"]] = relationship(
+        back_populates="account", cascade="all, delete-orphan"
+    )
+    debate_runs: Mapped[list["DebateRun"]] = relationship(
+        back_populates="account", cascade="all, delete-orphan"
+    )
+
+
+class PaperPosition(Base):
+    __tablename__ = "paper_positions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    account_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("paper_accounts.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    symbol: Mapped[str] = mapped_column(String(16), index=True, nullable=False)
+    side: Mapped[str] = mapped_column(String(8), nullable=False)
+    size_coins: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    entry_price: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    stop_loss: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    take_profit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    liquidation_price: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    margin_locked_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    unrealized_pnl_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    opened_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    account: Mapped["PaperAccount"] = relationship(back_populates="positions")
+
+
+class ClosedTrade(Base):
+    __tablename__ = "closed_trades"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    account_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("paper_accounts.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    symbol: Mapped[str] = mapped_column(String(16), index=True, nullable=False)
+    side: Mapped[str] = mapped_column(String(8), nullable=False)
+    realized_pnl_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    total_fee_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    total_funding_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    close_reason: Mapped[str] = mapped_column(String(32), nullable=False)
+    closed_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    account: Mapped["PaperAccount"] = relationship(back_populates="closed_trades")
+
+
+class CopilotTicket(Base):
+    __tablename__ = "copilot_tickets"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    account_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("paper_accounts.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    ticket_id: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    confirm_token: Mapped[str] = mapped_column(String(64), nullable=False)
+    symbol: Mapped[str] = mapped_column(String(16), index=True, nullable=False)
+    side: Mapped[str] = mapped_column(String(8), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING_CONFIRMATION")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    confirmed_at_utc: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    account: Mapped["PaperAccount"] = relationship(back_populates="copilot_tickets")
+
+
+class DebateRun(Base):
+    __tablename__ = "debate_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    account_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("paper_accounts.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    symbol: Mapped[str] = mapped_column(String(16), index=True, nullable=False)
+    stance: Mapped[str] = mapped_column(String(16), nullable=False)
+    verdict: Mapped[str] = mapped_column(String(16), nullable=False)
+    result_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    account: Mapped["PaperAccount"] = relationship(back_populates="debate_runs")
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    target: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    detail_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    user: Mapped["User"] = relationship(back_populates="audit_logs")
+
+
+__all__ = [
+    "Base",
+    "User",
+    "RefreshSession",
+    "UserLLMCredential",
+    "PaperAccount",
+    "PaperPosition",
+    "ClosedTrade",
+    "CopilotTicket",
+    "DebateRun",
+    "AuditLog",
+    "MarketSnapshot",
+    "OrderbookL2Snapshot",
+    "WhalePositionSnapshot",
+    "WhaleDeltaEvent",
+    "ExchangeFlowSnapshot",
+    "_utc_now",
+]

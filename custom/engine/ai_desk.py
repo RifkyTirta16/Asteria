@@ -36,7 +36,7 @@ DEFAULT_CONFIGS_DIR = Path(__file__).resolve().parent.parent / "configs"
 ANALYST_CONFIG_FILENAME = "crypto_futures_analyst.json"
 SKEPTIC_CONFIG_FILENAME = "bear_skeptic_agent.json"
 SUPPORTED_MODES = frozenset({"auto", "deterministic", "gemini", "openai", "deepseek", "ollama"})
-SUPPORTED_STRATEGY_PROFILES = frozenset({"regime_filtered", "baseline_legacy"})
+SUPPORTED_STRATEGY_PROFILES = frozenset({"regime_filtered", "baseline_legacy", "range_mean_reversion"})
 DEFAULT_CLOUD_TIMEOUT_SECONDS = 30.0
 DEFAULT_OLLAMA_TIMEOUT_SECONDS = 180.0
 DEFAULT_OLLAMA_NUM_PREDICT = 512
@@ -52,6 +52,17 @@ _WHALE_MIN_TOTAL_USD = 250_000.0
 _WHALE_CAUTION_DIFF_USD = 250_000.0
 _WHALE_VETO_DIFF_USD = 2_000_000.0
 _DEFAULT_RR_TARGET_MULTIPLIER = 2.2
+
+# --- Range Mean Reversion (range_mean_reversion) strategy thresholds ---
+# Active ONLY in ranging regime (ADX_14 < 18 AND ER_20 < 0.20 on 1h).
+# Fades price extended from EMA-20; target = EMA-20 (mean reversion).
+_RMR_ADX_MAX = 18.0
+_RMR_ER_MAX = 0.20
+_RMR_ENTRY_EXTENSION_ATR = 1.5      # price must be >= 1.5x ATR from EMA-20 to enter
+_RMR_STOP_ATR = 2.0                 # stop distance = 2.0x ATR
+_RMR_MIN_RR = 2.0                   # minimum reward:risk
+_RMR_MAX_HOLD_BARS = 24             # time exit after 24 bars if not hit SL/TP
+_RMR_NO_TRADE_ZONE_ATR = 0.5        # do not trade if within 0.5x ATR of EMA-20 (no edge)
 
 
 class LLMProviderError(RuntimeError):
@@ -254,6 +265,7 @@ class AITradingDesk:
         http_timeout_seconds: Optional[float] = None,
         http_client: Optional[httpx.Client] = None,
         strategy_profile: StrategyProfileLiteral = "regime_filtered",
+        api_keys: Optional[dict[str, str]] = None,
     ) -> None:
         if http_timeout_seconds is not None:
             timeout_val = float(http_timeout_seconds)
@@ -278,6 +290,11 @@ class AITradingDesk:
         self.risk_config: RiskConfig = risk_config if risk_config is not None else RiskConfig()
         self.allow_fallback: bool = allow_fallback
         self._http_client: Optional[httpx.Client] = http_client
+        self._api_keys: dict[str, str] = {
+            k.strip().lower(): v.strip()
+            for k, v in (api_keys or {}).items()
+            if isinstance(k, str) and isinstance(v, str) and v.strip()
+        }
 
         self.analyst_config: dict[str, Any] = load_agent_config(
             self.configs_dir / ANALYST_CONFIG_FILENAME
@@ -285,6 +302,19 @@ class AITradingDesk:
         self.skeptic_config: dict[str, Any] = load_agent_config(
             self.configs_dir / SKEPTIC_CONFIG_FILENAME
         )
+
+    def _get_api_key(self, provider: str) -> str:
+        """Resolve per-instance BYOK key first (multi-user safe), then fall back to env."""
+        p = provider.strip().lower()
+        if p in self._api_keys:
+            return self._api_keys[p]
+        env_map = {
+            "gemini": "GEMINI_API_KEY",
+            "openai": "OPENAI_API_KEY",
+            "deepseek": "DEEPSEEK_API_KEY",
+        }
+        env_name = env_map.get(p)
+        return os.getenv(env_name, "").strip() if env_name else ""
 
     def _resolve_timeout(self, provider: str) -> float:
         """Resolve HTTP timeout: explicit arg -> LLM_TIMEOUT_SECONDS env -> provider default."""
@@ -342,11 +372,11 @@ class AITradingDesk:
             )
 
         if requested == "auto":
-            if os.getenv("GEMINI_API_KEY", "").strip():
+            if self._get_api_key("gemini"):
                 return "gemini", os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash", None
-            if os.getenv("OPENAI_API_KEY", "").strip():
+            if self._get_api_key("openai"):
                 return "openai", os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip() or "gpt-4o-mini", None
-            if os.getenv("DEEPSEEK_API_KEY", "").strip():
+            if self._get_api_key("deepseek"):
                 return "deepseek", os.getenv("DEEPSEEK_MODEL", "deepseek-chat").strip() or "deepseek-chat", None
             return (
                 "deterministic",
@@ -356,7 +386,7 @@ class AITradingDesk:
             )
 
         if requested == "gemini":
-            if not os.getenv("GEMINI_API_KEY", "").strip():
+            if not self._get_api_key("gemini"):
                 msg = "LLM provider 'gemini' selected, but GEMINI_API_KEY is not configured."
                 if not self.allow_fallback:
                     raise LLMProviderError(msg)
@@ -364,7 +394,7 @@ class AITradingDesk:
             return "gemini", os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash", None
 
         if requested == "openai":
-            if not os.getenv("OPENAI_API_KEY", "").strip():
+            if not self._get_api_key("openai"):
                 msg = "LLM provider 'openai' selected, but OPENAI_API_KEY is not configured."
                 if not self.allow_fallback:
                     raise LLMProviderError(msg)
@@ -372,7 +402,7 @@ class AITradingDesk:
             return "openai", os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip() or "gpt-4o-mini", None
 
         if requested == "deepseek":
-            if not os.getenv("DEEPSEEK_API_KEY", "").strip():
+            if not self._get_api_key("deepseek"):
                 msg = "LLM provider 'deepseek' selected, but DEEPSEEK_API_KEY is not configured."
                 if not self.allow_fallback:
                     raise LLMProviderError(msg)
@@ -405,7 +435,7 @@ class AITradingDesk:
 
         try:
             if provider == "gemini":
-                api_key = os.getenv("GEMINI_API_KEY", "").strip()
+                api_key = self._get_api_key("gemini")
                 active_api_key = api_key
                 url = (
                     f"https://generativelanguage.googleapis.com/v1beta/models/"
@@ -435,10 +465,10 @@ class AITradingDesk:
 
             elif provider in ("openai", "deepseek"):
                 if provider == "openai":
-                    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+                    api_key = self._get_api_key("openai")
                     url = "https://api.openai.com/v1/chat/completions"
                 else:
-                    api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
+                    api_key = self._get_api_key("deepseek")
                     url = "https://api.deepseek.com/chat/completions"
                 active_api_key = api_key
                 headers = {
@@ -880,6 +910,7 @@ class AITradingDesk:
             and tf_1h.efficiency_ratio_20 is not None
         )
         use_regime_strategy = self.strategy_profile == "regime_filtered" and has_regime_telemetry
+        use_ranging_strategy = self.strategy_profile == "range_mean_reversion" and has_regime_telemetry
 
         regime_1h = tf_1h.regime if tf_1h is not None else "unknown"
         adx_1h = tf_1h.adx_14 if tf_1h is not None else None
@@ -953,6 +984,44 @@ class AITradingDesk:
                     analyst_flags.append(
                         f"Composite score ({score:+.2f}) or DI confirmation (+DI={pdi_1h}, -DI={mdi_1h}) insufficient."
                     )
+            elif use_ranging_strategy:
+                assert tf_1h is not None and adx_1h is not None and er_1h is not None
+                # RANGE MEAN REVERSION: only trade in ranging regime, never volatile_chop.
+                if regime_1h != "ranging":
+                    analyst_flags.append(
+                        f"Range mean reversion blocked: regime={regime_1h} (requires ranging, ADX={adx_1h:.1f}, ER={er_1h:.2f})."
+                    )
+                elif regime_1h == "volatile_chop":
+                    analyst_flags.append(
+                        f"Range mean reversion blocked: volatile_chop regime (noise, no mean-reversion edge)."
+                    )
+                elif atr_pct is None or atr_pct < 0.25:
+                    analyst_flags.append(
+                        f"ATR% too low ({atr_pct or 0.0:.2f}% < 0.25%): insufficient volatility for mean reversion."
+                    )
+                elif tf_1h.ema_20 is None:
+                    analyst_flags.append("1h EMA-20 unavailable; cannot anchor mean-reversion entry.")
+                else:
+                    mark = market.mark_price
+                    ema = tf_1h.ema_20
+                    dist_from_ema = mark - ema
+                    ext_atr = abs(dist_from_ema) / atr_val if atr_val else 0.0
+
+                    # No-edge zone: too close to EMA-20 to have mean-reversion expectancy.
+                    if ext_atr < _RMR_NO_TRADE_ZONE_ATR:
+                        analyst_flags.append(
+                            f"Price within {ext_atr:.2f}x ATR of EMA-20 (< {_RMR_NO_TRADE_ZONE_ATR}x): no mean-reversion edge."
+                        )
+                    # Overextended above EMA-20 → fade down (SHORT), target EMA-20.
+                    elif dist_from_ema >= _RMR_ENTRY_EXTENSION_ATR * atr_val:
+                        candidate_side = "SHORT"
+                    # Overextended below EMA-20 → fade up (LONG), target EMA-20.
+                    elif dist_from_ema <= -_RMR_ENTRY_EXTENSION_ATR * atr_val:
+                        candidate_side = "LONG"
+                    else:
+                        analyst_flags.append(
+                            f"Price extension {ext_atr:.2f}x ATR from EMA-20 (< {_RMR_ENTRY_EXTENSION_ATR}x): not extended enough."
+                        )
             else:
                 if score >= 2.0 and htf_bias != "bearish":
                     candidate_side = "LONG"
@@ -965,6 +1034,10 @@ class AITradingDesk:
                     base_stop_mult = max(self.risk_config.atr_stop_multiplier, 2.2)
                     tp_mult = max(2.8, self.risk_config.min_rr_ratio + 0.8)
                     max_tp_swing_rr = 3.8
+                elif use_ranging_strategy:
+                    base_stop_mult = _RMR_STOP_ATR
+                    tp_mult = _RMR_MIN_RR
+                    max_tp_swing_rr = 2.0
                 else:
                     base_stop_mult = self.risk_config.atr_stop_multiplier
                     tp_mult = max(_DEFAULT_RR_TARGET_MULTIPLIER, self.risk_config.min_rr_ratio + 0.2)
@@ -978,11 +1051,19 @@ class AITradingDesk:
                         if 0.0 < (mark - structural_sl) <= 2.8 * atr_val:
                             cand_sl = min(raw_sl, structural_sl)
                     stop_dist = mark - cand_sl
-                    cand_tp = mark + tp_mult * stop_dist
-                    if tf_4h and tf_4h.recent_swing_high is not None and stop_dist > 0.0:
-                        swing_rr = (tf_4h.recent_swing_high - mark) / stop_dist
-                        if tp_mult <= swing_rr <= max_tp_swing_rr:
-                            cand_tp = tf_4h.recent_swing_high
+                    if use_ranging_strategy and tf_1h is not None and tf_1h.ema_20 is not None:
+                        # Mean-reversion target = EMA-20; enforce minimum R:R.
+                        cand_tp = tf_1h.ema_20
+                        rr_achieved = (cand_tp - mark) / stop_dist if stop_dist > 0 else 0.0
+                        if rr_achieved < _RMR_MIN_RR:
+                            # TP too close: extend to minimum R:R instead.
+                            cand_tp = mark + _RMR_MIN_RR * stop_dist
+                    else:
+                        cand_tp = mark + tp_mult * stop_dist
+                        if tf_4h and tf_4h.recent_swing_high is not None and stop_dist > 0.0:
+                            swing_rr = (tf_4h.recent_swing_high - mark) / stop_dist
+                            if tp_mult <= swing_rr <= max_tp_swing_rr:
+                                cand_tp = tf_4h.recent_swing_high
                     if cand_sl > 0.0 and cand_tp > mark and stop_dist > 0.0:
                         stop_atr_mult = stop_dist / atr_val
                         analyst_stance = "LONG"
@@ -1003,11 +1084,18 @@ class AITradingDesk:
                         if 0.0 < (structural_sl - mark) <= 2.8 * atr_val:
                             cand_sl = max(raw_sl, structural_sl)
                     stop_dist = cand_sl - mark
-                    cand_tp = mark - tp_mult * stop_dist
-                    if tf_4h and tf_4h.recent_swing_low is not None and stop_dist > 0.0:
-                        swing_rr = (mark - tf_4h.recent_swing_low) / stop_dist
-                        if tp_mult <= swing_rr <= max_tp_swing_rr and tf_4h.recent_swing_low > 0.0:
-                            cand_tp = tf_4h.recent_swing_low
+                    if use_ranging_strategy and tf_1h is not None and tf_1h.ema_20 is not None:
+                        # Mean-reversion target = EMA-20; enforce minimum R:R.
+                        cand_tp = tf_1h.ema_20
+                        rr_achieved = (mark - cand_tp) / stop_dist if stop_dist > 0 else 0.0
+                        if rr_achieved < _RMR_MIN_RR:
+                            cand_tp = mark - _RMR_MIN_RR * stop_dist
+                    else:
+                        cand_tp = mark - tp_mult * stop_dist
+                        if tf_4h and tf_4h.recent_swing_low is not None and stop_dist > 0.0:
+                            swing_rr = (mark - tf_4h.recent_swing_low) / stop_dist
+                            if tp_mult <= swing_rr <= max_tp_swing_rr and tf_4h.recent_swing_low > 0.0:
+                                cand_tp = tf_4h.recent_swing_low
                     if cand_tp > 0.0 and cand_sl > mark and stop_dist > 0.0:
                         stop_atr_mult = stop_dist / atr_val
                         analyst_stance = "SHORT"

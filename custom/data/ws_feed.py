@@ -18,7 +18,11 @@ import websockets
 from websockets.exceptions import WebSocketException
 
 from custom.data.hyperliquid import HyperliquidAPIError, parse_l2_book
-from custom.data.schemas import OrderbookSummary, TickPriceWindow
+from custom.data.schemas import (
+    L2BookSnapshotRecord,
+    OrderbookSummary,
+    TickPriceWindow,
+)
 
 HYPERLIQUID_WS_URL = "wss://api.hyperliquid.xyz/ws"
 
@@ -260,6 +264,7 @@ class HyperliquidWebSocketFeed:
         self.max_reconnect_backoff = max_reconnect_backoff
 
         self.tracker = TickTracker()
+        self._l2_snapshots: list[L2BookSnapshotRecord] = []
         self.last_error: Optional[str] = None
         self.message_count: int = 0
         self.reconnect_count: int = 0
@@ -334,6 +339,17 @@ class HyperliquidWebSocketFeed:
                 if sym in self._symbol_set:
                     self.tracker.record_orderbook(sym, summary)
                     self.tracker.record_price(sym, summary.mid_price, ts=obs_ts)
+                    obs_dt = _ensure_utc(now_utc)
+                    self._l2_snapshots.append(
+                        L2BookSnapshotRecord(
+                            symbol=sym,
+                            observed_at_utc=obs_dt,
+                            timestamp_ms=int(obs_dt.timestamp() * 1000),
+                            exchange_time_ms=int(msg.get("data", {}).get("time", 0)) or None,
+                            source="ws_l2Book",
+                            orderbook=summary,
+                        )
+                    )
                     updates += 1
         elif channel == "trades":
             for sym, px in parse_ws_trades(msg, self.symbols):
@@ -492,6 +508,13 @@ class HyperliquidWebSocketFeed:
     def latest_orderbooks(self) -> dict[str, OrderbookSummary]:
         return self.tracker.latest_orderbooks()
 
+    def drain_orderbook_snapshots(self) -> list[L2BookSnapshotRecord]:
+        """Return and clear all captured `L2BookSnapshotRecord`s since the last drain."""
+        with self.tracker._lock:
+            snapped = list(self._l2_snapshots)
+            self._l2_snapshots.clear()
+            return snapped
+
     def __enter__(self) -> "HyperliquidWebSocketFeed":
         return self.start()
 
@@ -521,6 +544,7 @@ __all__ = [
     "HYPERLIQUID_WS_URL",
     "HyperliquidWebSocketError",
     "HyperliquidWebSocketFeed",
+    "L2BookSnapshotRecord",
     "TickTracker",
     "collect_ws_ticks",
     "parse_ws_all_mids",

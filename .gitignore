@@ -9,10 +9,20 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 
-# Local paper-trading state
-custom/paper_trading.db
+# Local paper-trading & snapshot SQLite state
+custom/*.db
 custom/*.db-wal
 custom/*.db-shm
+/data/
+
+# Frontend (Next.js / Node)
+web/node_modules/
+web/.next/
+web/out/
+web/*.tsbuildinfo
+
+# Secrets (Docker)
+secrets/
 
 # Editor and OS files
 .vscode/
