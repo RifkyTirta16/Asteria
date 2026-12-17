@@ -243,7 +243,7 @@ def test_csrf_protection_on_state_changing_post():
 
 def test_byok_secret_redaction_and_list_hints():
     _login(A)
-    secret = "sk-live-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    secret = "fixture only: BYOK redaction 7Q2Z"
     r = client.post(
         "/api/v1/settings/byok",
         json={"provider": "gemini", "secret_key": secret},

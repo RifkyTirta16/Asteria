@@ -127,24 +127,24 @@ async def test_user_cannot_read_or_modify_another_users_llm_credential(session: 
     a = await _make_user(session, "cred_a@example.com")
     b = await _make_user(session, "cred_b@example.com")
 
-    await byok.store_credential(a.id, "gemini", "sk-live-AAAAAAAAAAAAAAAA")
-    await byok.store_credential(b.id, "gemini", "sk-live-BBBBBBBBBBBBBBBB")
+    secret_a = "fixture only: account A 7Q2Z"
+    secret_b = "fixture only: account B 9K4X"
+    replacement_a = "fixture only: replacement A 1R8W"
+    await byok.store_credential(a.id, "gemini", secret_a)
+    await byok.store_credential(b.id, "gemini", secret_b)
 
     # A hanya dapat hint milik A.
     hints_a = await byok.list_hints(a.id)
     assert len(hints_a) == 1
-    assert hints_a[0]["key_hint_last4"] == "AAAA"
+    assert hints_a[0]["key_hint_last4"] == secret_a[-4:]
 
-    # A tidak bisa mendekripsi kunci B (beda user -> None).
-    secret_for_b_as_a = await byok.decrypt_secret(b.id, "gemini")
-    # decrypt_secret filters by user_id, so user b's cred not visible to query for user a.
-    secret_a_as_a = await byok.decrypt_secret(a.id, "gemini")
-    assert secret_a_as_a == "sk-live-AAAAAAAAAAAAAAAA"
+    assert await byok.decrypt_secret(a.id, "gemini") == secret_a
+    assert await byok.decrypt_secret(b.id, "gemini") == secret_b
 
-    # Menyimpan ulang kredensial B dengan user_id A harus menimpa milik A (tidak bocor ke B).
-    await byok.store_credential(a.id, "gemini", "sk-live-CHANGED")
-    assert await byok.decrypt_secret(a.id, "gemini") == "sk-live-CHANGED"
-    assert await byok.decrypt_secret(b.id, "gemini") == "sk-live-BBBBBBBBBBBBBBBB"
+    # Rotasi kredensial A tidak boleh mengubah kredensial B.
+    await byok.store_credential(a.id, "gemini", replacement_a)
+    assert await byok.decrypt_secret(a.id, "gemini") == replacement_a
+    assert await byok.decrypt_secret(b.id, "gemini") == secret_b
 
 
 @pytest.mark.asyncio
