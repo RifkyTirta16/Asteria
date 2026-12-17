@@ -24,6 +24,9 @@ import {
   apiCopilotPrepare,
   apiCopilotConfirm,
   apiCopilotCancel,
+  apiWatchlistList,
+  apiWatchlistAdd,
+  apiWatchlistRemove,
   type OverviewResponse,
   type ScreenerItem,
   type CandlesResponse,
@@ -90,6 +93,40 @@ export default function TerminalPage() {
   const [ticketBusy, setTicketBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
   const [statusTone, setStatusTone] = useState<"info" | "ok" | "err">("info");
+  const [watchedSet, setWatchedSet] = useState<Set<string>>(new Set());
+
+  const loadWatchlist = useCallback(async () => {
+    try {
+      const res = await apiWatchlistList();
+      setWatchedSet(new Set((res.items || []).map((i) => i.symbol.toUpperCase())));
+    } catch {
+      // ignore if unauthenticated
+    }
+  }, []);
+
+  const handleToggleWatch = async () => {
+    const sym = selectedSymbol.toUpperCase();
+    try {
+      if (watchedSet.has(sym)) {
+        await apiWatchlistRemove(sym);
+        setWatchedSet((prev) => {
+          const next = new Set(prev);
+          next.delete(sym);
+          return next;
+        });
+        setStatusTone("info");
+        setStatusMessage(`${sym}-PERP dihapus dari Watchlist.`);
+      } else {
+        await apiWatchlistAdd(sym);
+        setWatchedSet((prev) => new Set(prev).add(sym));
+        setStatusTone("ok");
+        setStatusMessage(`${sym}-PERP disimpan ke Watchlist.`);
+      }
+    } catch (err: any) {
+      setStatusTone("err");
+      setStatusMessage(err?.detail || "Login diperlukan untuk mengelola Watchlist.");
+    }
+  };
 
   // Bottom desk tab
   const [bottomTab, setBottomTab] = useState<"positions" | "whales" | "trades">("positions");
@@ -199,12 +236,13 @@ export default function TerminalPage() {
   useEffect(() => {
     loadOverviewAndScreener();
     loadPortfolio();
+    loadWatchlist();
     const id = setInterval(() => {
       loadOverviewAndScreener();
       loadPortfolio();
     }, 15000);
     return () => clearInterval(id);
-  }, [loadOverviewAndScreener, loadPortfolio]);
+  }, [loadOverviewAndScreener, loadPortfolio, loadWatchlist]);
 
   useEffect(() => {
     if (!symbolInitialized) return;
@@ -319,12 +357,18 @@ export default function TerminalPage() {
 
     const handleResize = () => {
       if (chartContainerRef.current && chartRef.current) {
-        chartRef.current.applyOptions({ width: chartContainerRef.current.clientWidth || 720 });
+        const w = chartContainerRef.current.clientWidth;
+        if (w > 0) {
+          chartRef.current.applyOptions({ width: w });
+        }
       }
     };
     window.addEventListener("resize", handleResize);
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(handleResize) : null;
+    ro?.observe(container);
 
     return () => {
+      ro?.disconnect();
       window.removeEventListener("resize", handleResize);
       chart.remove();
       chartRef.current = null;
@@ -419,7 +463,12 @@ export default function TerminalPage() {
     setTicket(null);
     try {
       const lev = Math.max(1, Math.min(10, parseFloat(orderLeverage) || 3));
-      const res = await apiCopilotPrepare({ symbol: selectedSymbol, side: orderSide, leverage: lev });
+      const res = await apiCopilotPrepare({
+        symbol: selectedSymbol,
+        side: orderSide,
+        leverage: lev,
+        allow_live_fetch: true,
+      });
       setTicket(res);
       setStatusTone("info");
       setStatusMessage(`Tiket ${res.ticket_id} disiapkan (TTL ${res.ttl_seconds}d, drift guard 30 bps).`);
@@ -514,7 +563,7 @@ export default function TerminalPage() {
     ? ["BTC", "ETH", "SOL", "HYPE"]
     : ["BTC", "ETH", "SOL", selectedSymbol];
 
-  const isCopilotSupported = Boolean(dbMarket);
+  const isWatched = watchedSet.has(selectedSymbol.toUpperCase());
 
   return (
     <div className="min-h-screen flex flex-col bg-[#05070a] text-[#e6edf3]">
@@ -547,7 +596,7 @@ export default function TerminalPage() {
               )}
             </div>
 
-            {/* Any Hyperliquid Ticker Jump */}
+            {/* Any Hyperliquid Ticker Jump + Watchlist Pin */}
             <form onSubmit={handleCustomTickerSubmit} className="flex items-center">
               <input
                 value={customTicker}
@@ -562,6 +611,17 @@ export default function TerminalPage() {
                 GO
               </button>
             </form>
+            <button
+              type="button"
+              onClick={handleToggleWatch}
+              className={`h-7 px-2 border text-[10px] font-bold transition-colors ${
+                isWatched
+                  ? "bg-amber-500/20 border-amber-400 text-amber-300"
+                  : "bg-[#0c1118] border-[#243042] text-[#8b9bb4] hover:border-amber-500/60"
+              }`}
+            >
+              {isWatched ? "★ WATCHING" : "☆ WATCH"}
+            </button>
 
             {/* Interval Switcher */}
             <div className="flex items-center border border-[#243042] bg-[#06090e]">
@@ -904,15 +964,9 @@ export default function TerminalPage() {
                   </div>
                 </div>
 
-                {!isCopilotSupported && (
-                  <div className="p-2 bg-[#121620] border border-[#283447] text-[10px] text-amber-300">
-                    {selectedSymbol} aktif dalam mode analisis chart/L2 live. Paper Copilot saat ini mendukung pasangan ingestor utama (BTC, ETH, SOL).
-                  </div>
-                )}
-
                 <Button
                   onClick={handlePrepareTicket}
-                  disabled={ticketBusy || killSwitch || !isCopilotSupported}
+                  disabled={ticketBusy || killSwitch}
                   className="w-full"
                 >
                   {ticketBusy ? "EVALUATING RISKGATE…" : `SIAPKAN TIKET ${orderSide} ${selectedSymbol}`}

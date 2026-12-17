@@ -8,16 +8,18 @@ import {
   apiDeskDebate,
   apiDeskHistory,
   apiMarketsOverview,
+  apiMarketsScreener,
   apiCopilotPrepare,
   apiCopilotConfirm,
   apiCopilotCancel,
   type DebateResult,
   type DebateRun,
   type OverviewResponse,
+  type ScreenerItem,
   type CopilotTicket,
 } from "@/lib/api";
 
-const SYMBOLS = ["BTC", "ETH", "SOL"] as const;
+const SYMBOLS = ["BTC", "ETH", "SOL", "HYPE", "DOGE", "SUI", "XRP"] as const;
 
 function fmtUsd(val: number | null | undefined, digits = 2): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return "—";
@@ -41,6 +43,7 @@ export default function DeskPage() {
   const [debateHistory, setDebateHistory] = useState<DebateRun[]>([]);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
+  const [screenerMap, setScreenerMap] = useState<Record<string, ScreenerItem>>({});
 
   // Copilot Ticket
   const [copilotSide, setCopilotSide] = useState<"LONG" | "SHORT">("LONG");
@@ -51,8 +54,18 @@ export default function DeskPage() {
 
   const loadHistoryAndOverview = useCallback(async () => {
     try {
-      const ov = await apiMarketsOverview();
-      setOverview(ov);
+      const [ovRes, scrRes] = await Promise.allSettled([
+        apiMarketsOverview(),
+        apiMarketsScreener({ limit: 250 }),
+      ]);
+      if (ovRes.status === "fulfilled") setOverview(ovRes.value);
+      if (scrRes.status === "fulfilled") {
+        const m: Record<string, ScreenerItem> = {};
+        for (const it of scrRes.value.items || []) {
+          m[it.symbol.toUpperCase()] = it;
+        }
+        setScreenerMap(m);
+      }
     } catch {
       // ignore
     }
@@ -81,6 +94,7 @@ export default function DeskPage() {
         provider: deskMode === "byok" ? byokProvider : undefined,
         strategy_profile: strategyProfile,
         leverage: lev,
+        allow_live_fetch: true,
       });
       setDebateResult(data);
       const stance = String(data.analyst?.stance || "").toUpperCase();
@@ -105,6 +119,7 @@ export default function DeskPage() {
         symbol: symbol.toUpperCase(),
         side: copilotSide,
         leverage: lev,
+        allow_live_fetch: true,
       });
       setTicket(data);
       setTicketTone("info");
@@ -163,8 +178,15 @@ export default function DeskPage() {
     return <span className={`px-1.5 py-0.5 text-[10px] font-bold uppercase ${cls}`}>{v || "N/A"}</span>;
   };
 
-  const mkt = overview?.markets?.[symbol];
+  const symKey = symbol.toUpperCase();
+  const mkt = overview?.markets?.[symKey];
+  const scr = screenerMap[symKey];
   const tf1h = mkt?.timeframes?.["1h"];
+  const ctxMark = mkt?.mark_price ?? scr?.mark_price;
+  const ctxFundingApr =
+    mkt?.funding_rate_annualized_pct ??
+    scr?.funding_rate_annualized_pct ??
+    (mkt ? mkt.funding_rate_hourly * 24 * 365 * 100 : null);
 
   return (
     <div className="min-h-screen flex flex-col bg-[#05070a] text-[#e6edf3]">
@@ -236,18 +258,19 @@ export default function DeskPage() {
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-end">
                   <div>
-                    <label className="block text-[10px] text-[#7c8da6] mb-1">SYMBOL</label>
-                    <select
+                    <label className="block text-[10px] text-[#7c8da6] mb-1">SYMBOL (ANY PERP)</label>
+                    <input
+                      list="asteria-desk-symbols"
                       value={symbol}
-                      onChange={(e) => setSymbol(e.target.value)}
-                      className="w-full h-8 px-2 bg-[#06090e] border border-[#243042] text-xs text-[#e6edf3]"
-                    >
+                      onChange={(e) => setSymbol(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))}
+                      placeholder="BTC, HYPE…"
+                      className="w-full h-8 px-2 bg-[#06090e] border border-[#243042] text-xs uppercase text-[#e6edf3]"
+                    />
+                    <datalist id="asteria-desk-symbols">
                       {SYMBOLS.map((s) => (
-                        <option key={s} value={s}>
-                          {s}-PERP
-                        </option>
+                        <option key={s} value={s} />
                       ))}
-                    </select>
+                    </datalist>
                   </div>
 
                   <div>
@@ -444,40 +467,64 @@ export default function DeskPage() {
                 LIVE CONTEXT — {symbol}-PERP
               </div>
               <div className="p-3 font-mono text-[11px] tabular-nums space-y-1.5">
-                {mkt ? (
+                {ctxMark !== undefined ? (
                   <>
                     <div className="flex justify-between">
                       <span className="text-[#7c8da6]">Mark Price</span>
-                      <span className="text-cyan-300 font-bold">{fmtUsd(mkt.mark_price)}</span>
+                      <span className="text-cyan-300 font-bold">{fmtUsd(ctxMark)}</span>
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-[#7c8da6]">1h Regime</span>
-                      <span className="text-amber-400 font-bold uppercase">
-                        {(mkt.regime_1h || "N/A").replace("_", " ")}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-[#7c8da6]">1h ADX / ER</span>
-                      <span>
-                        {tf1h?.adx_14 !== undefined && tf1h?.adx_14 !== null ? tf1h.adx_14.toFixed(1) : "—"} /{" "}
-                        {tf1h?.efficiency_ratio_20 !== undefined && tf1h?.efficiency_ratio_20 !== null
-                          ? tf1h.efficiency_ratio_20.toFixed(2)
-                          : "—"}
-                      </span>
-                    </div>
+                    {mkt ? (
+                      <>
+                        <div className="flex justify-between">
+                          <span className="text-[#7c8da6]">1h Regime</span>
+                          <span className="text-amber-400 font-bold uppercase">
+                            {(mkt.regime_1h || "N/A").replace("_", " ")}
+                          </span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-[#7c8da6]">1h ADX / ER</span>
+                          <span>
+                            {tf1h?.adx_14 !== undefined && tf1h?.adx_14 !== null ? tf1h.adx_14.toFixed(1) : "—"} /{" "}
+                            {tf1h?.efficiency_ratio_20 !== undefined && tf1h?.efficiency_ratio_20 !== null
+                              ? tf1h.efficiency_ratio_20.toFixed(2)
+                              : "—"}
+                          </span>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="flex justify-between">
+                        <span className="text-[#7c8da6]">24h Change</span>
+                        <span
+                          className={
+                            (scr?.change_24h_pct ?? 0) >= 0 ? "text-emerald-400 font-bold" : "text-red-400 font-bold"
+                          }
+                        >
+                          {scr?.change_24h_pct !== null && scr?.change_24h_pct !== undefined
+                            ? `${scr.change_24h_pct >= 0 ? "+" : ""}${scr.change_24h_pct.toFixed(2)}%`
+                            : "—"}
+                        </span>
+                      </div>
+                    )}
                     <div className="flex justify-between">
                       <span className="text-[#7c8da6]">Funding APR</span>
-                      <span>
-                        {(mkt.funding_rate_annualized_pct ?? mkt.funding_rate_hourly * 24 * 365 * 100).toFixed(1)}%
-                      </span>
+                      <span>{ctxFundingApr !== null && ctxFundingApr !== undefined ? `${ctxFundingApr.toFixed(1)}%` : "—"}</span>
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-[#7c8da6]">L2 Imbalance</span>
-                      <span>
-                        {(mkt.imbalance_ratio ?? 0) >= 0 ? "+" : ""}
-                        {(mkt.imbalance_ratio ?? 0).toFixed(3)}
-                      </span>
-                    </div>
+                    {mkt ? (
+                      <div className="flex justify-between">
+                        <span className="text-[#7c8da6]">L2 Imbalance</span>
+                        <span>
+                          {(mkt.imbalance_ratio ?? 0) >= 0 ? "+" : ""}
+                          {(mkt.imbalance_ratio ?? 0).toFixed(3)}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="flex justify-between">
+                        <span className="text-[#7c8da6]">Open Interest</span>
+                        <span>
+                          {scr?.open_interest_usd ? `$${(scr.open_interest_usd / 1e6).toFixed(1)}M` : "—"}
+                        </span>
+                      </div>
+                    )}
                   </>
                 ) : (
                   <div className="text-[#697991]">Menunggu snapshot {symbol}…</div>

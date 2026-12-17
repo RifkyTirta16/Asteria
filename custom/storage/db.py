@@ -26,6 +26,7 @@ DEFAULT_DATABASE_URL = "sqlite+aiosqlite:///./custom/asteria_storage.db"
 Base = declarative_base()
 
 _engine: Optional[object] = None
+_engine_url: Optional[str] = None
 _session_factory: Optional[async_sessionmaker[AsyncSession]] = None
 
 
@@ -44,7 +45,7 @@ def get_database_url() -> str:
 
 def get_engine(url: Optional[str] = None, echo: bool = False):
     """Mengembalikan async engine (dikosongkan per pemanggilan untuk uji isolasi)."""
-    global _engine, _session_factory
+    global _engine, _engine_url, _session_factory
     database_url = _normalize_database_url(url or os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL))
     connect_args: dict = {}
     if database_url.startswith("sqlite+aiosqlite://"):
@@ -52,12 +53,14 @@ def get_engine(url: Optional[str] = None, echo: bool = False):
     engine = create_async_engine(database_url, echo=echo, connect_args=connect_args, pool_pre_ping=True)
     _session_factory = async_sessionmaker(engine, expire_on_commit=False)
     _engine = engine
+    _engine_url = database_url
     return engine
 
 
 def get_session_factory() -> async_sessionmaker[AsyncSession]:
-    if _session_factory is None:
-        get_engine()
+    current_url = get_database_url()
+    if _session_factory is None or _engine_url != current_url:
+        get_engine(current_url)
     assert _session_factory is not None
     return _session_factory
 
@@ -70,16 +73,18 @@ async def get_session() -> AsyncGenerator[AsyncSession, None]:
 
 
 async def dispose_engine() -> None:
-    global _engine, _session_factory
+    global _engine, _engine_url, _session_factory
     if _engine is not None:
         await _engine.dispose()
         _engine = None
+        _engine_url = None
         _session_factory = None
 
 
 async def create_all(url: Optional[str] = None) -> None:
     """Buat seluruh tabel (untuk uji / bootstrap dev; produksi pakai Alembic)."""
-    engine = get_engine(url) if url is not None else get_engine()
+    target_url = _normalize_database_url(url) if url is not None else get_database_url()
+    engine = _engine if (_engine is not None and _engine_url == target_url) else get_engine(target_url)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 

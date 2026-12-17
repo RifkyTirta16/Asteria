@@ -7,6 +7,9 @@ import { StatusBar } from "@/components/status-bar";
 import { Button } from "@/components/ui/button";
 import {
   apiMarketsScreener,
+  apiWatchlistList,
+  apiWatchlistAdd,
+  apiWatchlistRemove,
   type ScreenerItem,
   type ScreenerResponse,
 } from "@/lib/api";
@@ -85,6 +88,35 @@ export default function ScreenerPage() {
   const [limit, setLimit] = useState(100);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [watchedSet, setWatchedSet] = useState<Set<string>>(new Set());
+
+  const loadWatchlist = useCallback(async () => {
+    try {
+      const res = await apiWatchlistList();
+      setWatchedSet(new Set((res.items || []).map((i) => i.symbol.toUpperCase())));
+    } catch {
+      // unauthenticated — keep empty set
+    }
+  }, []);
+
+  const toggleWatch = async (symbol: string) => {
+    const sym = symbol.toUpperCase();
+    try {
+      if (watchedSet.has(sym)) {
+        await apiWatchlistRemove(sym);
+        setWatchedSet((prev) => {
+          const next = new Set(prev);
+          next.delete(sym);
+          return next;
+        });
+      } else {
+        await apiWatchlistAdd(sym);
+        setWatchedSet((prev) => new Set(prev).add(sym));
+      }
+    } catch {
+      setError("Login diperlukan untuk menyimpan simbol ke Watchlist.");
+    }
+  };
 
   const loadScreener = useCallback(async () => {
     try {
@@ -105,9 +137,10 @@ export default function ScreenerPage() {
 
   useEffect(() => {
     loadScreener();
+    loadWatchlist();
     const id = setInterval(loadScreener, 20000);
     return () => clearInterval(id);
-  }, [loadScreener]);
+  }, [loadScreener, loadWatchlist]);
 
   const toggleSort = (key: SortKey) => {
     if (sortBy === key) {
@@ -328,12 +361,26 @@ export default function ScreenerPage() {
                     return (
                       <tr key={r.symbol} className="hover:bg-[#111722] transition-colors">
                         <td className="px-3 py-2 font-bold">
-                          <Link
-                            href={`/terminal?symbol=${encodeURIComponent(r.symbol)}`}
-                            className="text-amber-400 hover:text-amber-300"
-                          >
-                            {r.symbol}-PERP
-                          </Link>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => toggleWatch(r.symbol)}
+                              title={watchedSet.has(r.symbol) ? "Hapus dari Watchlist" : "Simpan ke Watchlist"}
+                              className={`text-sm leading-none ${
+                                watchedSet.has(r.symbol)
+                                  ? "text-amber-400"
+                                  : "text-[#4b5b73] hover:text-amber-300"
+                              }`}
+                            >
+                              {watchedSet.has(r.symbol) ? "★" : "☆"}
+                            </button>
+                            <Link
+                              href={`/terminal?symbol=${encodeURIComponent(r.symbol)}`}
+                              className="text-amber-400 hover:text-amber-300"
+                            >
+                              {r.symbol}-PERP
+                            </Link>
+                          </div>
                         </td>
                         <td className="px-2 py-2 text-right text-cyan-300 font-semibold">
                           {fmtPrice(r.mark_price)}

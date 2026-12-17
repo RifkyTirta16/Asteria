@@ -69,7 +69,7 @@ from custom.engine.models import (
 )
 from custom.engine.paper_trader import PAPER_TRADING_ONLY
 from custom.engine.risk_gate import RiskGate
-from custom.storage.db import get_session_factory
+from custom.storage.db import create_all as db_create_all, get_database_url, get_session_factory
 from custom.storage.repositories import (
     UserRepository,
     BYOKRepository,
@@ -77,6 +77,7 @@ from custom.storage.repositories import (
     CopilotRepository,
     DebateRepository,
     SnapshotRepository,
+    WatchlistAlertRepository,
 )
 from custom.storage.encryption import EnvelopeEncryption
 from custom.workers.market_ingestor import REDIS_CHANNEL
@@ -155,6 +156,12 @@ async def _redis_pubsub_loop(client: aioredis.Redis) -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global _redis_client, _redis_listener_task
+    # Ensure newly added SQLite tables exist idempotently on local dev startup
+    if get_database_url().startswith("sqlite"):
+        try:
+            await db_create_all()
+        except Exception as exc:
+            logger.warning("SQLite schema bootstrap warning: %r", exc)
     redis_url = os.getenv("REDIS_URL", "").strip()
     if redis_url:
         try:
@@ -201,7 +208,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["content-type", "csrf-token", "authorization"],
     max_age=600,
 )
@@ -247,6 +254,7 @@ class DebateRequest(BaseModel):
     provider: Optional[str] = None
     strategy_profile: Literal["regime_filtered", "baseline_legacy", "range_mean_reversion"] = "regime_filtered"
     leverage: float = Field(default=3.0, ge=1.0, le=10.0)
+    allow_live_fetch: bool = False
 
 
 class RiskConfigRequest(BaseModel):
@@ -269,6 +277,7 @@ class CopilotPrepareRequest(BaseModel):
     leverage: float = Field(default=3.0, ge=1.0, le=10.0)
     stop_loss: Optional[float] = Field(default=None, gt=0.0)
     take_profit: Optional[float] = Field(default=None, gt=0.0)
+    allow_live_fetch: bool = False
 
 
 class CopilotConfirmRequest(BaseModel):
@@ -292,6 +301,36 @@ class BacktestCreateRequest(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
     symbol: str = "BTC"
     strategy_profile: Literal["regime_filtered", "baseline_legacy", "range_mean_reversion"] = "regime_filtered"
+
+
+AlertConditionLiteral = Literal[
+    "PRICE_ABOVE",
+    "PRICE_BELOW",
+    "FUNDING_APR_ABOVE",
+    "FUNDING_APR_BELOW",
+    "CHANGE_24H_ABOVE",
+    "CHANGE_24H_BELOW",
+]
+
+
+class WatchlistAddRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    symbol: str = Field(min_length=1, max_length=24)
+    note: str = Field(default="", max_length=160)
+
+
+class AlertRuleCreateRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    symbol: str = Field(min_length=1, max_length=24)
+    condition: AlertConditionLiteral
+    threshold: float
+    note: str = Field(default="", max_length=160)
+    cooldown_seconds: int = Field(default=300, ge=30, le=86400)
+
+
+class AlertRuleToggleRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    is_active: bool
 
 
 # ---------------------------------------------------------------------------
@@ -408,28 +447,125 @@ def _orm_positions_to_domain(
     return domain_positions
 
 
+_ONDEMAND_CACHE_TTL_SECONDS = 15.0
+_ondemand_market_cache: dict[str, tuple[float, PerpMarketData]] = {}
+
+
+async def _fetch_live_perp_market_on_demand(symbol: str) -> PerpMarketData:
+    """Build a real PerpMarketData on demand for any active Hyperliquid contract."""
+    sym = symbol.strip().upper()
+    now_mono = time.monotonic()
+    cached = _ondemand_market_cache.get(sym)
+    if cached is not None and (now_mono - cached[0]) < _ONDEMAND_CACHE_TTL_SECONDS:
+        return cached[1]
+
+    scr_rows, _ = await _get_screener_rows()
+    meta = next((r for r in scr_rows if str(r.get("symbol", "")).upper() == sym), None)
+    if meta is None:
+        raise ValueError(f"Simbol '{sym}' tidak ditemukan di universe perpetual Hyperliquid.")
+
+    ob_dict, candles_1h, candles_4h = await asyncio.gather(
+        asyncio.to_thread(fetch_l2_book_levels, sym, top_n=10),
+        asyncio.to_thread(fetch_candles, sym, "1h", lookback_candles=100),
+        asyncio.to_thread(fetch_candles, sym, "4h", lookback_candles=100),
+    )
+    ob = OrderbookSummary(
+        best_bid=float(ob_dict["best_bid"]),
+        best_ask=float(ob_dict["best_ask"]),
+        mid_price=float(ob_dict["mid_price"]),
+        spread_bps=float(ob_dict["spread_bps"]),
+        bid_notional_top_n=float(ob_dict["bid_depth_usd"]),
+        ask_notional_top_n=float(ob_dict["ask_depth_usd"]),
+        imbalance_ratio=max(-1.0, min(1.0, float(ob_dict["imbalance_ratio"]))),
+        levels=max(1, int(ob_dict.get("levels") or 10)),
+    )
+    tf_1h = compute_timeframe_indicators("1h", candles_1h)
+    tf_4h = compute_timeframe_indicators("4h", candles_4h)
+
+    perp = PerpMarketData(
+        symbol=sym,
+        mark_price=float(meta["mark_price"]),
+        oracle_price=meta.get("oracle_price"),
+        mid_price=meta.get("mid_price"),
+        funding_rate_hourly=float(meta["funding_rate_hourly"]),
+        funding_rate_annualized_pct=float(meta["funding_rate_annualized_pct"]),
+        open_interest_coins=float(meta["open_interest_coins"]),
+        open_interest_usd=float(meta["open_interest_usd"]),
+        volume_24h_usd=float(meta["volume_24h_usd"]),
+        prev_day_price=meta.get("prev_day_price"),
+        change_24h_pct=meta.get("change_24h_pct"),
+        orderbook=ob,
+        timeframes={"1h": tf_1h, "4h": tf_4h},
+    )
+    _ondemand_market_cache[sym] = (now_mono, perp)
+    return perp
+
+
 async def _build_snapshot_from_db(
     session: DBSession,
     symbol: str,
+    *,
+    allow_live_fetch: bool = False,
 ) -> tuple[MarketWhaleSnapshot, PerpMarketData]:
-    """Reconstruct a real MarketWhaleSnapshot strictly from DB rows (zero fake prices)."""
+    """Reconstruct a real MarketWhaleSnapshot from DB rows (or on-demand Hyperliquid when opted-in)."""
     sym = symbol.upper()
     repo = SnapshotRepository(session)
     mkt_row = await repo.latest_market(sym)
-    if mkt_row is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Belum ada snapshot pasar live untuk {sym}. Jalankan market ingestor terlebih dahulu.",
-        )
-
     perp_market: Optional[PerpMarketData] = None
-    if isinstance(mkt_row.raw_json, dict) and mkt_row.raw_json.get("symbol") and mkt_row.raw_json.get("orderbook"):
+    snapshot_source = "db_snapshot"
+    collected_at = datetime.now(timezone.utc)
+
+    if mkt_row is None:
+        if not allow_live_fetch:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"Belum ada snapshot pasar live untuk {sym}. Jalankan market ingestor terlebih dahulu.",
+            )
+        try:
+            perp_market = await _fetch_live_perp_market_on_demand(sym)
+        except Exception as exc:
+            logger.warning("On-demand live market build failed for %s: %r", sym, exc)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"Gagal memuat data live Hyperliquid untuk {sym}: {exc}",
+            )
+        snapshot_source = "hyperliquid_on_demand"
+        # Persist the real snapshot so subsequent copilot confirm/portfolio/close share it.
+        tf_1h = perp_market.timeframes.get("1h")
+        await repo.add_market_snapshot(
+            symbol=sym,
+            mark_price=perp_market.mark_price,
+            funding_rate_hourly=perp_market.funding_rate_hourly,
+            open_interest_usd=perp_market.open_interest_usd,
+            volume_24h_usd=perp_market.volume_24h_usd,
+            spread_bps=perp_market.orderbook.spread_bps,
+            imbalance_ratio=perp_market.orderbook.imbalance_ratio,
+            regime_1h=tf_1h.regime if tf_1h is not None else None,
+            source=snapshot_source,
+            raw_json=perp_market.model_dump(mode="json"),
+        )
+        await repo.add_orderbook_l2(
+            symbol=sym,
+            best_bid=perp_market.orderbook.best_bid,
+            best_ask=perp_market.orderbook.best_ask,
+            spread_bps=perp_market.orderbook.spread_bps,
+            imbalance_ratio=perp_market.orderbook.imbalance_ratio,
+            bid_depth_usd=perp_market.orderbook.bid_notional_top_n,
+            ask_depth_usd=perp_market.orderbook.ask_notional_top_n,
+            raw_json=perp_market.orderbook.model_dump(mode="json"),
+        )
+        await session.flush()
+    else:
+        collected_at = _ensure_utc(mkt_row.recorded_at_utc)
+        snapshot_source = mkt_row.source or "db_snapshot"
+
+    if perp_market is None and mkt_row is not None and isinstance(mkt_row.raw_json, dict) and mkt_row.raw_json.get("symbol") and mkt_row.raw_json.get("orderbook"):
         try:
             perp_market = PerpMarketData.model_validate(mkt_row.raw_json)
         except Exception as exc:
             logger.warning("Failed to validate stored raw_json for %s: %r", sym, exc)
 
-    if perp_market is None:
+    if perp_market is None and mkt_row is not None:
         ob_row = await repo.latest_orderbook(sym)
         mark = float(mkt_row.mark_price)
         if ob_row is not None and ob_row.best_bid > 0 and ob_row.best_ask > 0:
@@ -511,9 +647,10 @@ async def _build_snapshot_from_db(
             reason="No Etherscan flow snapshot stored yet.",
         )
 
+    assert perp_market is not None
     snapshot = MarketWhaleSnapshot(
-        collected_at_utc=_ensure_utc(mkt_row.recorded_at_utc),
-        source=mkt_row.source or "db_snapshot",
+        collected_at_utc=collected_at,
+        source=snapshot_source,
         symbols=[sym],
         markets={sym: perp_market},
         whales=whales,
@@ -1347,7 +1484,11 @@ async def desk_debate(
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limited")
 
     symbol = req.symbol.strip().upper()
-    snap, mkt = await _build_snapshot_from_db(session, symbol)
+    snap, mkt = await _build_snapshot_from_db(
+        session,
+        symbol,
+        allow_live_fetch=req.allow_live_fetch,
+    )
 
     requested_mode = (req.mode or "deterministic").strip().lower()
     api_keys: dict[str, str] = {}
@@ -1633,7 +1774,11 @@ async def copilot_prepare(
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limited")
 
     sym = req.symbol.strip().upper()
-    _snap, mkt = await _build_snapshot_from_db(session, sym)
+    _snap, mkt = await _build_snapshot_from_db(
+        session,
+        sym,
+        allow_live_fetch=req.allow_live_fetch,
+    )
 
     port_repo = PortfolioRepository(session)
     account = await port_repo.get_or_create_account(current_user.id)
@@ -2239,6 +2384,343 @@ async def settings_byok_delete(
     await repo_create_audit(session, current_user.id, "byok_revoke", target=provider)
     await session.commit()
     return {"status": "revoked", "provider": provider}
+
+
+# ---------------------------------------------------------------------------
+# Per-User Watchlist & Deterministic Alert Engine (anti-IDOR)
+# ---------------------------------------------------------------------------
+
+
+def _evaluate_rule_condition(
+    condition: str,
+    threshold: float,
+    quote: dict[str, Any],
+) -> tuple[bool, Optional[float], str]:
+    cond = condition.strip().upper()
+    sym = str(quote.get("symbol") or "").upper()
+    if cond in ("PRICE_ABOVE", "PRICE_BELOW"):
+        val = quote.get("mark_price")
+        if val is None or not math.isfinite(float(val)):
+            return False, None, ""
+        obs = float(val)
+        matched = (obs >= threshold) if cond == "PRICE_ABOVE" else (obs <= threshold)
+        op = ">=" if cond == "PRICE_ABOVE" else "<="
+        return matched, obs, f"{sym} mark ${obs:,.4f} {op} ${threshold:,.4f}"
+
+    if cond in ("FUNDING_APR_ABOVE", "FUNDING_APR_BELOW"):
+        val = quote.get("funding_rate_annualized_pct")
+        if val is None or not math.isfinite(float(val)):
+            return False, None, ""
+        obs = float(val)
+        matched = (obs >= threshold) if cond == "FUNDING_APR_ABOVE" else (obs <= threshold)
+        op = ">=" if cond == "FUNDING_APR_ABOVE" else "<="
+        return matched, obs, f"{sym} funding APR {obs:+.2f}% {op} {threshold:+.2f}%"
+
+    if cond in ("CHANGE_24H_ABOVE", "CHANGE_24H_BELOW"):
+        val = quote.get("change_24h_pct")
+        if val is None or not math.isfinite(float(val)):
+            return False, None, ""
+        obs = float(val)
+        matched = (obs >= threshold) if cond == "CHANGE_24H_ABOVE" else (obs <= threshold)
+        op = ">=" if cond == "CHANGE_24H_ABOVE" else "<="
+        return matched, obs, f"{sym} 24h chg {obs:+.2f}% {op} {threshold:+.2f}%"
+
+    return False, None, ""
+
+
+async def _load_quotes_map_for_symbols(
+    session: DBSession,
+    symbols: list[str],
+) -> dict[str, dict[str, Any]]:
+    quotes: dict[str, dict[str, Any]] = {}
+    try:
+        rows, _ = await _get_screener_rows()
+        for r in rows:
+            sym = str(r.get("symbol") or "").upper()
+            if sym:
+                quotes[sym] = r
+    except Exception as exc:
+        logger.warning("Screener quotes unavailable for watchlist/alerts; falling back to DB: %r", exc)
+
+    snap_repo = SnapshotRepository(session)
+    for raw_sym in symbols:
+        sym = raw_sym.strip().upper()
+        if sym in quotes:
+            continue
+        row = await snap_repo.latest_market(sym)
+        if row is not None:
+            raw = row.raw_json if isinstance(row.raw_json, dict) else {}
+            quotes[sym] = {
+                "symbol": sym,
+                "mark_price": float(row.mark_price),
+                "change_24h_pct": raw.get("change_24h_pct"),
+                "funding_rate_hourly": float(row.funding_rate_hourly),
+                "funding_rate_annualized_pct": raw.get(
+                    "funding_rate_annualized_pct", float(row.funding_rate_hourly) * 24.0 * 365.0 * 100.0
+                ),
+                "open_interest_usd": float(row.open_interest_usd),
+                "volume_24h_usd": float(row.volume_24h_usd),
+            }
+    return quotes
+
+
+@app.get("/api/v1/watchlist")
+async def watchlist_list(current_user: CurrentUser, session: DBSession):
+    repo = WatchlistAlertRepository(session)
+    items = await repo.list_watchlist(current_user.id)
+    quotes = await _load_quotes_map_for_symbols(session, [i.symbol for i in items])
+    out = []
+    for it in items:
+        q = quotes.get(it.symbol.upper(), {})
+        out.append(
+            {
+                "id": it.id,
+                "symbol": it.symbol,
+                "note": it.note,
+                "created_at": _ensure_utc(it.created_at).isoformat(),
+                "mark_price": q.get("mark_price"),
+                "change_24h_pct": q.get("change_24h_pct"),
+                "funding_rate_annualized_pct": q.get("funding_rate_annualized_pct"),
+                "open_interest_usd": q.get("open_interest_usd"),
+                "volume_24h_usd": q.get("volume_24h_usd"),
+            }
+        )
+    return {"items": out, "count": len(out)}
+
+
+@app.post("/api/v1/watchlist")
+async def watchlist_add(
+    req: WatchlistAddRequest,
+    request: Request,
+    current_user: CurrentUser,
+    session: DBSession,
+):
+    _enforce_csrf(request)
+    sym = req.symbol.strip().upper()
+    if not sym.isalnum():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Simbol hanya boleh terdiri dari huruf dan angka.",
+        )
+    repo = WatchlistAlertRepository(session)
+    item = await repo.add_watchlist(current_user.id, sym, req.note.strip())
+    await session.commit()
+    return {
+        "id": item.id,
+        "symbol": item.symbol,
+        "note": item.note,
+        "created_at": _ensure_utc(item.created_at).isoformat(),
+    }
+
+
+@app.delete("/api/v1/watchlist/{symbol}")
+async def watchlist_remove(
+    symbol: str,
+    request: Request,
+    current_user: CurrentUser,
+    session: DBSession,
+):
+    _enforce_csrf(request)
+    repo = WatchlistAlertRepository(session)
+    removed = await repo.remove_watchlist(current_user.id, symbol)
+    if not removed:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Symbol not in watchlist")
+    await session.commit()
+    return {"status": "removed", "symbol": symbol.strip().upper()}
+
+
+@app.get("/api/v1/alerts/rules")
+async def alerts_rules_list(current_user: CurrentUser, session: DBSession):
+    repo = WatchlistAlertRepository(session)
+    rules = await repo.list_rules(current_user.id)
+    quotes = await _load_quotes_map_for_symbols(session, [r.symbol for r in rules])
+    return {
+        "rules": [
+            {
+                "id": r.id,
+                "symbol": r.symbol,
+                "condition": r.condition,
+                "threshold": r.threshold,
+                "note": r.note,
+                "is_active": r.is_active,
+                "cooldown_seconds": r.cooldown_seconds,
+                "last_triggered_at": _ensure_utc(r.last_triggered_at).isoformat() if r.last_triggered_at else None,
+                "created_at": _ensure_utc(r.created_at).isoformat(),
+                "current_mark_price": quotes.get(r.symbol.upper(), {}).get("mark_price"),
+                "current_funding_apr_pct": quotes.get(r.symbol.upper(), {}).get("funding_rate_annualized_pct"),
+            }
+            for r in rules
+        ]
+    }
+
+
+@app.post("/api/v1/alerts/rules")
+async def alerts_rule_create(
+    req: AlertRuleCreateRequest,
+    request: Request,
+    current_user: CurrentUser,
+    session: DBSession,
+):
+    _enforce_csrf(request)
+    sym = req.symbol.strip().upper()
+    if not sym.isalnum():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Simbol hanya boleh terdiri dari huruf dan angka.",
+        )
+    repo = WatchlistAlertRepository(session)
+    rule = await repo.create_rule(
+        user_id=current_user.id,
+        symbol=sym,
+        condition=req.condition,
+        threshold=req.threshold,
+        note=req.note.strip(),
+        cooldown_seconds=req.cooldown_seconds,
+    )
+    await repo_create_audit(
+        session,
+        current_user.id,
+        "alert_rule_create",
+        target=f"{sym}:{req.condition}",
+        detail={"rule_id": rule.id, "threshold": rule.threshold},
+    )
+    await session.commit()
+    return {
+        "id": rule.id,
+        "symbol": rule.symbol,
+        "condition": rule.condition,
+        "threshold": rule.threshold,
+        "note": rule.note,
+        "is_active": rule.is_active,
+        "cooldown_seconds": rule.cooldown_seconds,
+        "created_at": _ensure_utc(rule.created_at).isoformat(),
+    }
+
+
+@app.patch("/api/v1/alerts/rules/{rule_id}")
+async def alerts_rule_toggle(
+    rule_id: int,
+    req: AlertRuleToggleRequest,
+    request: Request,
+    current_user: CurrentUser,
+    session: DBSession,
+):
+    _enforce_csrf(request)
+    repo = WatchlistAlertRepository(session)
+    updated = await repo.set_rule_active(current_user.id, rule_id, req.is_active)
+    if updated is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alert rule not found")
+    await session.commit()
+    return {"id": updated.id, "is_active": updated.is_active}
+
+
+@app.delete("/api/v1/alerts/rules/{rule_id}")
+async def alerts_rule_delete(
+    rule_id: int,
+    request: Request,
+    current_user: CurrentUser,
+    session: DBSession,
+):
+    _enforce_csrf(request)
+    repo = WatchlistAlertRepository(session)
+    deleted = await repo.delete_rule(current_user.id, rule_id)
+    if not deleted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alert rule not found")
+    await session.commit()
+    return {"status": "deleted", "rule_id": rule_id}
+
+
+@app.post("/api/v1/alerts/evaluate")
+async def alerts_evaluate(
+    request: Request,
+    current_user: CurrentUser,
+    session: DBSession,
+):
+    _enforce_csrf(request)
+    repo = WatchlistAlertRepository(session)
+    rules = await repo.list_rules(current_user.id)
+    active_rules = [r for r in rules if r.is_active]
+    quotes = await _load_quotes_map_for_symbols(session, [r.symbol for r in active_rules])
+    now = datetime.now(timezone.utc)
+    new_events = []
+    for r in active_rules:
+        if r.last_triggered_at is not None:
+            elapsed = (now - _ensure_utc(r.last_triggered_at)).total_seconds()
+            if elapsed < float(r.cooldown_seconds):
+                continue
+        quote = quotes.get(r.symbol.upper())
+        if quote is None:
+            continue
+        matched, obs, msg = _evaluate_rule_condition(r.condition, r.threshold, quote)
+        if matched and obs is not None:
+            ev = await repo.record_trigger(
+                user_id=current_user.id,
+                rule=r,
+                observed_value=obs,
+                message=msg,
+            )
+            new_events.append(
+                {
+                    "id": ev.id,
+                    "rule_id": ev.rule_id,
+                    "symbol": ev.symbol,
+                    "condition": ev.condition,
+                    "threshold": ev.threshold,
+                    "observed_value": ev.observed_value,
+                    "message": ev.message,
+                    "acknowledged": ev.acknowledged,
+                    "triggered_at_utc": _ensure_utc(ev.triggered_at_utc).isoformat(),
+                }
+            )
+    unread_count = await repo.count_unacknowledged(current_user.id)
+    await session.commit()
+    return {
+        "evaluated_rules": len(active_rules),
+        "triggered_count": len(new_events),
+        "unread_count": unread_count,
+        "new_events": new_events,
+    }
+
+
+@app.get("/api/v1/alerts/events")
+async def alerts_events_list(
+    current_user: CurrentUser,
+    session: DBSession,
+    limit: int = 50,
+):
+    repo = WatchlistAlertRepository(session)
+    events = await repo.list_events(current_user.id, limit=limit)
+    unread = await repo.count_unacknowledged(current_user.id)
+    return {
+        "unread_count": unread,
+        "events": [
+            {
+                "id": e.id,
+                "rule_id": e.rule_id,
+                "symbol": e.symbol,
+                "condition": e.condition,
+                "threshold": e.threshold,
+                "observed_value": e.observed_value,
+                "message": e.message,
+                "acknowledged": e.acknowledged,
+                "triggered_at_utc": _ensure_utc(e.triggered_at_utc).isoformat(),
+            }
+            for e in events
+        ],
+    }
+
+
+@app.post("/api/v1/alerts/events/ack")
+async def alerts_events_ack(
+    request: Request,
+    current_user: CurrentUser,
+    session: DBSession,
+):
+    _enforce_csrf(request)
+    repo = WatchlistAlertRepository(session)
+    acked = await repo.acknowledge_all(current_user.id)
+    await session.commit()
+    return {"status": "ok", "acknowledged_count": acked, "unread_count": 0}
 
 
 # ---------------------------------------------------------------------------

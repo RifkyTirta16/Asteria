@@ -172,6 +172,15 @@ class User(Base):
     audit_logs: Mapped[list["AuditLog"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
+    watchlist_items: Mapped[list["UserWatchlistItem"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    alert_rules: Mapped[list["UserAlertRule"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    alert_events: Mapped[list["UserAlertEvent"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
 
 
 class RefreshSession(Base):
@@ -346,6 +355,72 @@ class AuditLog(Base):
     user: Mapped["User"] = relationship(back_populates="audit_logs")
 
 
+class UserWatchlistItem(Base):
+    __tablename__ = "user_watchlists"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    symbol: Mapped[str] = mapped_column(String(24), nullable=False)
+    note: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    user: Mapped["User"] = relationship(back_populates="watchlist_items")
+
+    __table_args__ = (
+        Index("ix_user_watchlists_user_symbol", "user_id", "symbol", unique=True),
+    )
+
+
+class UserAlertRule(Base):
+    __tablename__ = "user_alert_rules"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    symbol: Mapped[str] = mapped_column(String(24), index=True, nullable=False)
+    condition: Mapped[str] = mapped_column(String(32), nullable=False)
+    threshold: Mapped[float] = mapped_column(Float, nullable=False)
+    note: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    cooldown_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=300)
+    last_triggered_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    user: Mapped["User"] = relationship(back_populates="alert_rules")
+
+
+class UserAlertEvent(Base):
+    __tablename__ = "user_alert_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    rule_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("user_alert_rules.id", ondelete="SET NULL"), nullable=True
+    )
+    symbol: Mapped[str] = mapped_column(String(24), nullable=False)
+    condition: Mapped[str] = mapped_column(String(32), nullable=False)
+    threshold: Mapped[float] = mapped_column(Float, nullable=False)
+    observed_value: Mapped[float] = mapped_column(Float, nullable=False)
+    message: Mapped[str] = mapped_column(String(240), nullable=False)
+    acknowledged: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    triggered_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True, nullable=False
+    )
+
+    user: Mapped["User"] = relationship(back_populates="alert_events")
+
+
 __all__ = [
     "Base",
     "User",
@@ -357,6 +432,9 @@ __all__ = [
     "CopilotTicket",
     "DebateRun",
     "AuditLog",
+    "UserWatchlistItem",
+    "UserAlertRule",
+    "UserAlertEvent",
     "MarketSnapshot",
     "OrderbookL2Snapshot",
     "WhalePositionSnapshot",

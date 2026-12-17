@@ -7,18 +7,20 @@ import {
   apiMe,
   apiLogout,
   apiMarketsOverview,
+  apiAlertEventsList,
   type AuthUser,
   type OverviewMarketItem,
 } from "@/lib/api";
 
 const DESK_TABS = [
   { href: "/dashboard", label: "DASHBOARD", key: "1", desc: "Multi-widget market, regime & whale pulse" },
-  { href: "/screener", label: "SCREENER", key: "2", desc: "Full Hyperliquid perpetuals universe screener (150+ contracts)" },
+  { href: "/screener", label: "SCREENER", key: "2", desc: "Full Hyperliquid perpetuals universe screener (175+ contracts)" },
   { href: "/terminal", label: "CRYPTO", key: "3", desc: "Candlestick OHLC / Quad 2x2, L2 ladder & 1-Click Paper Copilot" },
   { href: "/derivatives", label: "DERIVATIVES", key: "4", desc: "Funding APR, OI, spread bps & 15m/1h/4h regime matrix" },
   { href: "/whales", label: "WHALES", key: "5", desc: "Classified mainnet vaults, bagholder alerts & delta feed" },
   { href: "/analytics", label: "ANALYTICS", key: "6", desc: "Cross-asset correlation heatmap, realized vol & beta vs BTC" },
   { href: "/news", label: "NEWS", key: "7", desc: "Live public crypto & macro RSS wire with category filters" },
+  { href: "/alerts", label: "ALERTS", key: "A", desc: "Per-user Watchlist & real-time deterministic price/funding alerts" },
   { href: "/desk", label: "AI DESK", key: "8", desc: "2-stage Analyst -> Bear Skeptic -> Hardcoded RiskGate" },
   { href: "/research", label: "BACKTEST", key: "9", desc: "202.71d walk-forward benchmark & Graduation Gate" },
   { href: "/portfolio", label: "PORTFOLIO", key: "0", desc: "Isolated-margin paper positions, trades & kill-switch" },
@@ -32,6 +34,7 @@ export function Navbar() {
   const [authLoaded, setAuthLoaded] = useState(false);
   const [utcNow, setUtcNow] = useState("");
   const [tickerMarkets, setTickerMarkets] = useState<OverviewMarketItem[]>([]);
+  const [unreadAlerts, setUnreadAlerts] = useState(0);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
 
@@ -79,6 +82,31 @@ export function Navbar() {
     const id = setInterval(loadTicker, 15000);
     return () => clearInterval(id);
   }, [loadTicker]);
+
+  useEffect(() => {
+    if (!user) {
+      setUnreadAlerts(0);
+      return;
+    }
+    let mounted = true;
+    const checkAlerts = () => {
+      apiAlertEventsList(1)
+        .then((res) => {
+          if (mounted) setUnreadAlerts(res.unread_count || 0);
+        })
+        .catch(() => {
+          // ignore transient poll failures
+        });
+    };
+    checkAlerts();
+    const id = setInterval(checkAlerts, 30000);
+    window.addEventListener("asteria-alerts-updated", checkAlerts);
+    return () => {
+      mounted = false;
+      clearInterval(id);
+      window.removeEventListener("asteria-alerts-updated", checkAlerts);
+    };
+  }, [user, pathname]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -133,10 +161,10 @@ export function Navbar() {
                 setCmdOpen(true);
                 setCmdQuery("");
               }}
-              className="hidden sm:flex items-center justify-between gap-6 h-6 px-2.5 bg-[#0c1118] border border-[#232d3f] hover:border-amber-500/60 text-[11px] text-[#7c8da6] w-56 lg:w-64 transition-colors"
+              className="hidden sm:flex items-center justify-between gap-3 h-6 px-2.5 bg-[#0c1118] border border-[#232d3f] hover:border-amber-500/60 text-[11px] text-[#7c8da6] w-52 lg:w-64 transition-colors"
             >
-              <span>Jump desk / command…</span>
-              <kbd className="px-1 bg-[#161e2b] text-[#a7b7ce] text-[10px] border border-[#283447]">Ctrl+K</kbd>
+              <span className="whitespace-nowrap truncate">Jump desk / ticker…</span>
+              <kbd className="px-1 bg-[#161e2b] text-[#a7b7ce] text-[10px] border border-[#283447] shrink-0">Ctrl+K</kbd>
             </button>
 
             <span className="hidden md:inline-flex items-center gap-1.5 text-[11px] text-emerald-400">
@@ -147,6 +175,18 @@ export function Navbar() {
 
           <div className="flex items-center gap-2.5 text-[11px] shrink-0">
             <span className="hidden xl:inline text-[#7c8da6] tabular-nums">{utcNow}</span>
+            {authLoaded && user && (
+              <Link
+                href="/alerts"
+                className={`px-2 py-0.5 border text-[10px] font-bold tracking-wider transition-colors ${
+                  unreadAlerts > 0
+                    ? "bg-amber-500/20 border-amber-400 text-amber-300"
+                    : "bg-[#111722] border-[#243042] text-[#8b9bb4] hover:border-amber-500/60"
+                }`}
+              >
+                ALERTS{unreadAlerts > 0 ? ` (${unreadAlerts})` : ""}
+              </Link>
+            )}
             <span className="px-2 py-0.5 bg-red-950/70 border border-red-500/50 text-red-400 text-[10px] font-bold tracking-widest">
               PAPER ONLY
             </span>
