@@ -127,8 +127,8 @@ async def _ensure_serverless_db_ready() -> None:
     async with _serverless_bootstrap_lock:
         if _serverless_bootstrapped:
             return
-        if get_database_url().startswith("sqlite"):
-            await db_create_all()
+        # Idempotently ensures all 18 tables exist on both Neon Postgres & ephemeral SQLite
+        await db_create_all()
         _serverless_bootstrapped = True
 
 
@@ -3158,6 +3158,7 @@ async def healthz():
         "paper_trading_only": PAPER_TRADING_ONLY,
         "live_execution_hard_disabled": LIVE_EXECUTION_HARD_DISABLED,
         "redis_connected": _redis_listener_task is not None and not _redis_listener_task.done(),
+        "database_backend": "postgresql" if get_database_url().startswith("postgresql") else "sqlite",
         "service": "api",
     }
 

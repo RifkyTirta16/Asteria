@@ -12,7 +12,9 @@ atau file. Untuk produksi set `DATABASE_URL=postgresql+asyncpg://...`.
 from __future__ import annotations
 
 import os
-from typing import AsyncGenerator, Optional
+import ssl
+from typing import Any, AsyncGenerator, Optional
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
@@ -20,8 +22,10 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.orm import declarative_base
+from sqlalchemy.pool import NullPool
 
 DEFAULT_DATABASE_URL = "sqlite+aiosqlite:///./custom/asteria_storage.db"
+_ASYNCPG_STRIP_QUERY_KEYS = frozenset({"sslmode", "channel_binding", "gssencmode", "target_session_attrs"})
 
 Base = declarative_base()
 
@@ -39,6 +43,59 @@ def _normalize_database_url(url: str) -> str:
     return url
 
 
+def _prepare_async_engine_args(url: str) -> tuple[str, dict[str, Any]]:
+    """Build SQLAlchemy async engine URL & kwargs safe for SQLite, Neon & PgBouncer."""
+    normalized = _normalize_database_url(url)
+    if normalized.startswith("sqlite+aiosqlite://"):
+        return normalized, {
+            "connect_args": {"check_same_thread": False},
+            "pool_pre_ping": True,
+        }
+
+    if not normalized.startswith("postgresql+asyncpg://"):
+        return normalized, {"pool_pre_ping": True}
+
+    parts = urlsplit(normalized)
+    raw_params = parse_qsl(parts.query, keep_blank_values=True)
+    sslmode: Optional[str] = None
+    kept_params: list[tuple[str, str]] = []
+    for k, v in raw_params:
+        kl = k.lower()
+        if kl == "sslmode":
+            sslmode = v.lower()
+            continue
+        if kl in _ASYNCPG_STRIP_QUERY_KEYS:
+            continue
+        kept_params.append((k, v))
+
+    clean_url = urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urlencode(kept_params), parts.fragment)
+    )
+    host = (parts.hostname or "").lower()
+    connect_args: dict[str, Any] = {}
+
+    needs_ssl = (
+        (sslmode is not None and sslmode != "disable")
+        or host.endswith(".neon.tech")
+        or host.endswith(".supabase.co")
+    )
+    if needs_ssl:
+        connect_args["ssl"] = ssl.create_default_context()
+
+    is_pooled = "-pooler." in host or bool(os.getenv("VERCEL"))
+    if is_pooled:
+        # Required for PgBouncer / Neon transaction pooling to avoid prepared statement collisions.
+        connect_args["statement_cache_size"] = 0
+
+    engine_kwargs: dict[str, Any] = {
+        "connect_args": connect_args,
+        "pool_pre_ping": True,
+    }
+    if os.getenv("VERCEL"):
+        engine_kwargs["poolclass"] = NullPool
+    return clean_url, engine_kwargs
+
+
 def _default_database_url() -> str:
     if os.getenv("VERCEL"):
         return "sqlite+aiosqlite:////tmp/asteria_storage.db"
@@ -46,20 +103,20 @@ def _default_database_url() -> str:
 
 
 def get_database_url() -> str:
-    return _normalize_database_url(os.getenv("DATABASE_URL") or _default_database_url())
+    raw = os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL") or _default_database_url()
+    return _normalize_database_url(raw)
 
 
 def get_engine(url: Optional[str] = None, echo: bool = False):
     """Mengembalikan async engine (dikosongkan per pemanggilan untuk uji isolasi)."""
     global _engine, _engine_url, _session_factory
-    database_url = _normalize_database_url(url or os.getenv("DATABASE_URL") or _default_database_url())
-    connect_args: dict = {}
-    if database_url.startswith("sqlite+aiosqlite://"):
-        connect_args = {"check_same_thread": False}
-    engine = create_async_engine(database_url, echo=echo, connect_args=connect_args, pool_pre_ping=True)
+    raw_url = url or os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL") or _default_database_url()
+    normalized_url = _normalize_database_url(raw_url)
+    clean_url, engine_kwargs = _prepare_async_engine_args(normalized_url)
+    engine = create_async_engine(clean_url, echo=echo, **engine_kwargs)
     _session_factory = async_sessionmaker(engine, expire_on_commit=False)
     _engine = engine
-    _engine_url = database_url
+    _engine_url = normalized_url
     return engine
 
 

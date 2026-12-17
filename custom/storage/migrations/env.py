@@ -13,7 +13,7 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from custom.storage.db import Base, _normalize_database_url  # noqa: F401  (registers all models)
+from custom.storage.db import Base, _normalize_database_url, _prepare_async_engine_args  # noqa: F401
 import custom.storage.models  # noqa: F401  (populate Base.metadata)
 
 config = context.config
@@ -24,12 +24,19 @@ target_metadata = Base.metadata
 
 
 def get_url() -> str:
-    raw = os.getenv("DATABASE_URL") or config.get_main_option("sqlalchemy.url") or ""
+    raw = (
+        os.getenv("DATABASE_URL_UNPOOLED")
+        or os.getenv("POSTGRES_URL_NON_POOLING")
+        or os.getenv("DATABASE_URL")
+        or os.getenv("POSTGRES_URL")
+        or config.get_main_option("sqlalchemy.url")
+        or ""
+    )
     return _normalize_database_url(raw)
 
 
 def run_migrations_offline() -> None:
-    url = get_url()
+    url, _ = _prepare_async_engine_args(get_url())
     context.configure(
         url=url,
         target_metadata=target_metadata,
@@ -52,7 +59,8 @@ def do_run_migrations(connection) -> None:
 
 
 async def run_migrations_online() -> None:
-    connectable = create_async_engine(get_url(), pool_pre_ping=True)
+    clean_url, engine_kwargs = _prepare_async_engine_args(get_url())
+    connectable = create_async_engine(clean_url, **engine_kwargs)
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)
     await connectable.dispose()

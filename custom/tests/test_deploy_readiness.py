@@ -13,7 +13,7 @@ import subprocess
 import sys
 
 from custom.scripts.preflight_deploy import generate_production_secrets, validate_production_env
-from custom.storage.db import _normalize_database_url
+from custom.storage.db import _normalize_database_url, _prepare_async_engine_args
 
 
 def test_alembic_upgrade_downgrade_roundtrip_creates_all_tables(tmp_path):
@@ -118,3 +118,16 @@ def test_preflight_validator_and_url_normalization():
     }
     errs = validate_production_env(bad_env)
     assert len(errs) >= 6
+
+
+def test_neon_postgres_asyncpg_url_preparation():
+    neon_url = (
+        "postgresql://neondb_owner:pass123@ep-cool-pooler.us-east-1.aws.neon.tech/neondb"
+        "?sslmode=require&channel_binding=require"
+    )
+    clean_url, kwargs = _prepare_async_engine_args(neon_url)
+    assert clean_url.startswith("postgresql+asyncpg://")
+    assert "sslmode" not in clean_url
+    assert "channel_binding" not in clean_url
+    assert "ssl" in kwargs["connect_args"]
+    assert kwargs["connect_args"]["statement_cache_size"] == 0
