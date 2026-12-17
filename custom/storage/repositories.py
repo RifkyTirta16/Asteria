@@ -32,6 +32,7 @@ from custom.storage.models import (
     PaperAccount,
     PaperPosition,
     RefreshSession,
+    TradeJournalEntry,
     User,
     UserAlertEvent,
     UserAlertRule,
@@ -518,6 +519,86 @@ class PortfolioRepository(RepositoryBase):
         await self.session.flush()
         await self.session.refresh(account)
         return account
+
+    async def evaluate_sl_tp_for_account(
+        self,
+        account: PaperAccount,
+        mark_prices: dict[str, float],
+        *,
+        slippage_bps: float = 5.0,
+        taker_fee_bps: float = 5.0,
+    ) -> list[ClosedTrade]:
+        """Deterministically auto-close open paper positions hitting LIQ / SL / TP."""
+        res = await self.session.execute(
+            select(PaperPosition).where(PaperPosition.account_id == account.id)
+        )
+        open_positions = list(res.scalars().all())
+        closed_out: list[ClosedTrade] = []
+
+        for pos in open_positions:
+            sym = pos.symbol.upper()
+            mark = mark_prices.get(sym)
+            if mark is None or mark <= 0.0:
+                continue
+            side = pos.side.upper()
+            reason: Optional[str] = None
+            if side == "LONG":
+                if pos.liquidation_price is not None and mark <= float(pos.liquidation_price):
+                    reason = "LIQUIDATION"
+                elif pos.stop_loss is not None and mark <= float(pos.stop_loss):
+                    reason = "STOP_LOSS"
+                elif pos.take_profit is not None and mark >= float(pos.take_profit):
+                    reason = "TAKE_PROFIT"
+            else:
+                if pos.liquidation_price is not None and mark >= float(pos.liquidation_price):
+                    reason = "LIQUIDATION"
+                elif pos.stop_loss is not None and mark >= float(pos.stop_loss):
+                    reason = "STOP_LOSS"
+                elif pos.take_profit is not None and mark <= float(pos.take_profit):
+                    reason = "TAKE_PROFIT"
+
+            if reason is not None:
+                trade = await self.close_position(
+                    account,
+                    pos,
+                    exit_price=float(mark),
+                    slippage_bps=slippage_bps,
+                    taker_fee_bps=taker_fee_bps,
+                    close_reason=reason,
+                )
+                closed_out.append(trade)
+        return closed_out
+
+    async def evaluate_all_accounts_sl_tp(
+        self,
+        mark_prices: dict[str, float],
+        *,
+        slippage_bps: float = 5.0,
+        taker_fee_bps: float = 5.0,
+    ) -> list[ClosedTrade]:
+        """Evaluate SL/TP/Liquidation across every paper account with open positions."""
+        if not mark_prices:
+            return []
+        acct_ids_res = await self.session.execute(
+            select(PaperPosition.account_id).distinct()
+        )
+        account_ids = [int(row[0]) for row in acct_ids_res.all()]
+        all_closed: list[ClosedTrade] = []
+        for acct_id in account_ids:
+            acct_res = await self.session.execute(
+                select(PaperAccount).where(PaperAccount.id == acct_id)
+            )
+            account = acct_res.scalar_one_or_none()
+            if account is None:
+                continue
+            closed = await self.evaluate_sl_tp_for_account(
+                account,
+                mark_prices,
+                slippage_bps=slippage_bps,
+                taker_fee_bps=taker_fee_bps,
+            )
+            all_closed.extend(closed)
+        return all_closed
 
 
 # ---------------------------------------------------------------------------
@@ -1015,6 +1096,72 @@ class WatchlistAlertRepository(RepositoryBase):
         return int(res.rowcount or 0)
 
 
+# ---------------------------------------------------------------------------
+# Per-User Trade Journal (strictly scoped by user_id + owned ClosedTrade)
+# ---------------------------------------------------------------------------
+
+
+class JournalRepository(RepositoryBase):
+    async def list_for_user(self, user_id: int) -> dict[int, TradeJournalEntry]:
+        res = await self.session.execute(
+            select(TradeJournalEntry).where(TradeJournalEntry.user_id == user_id)
+        )
+        return {entry.closed_trade_id: entry for entry in res.scalars().all()}
+
+    async def upsert_for_trade(
+        self,
+        *,
+        user_id: int,
+        account_id: int,
+        closed_trade_id: int,
+        strategy_tag: str,
+        emotion_tag: str,
+        notes: str,
+    ) -> Optional[TradeJournalEntry]:
+        # Verify ClosedTrade belongs strictly to this user's PaperAccount (anti-IDOR)
+        trade_res = await self.session.execute(
+            select(ClosedTrade).where(
+                and_(ClosedTrade.id == closed_trade_id, ClosedTrade.account_id == account_id)
+            )
+        )
+        if trade_res.scalar_one_or_none() is None:
+            return None
+
+        existing_res = await self.session.execute(
+            select(TradeJournalEntry).where(
+                and_(
+                    TradeJournalEntry.user_id == user_id,
+                    TradeJournalEntry.closed_trade_id == closed_trade_id,
+                )
+            )
+        )
+        existing = existing_res.scalar_one_or_none()
+        clean_strat = (strategy_tag or "manual").strip()[:48] or "manual"
+        clean_emo = (emotion_tag or "disciplined").strip()[:32] or "disciplined"
+        clean_notes = (notes or "").strip()[:2000]
+        if existing is not None:
+            existing.strategy_tag = clean_strat
+            existing.emotion_tag = clean_emo
+            existing.notes = clean_notes
+            existing.updated_at = _utc_now()
+            await self.session.flush()
+            await self.session.refresh(existing)
+            return existing
+
+        entry = TradeJournalEntry(
+            user_id=user_id,
+            closed_trade_id=closed_trade_id,
+            strategy_tag=clean_strat,
+            emotion_tag=clean_emo,
+            notes=clean_notes,
+            updated_at=_utc_now(),
+        )
+        self.session.add(entry)
+        await self.session.flush()
+        await self.session.refresh(entry)
+        return entry
+
+
 __all__ = [
     "RepositoryBase",
     "UserRepository",
@@ -1024,6 +1171,7 @@ __all__ = [
     "DebateRepository",
     "SnapshotRepository",
     "WatchlistAlertRepository",
+    "JournalRepository",
     "_MAX_RISK_PER_TRADE_PCT",
     "_MAX_LEVERAGE",
     "_MIN_RISK_REWARD",

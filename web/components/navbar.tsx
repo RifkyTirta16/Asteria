@@ -161,13 +161,13 @@ export function Navbar() {
                 setCmdOpen(true);
                 setCmdQuery("");
               }}
-              className="hidden sm:flex items-center justify-between gap-3 h-6 px-2.5 bg-[#0c1118] border border-[#232d3f] hover:border-amber-500/60 text-[11px] text-[#7c8da6] w-52 lg:w-64 transition-colors"
+              className="hidden sm:flex items-center justify-between gap-2 h-6 px-2 bg-[#0c1118] border border-[#232d3f] hover:border-amber-500/60 text-[11px] text-[#7c8da6] w-40 lg:w-56 transition-colors shrink-0"
             >
-              <span className="whitespace-nowrap truncate">Jump desk / ticker…</span>
+              <span className="whitespace-nowrap truncate">Jump / ticker…</span>
               <kbd className="px-1 bg-[#161e2b] text-[#a7b7ce] text-[10px] border border-[#283447] shrink-0">Ctrl+K</kbd>
             </button>
 
-            <span className="hidden md:inline-flex items-center gap-1.5 text-[11px] text-emerald-400">
+            <span className="hidden lg:inline-flex items-center gap-1.5 text-[11px] text-emerald-400 shrink-0">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
               LIVE
             </span>
@@ -229,7 +229,7 @@ export function Navbar() {
               <Link
                 key={tab.href}
                 href={tab.href}
-                className={`px-3.5 py-1.5 text-[11px] font-bold tracking-wider whitespace-nowrap border-r border-[#141b26] transition-colors ${
+                className={`px-2.5 py-1.5 text-[10px] font-bold tracking-wider whitespace-nowrap border-r border-[#141b26] transition-colors ${
                   active
                     ? "bg-amber-500 text-[#05070a]"
                     : "text-[#9fb0c7] hover:bg-[#121824] hover:text-[#e6edf3]"

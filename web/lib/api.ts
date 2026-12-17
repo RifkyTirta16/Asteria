@@ -624,6 +624,13 @@ export interface PaperPosition {
   opened_at_utc: string;
 }
 
+export interface TradeJournal {
+  strategy_tag: string;
+  emotion_tag: string;
+  notes: string;
+  updated_at?: string;
+}
+
 export interface ClosedTrade {
   id?: number;
   symbol: string;
@@ -633,6 +640,28 @@ export interface ClosedTrade {
   total_funding_usd?: number;
   close_reason: string;
   closed_at_utc: string;
+  journal?: TradeJournal | null;
+}
+
+export interface PortfolioPerformance {
+  total_trades: number;
+  wins: number;
+  losses: number;
+  win_rate_pct: number;
+  profit_factor: number | null;
+  expectancy_usd: number;
+  gross_profit_usd: number;
+  gross_loss_usd: number;
+  total_fees_usd: number;
+  net_realized_pnl_usd: number;
+  max_drawdown_pct: number;
+  close_reason_counts: Record<string, number>;
+}
+
+export interface EquityCurvePoint {
+  time: number;
+  equity: number;
+  label?: string;
 }
 
 export interface Portfolio {
@@ -647,6 +676,8 @@ export interface Portfolio {
   risk_config: any;
   positions: PaperPosition[];
   recent_trades: ClosedTrade[];
+  performance?: PortfolioPerformance;
+  equity_curve?: EquityCurvePoint[];
   paper_trading_only: boolean;
 }
 
@@ -656,6 +687,34 @@ export async function apiPortfolio(): Promise<Portfolio> {
 
 export async function apiPortfolioReset(): Promise<any> {
   return apiRequest("/api/v1/portfolio/reset", { method: "POST" });
+}
+
+export async function apiPortfolioMarkToMarket(): Promise<{
+  checked_positions: number;
+  auto_closed_count: number;
+  closed_trades: Array<{
+    id: number;
+    symbol: string;
+    side: string;
+    close_reason: string;
+    realized_pnl_usd: number;
+    total_fee_usd: number;
+    closed_at_utc: string;
+  }>;
+  kill_switch_active: boolean;
+  cash_balance: number;
+}> {
+  return apiRequest("/api/v1/portfolio/mark-to-market", { method: "POST" });
+}
+
+export async function apiPortfolioSaveJournal(
+  tradeId: number,
+  payload: { strategy_tag: string; emotion_tag: string; notes: string }
+): Promise<TradeJournal & { closed_trade_id: number }> {
+  return apiRequest(`/api/v1/portfolio/trades/${tradeId}/journal`, {
+    method: "PUT",
+    body: payload,
+  });
 }
 
 export async function apiSetKillSwitch(active: boolean): Promise<{ status: string; kill_switch_active: boolean }> {

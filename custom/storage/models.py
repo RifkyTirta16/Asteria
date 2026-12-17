@@ -181,6 +181,9 @@ class User(Base):
     alert_events: Mapped[list["UserAlertEvent"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
+    trade_journals: Mapped[list["TradeJournalEntry"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
 
 
 class RefreshSession(Base):
@@ -421,6 +424,30 @@ class UserAlertEvent(Base):
     user: Mapped["User"] = relationship(back_populates="alert_events")
 
 
+class TradeJournalEntry(Base):
+    __tablename__ = "trade_journals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    closed_trade_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("closed_trades.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    strategy_tag: Mapped[str] = mapped_column(String(48), nullable=False, default="manual")
+    emotion_tag: Mapped[str] = mapped_column(String(32), nullable=False, default="disciplined")
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    user: Mapped["User"] = relationship(back_populates="trade_journals")
+
+    __table_args__ = (
+        Index("ix_trade_journals_user_trade", "user_id", "closed_trade_id", unique=True),
+    )
+
+
 __all__ = [
     "Base",
     "User",
@@ -435,6 +462,7 @@ __all__ = [
     "UserWatchlistItem",
     "UserAlertRule",
     "UserAlertEvent",
+    "TradeJournalEntry",
     "MarketSnapshot",
     "OrderbookL2Snapshot",
     "WhalePositionSnapshot",

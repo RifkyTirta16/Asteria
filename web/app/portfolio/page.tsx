@@ -4,16 +4,30 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Navbar } from "@/components/navbar";
 import { StatusBar } from "@/components/status-bar";
+import { EquityCurveChart } from "@/components/equity-curve-chart";
 import { Button } from "@/components/ui/button";
 import {
   apiPortfolio,
   apiPortfolioReset,
+  apiPortfolioMarkToMarket,
+  apiPortfolioSaveJournal,
   apiClosePosition,
   apiSetKillSwitch,
   type Portfolio,
   type ClosedTrade,
   type PaperPosition,
 } from "@/lib/api";
+
+const STRATEGY_TAGS = [
+  "regime_filtered",
+  "whale_follow",
+  "trend_breakout",
+  "mean_reversion",
+  "funding_carry",
+  "manual",
+] as const;
+
+const EMOTION_TAGS = ["disciplined", "confident", "cautious", "hesitant", "fomo"] as const;
 
 function fmtUsd(val: number | null | undefined, digits = 2): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return "—";
@@ -26,6 +40,15 @@ export default function PortfolioPage() {
   const [error, setError] = useState("");
   const [authNeeded, setAuthNeeded] = useState(false);
   const [notice, setNotice] = useState("");
+  const [noticeTone, setNoticeTone] = useState<"ok" | "err" | "info">("info");
+  const [syncing, setSyncing] = useState(false);
+
+  // Journal editor modal state
+  const [editingTrade, setEditingTrade] = useState<ClosedTrade | null>(null);
+  const [jStrategy, setJStrategy] = useState("manual");
+  const [jEmotion, setJEmotion] = useState("disciplined");
+  const [jNotes, setJNotes] = useState("");
+  const [jSaving, setJSaving] = useState(false);
 
   const loadPortfolio = useCallback(async () => {
     try {
@@ -50,19 +73,47 @@ export default function PortfolioPage() {
     loadPortfolio();
   }, [loadPortfolio]);
 
+  const handleMarkToMarket = async () => {
+    setSyncing(true);
+    setNotice("");
+    try {
+      const res = await apiPortfolioMarkToMarket();
+      if (res.auto_closed_count > 0) {
+        const summary = res.closed_trades
+          .map((t) => `${t.symbol} ${t.side} (${t.close_reason}, PnL ${fmtUsd(t.realized_pnl_usd)})`)
+          .join("; ");
+        setNoticeTone("ok");
+        setNotice(`SL/TP/Liq Engine menutup otomatis ${res.auto_closed_count} posisi: ${summary}`);
+      } else {
+        setNoticeTone("info");
+        setNotice(
+          `Sinkronisasi SL/TP selesai: ${res.checked_positions} posisi terbuka dievaluasi terhadap harga live, tidak ada level SL/TP/Liq yang tersentuh.`
+        );
+      }
+      await loadPortfolio();
+    } catch (err: any) {
+      setNoticeTone("err");
+      setNotice(err?.detail || "Gagal mengevaluasi SL/TP/Liquidation.");
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   const handleReset = async () => {
     if (
       !window.confirm(
-        "Reset simulasi paper trading ke modal awal ($10,000)? Semua posisi terbuka dan riwayat trade akan dibersihkan."
+        "Reset simulasi paper trading ke modal awal ($10,000)? Semua posisi terbuka, riwayat trade, dan jurnal akan dibersihkan."
       )
     ) {
       return;
     }
     try {
       await apiPortfolioReset();
+      setNoticeTone("info");
       setNotice("Akun paper trading berhasil direset ke modal awal.");
       await loadPortfolio();
     } catch (err: any) {
+      setNoticeTone("err");
       setNotice(err?.detail || "Gagal mereset simulasi paper.");
     }
   };
@@ -70,6 +121,7 @@ export default function PortfolioPage() {
   const handleClosePosition = async (positionId: number) => {
     try {
       const res = await apiClosePosition(positionId);
+      setNoticeTone("ok");
       setNotice(
         `Posisi ${res.symbol} ditutup (paper). Realized PnL: ${
           Number(res.realized_pnl_usd) >= 0 ? "+" : ""
@@ -77,6 +129,7 @@ export default function PortfolioPage() {
       );
       await loadPortfolio();
     } catch (err: any) {
+      setNoticeTone("err");
       setNotice(err?.detail || "Gagal menutup posisi paper.");
     }
   };
@@ -85,6 +138,7 @@ export default function PortfolioPage() {
     if (!portfolio) return;
     try {
       const res = await apiSetKillSwitch(!portfolio.kill_switch_active);
+      setNoticeTone(res.kill_switch_active ? "err" : "ok");
       setNotice(
         res.kill_switch_active
           ? "Kill-Switch diaktifkan — tiket order baru diblokir."
@@ -92,28 +146,70 @@ export default function PortfolioPage() {
       );
       await loadPortfolio();
     } catch (err: any) {
+      setNoticeTone("err");
       setNotice(err?.detail || "Gagal mengubah status Kill-Switch.");
+    }
+  };
+
+  const openJournalEditor = (trade: ClosedTrade) => {
+    setEditingTrade(trade);
+    setJStrategy(trade.journal?.strategy_tag || "manual");
+    setJEmotion(trade.journal?.emotion_tag || "disciplined");
+    setJNotes(trade.journal?.notes || "");
+  };
+
+  const handleSaveJournal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTrade?.id) return;
+    setJSaving(true);
+    try {
+      await apiPortfolioSaveJournal(editingTrade.id, {
+        strategy_tag: jStrategy,
+        emotion_tag: jEmotion,
+        notes: jNotes,
+      });
+      setEditingTrade(null);
+      setNoticeTone("ok");
+      setNotice(`Jurnal trade #${editingTrade.id} (${editingTrade.symbol}) berhasil disimpan.`);
+      await loadPortfolio();
+    } catch (err: any) {
+      setNoticeTone("err");
+      setNotice(err?.detail || "Gagal menyimpan jurnal trade.");
+    } finally {
+      setJSaving(false);
     }
   };
 
   const handleExportCsv = () => {
     const tradesList: ClosedTrade[] = portfolio?.recent_trades || [];
     if (tradesList.length === 0) return;
-    const header = "symbol,side,realized_pnl_usd,total_fee_usd,close_reason,closed_at_utc";
+    const header = "symbol,side,realized_pnl_usd,total_fee_usd,close_reason,strategy_tag,emotion_tag,notes,closed_at_utc";
     const rows = tradesList.map((t) =>
-      [t.symbol, t.side, t.realized_pnl_usd, t.total_fee_usd, t.close_reason, t.closed_at_utc].join(",")
+      [
+        t.symbol,
+        t.side,
+        t.realized_pnl_usd,
+        t.total_fee_usd,
+        t.close_reason,
+        t.journal?.strategy_tag || "",
+        t.journal?.emotion_tag || "",
+        JSON.stringify(t.journal?.notes || ""),
+        t.closed_at_utc,
+      ].join(",")
     );
     const blob = new Blob([[header, ...rows].join("\n")], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "asteria_paper_trades.csv";
+    link.download = "asteria_paper_trades_journal.csv";
     link.click();
     URL.revokeObjectURL(url);
   };
 
   const positions: PaperPosition[] = portfolio?.positions || [];
   const trades: ClosedTrade[] = portfolio?.recent_trades || [];
+  const perf = portfolio?.performance;
+  const equityCurve = portfolio?.equity_curve || [];
   const unrealized = positions.reduce((s, p) => s + p.unrealized_pnl_usd, 0);
   const totalEquity = portfolio ? portfolio.equity_usd ?? portfolio.cash_balance : 0;
   const netPnl = portfolio ? totalEquity - portfolio.initial_equity : 0;
@@ -127,14 +223,17 @@ export default function PortfolioPage() {
         <div className="terminal-panel px-3 py-2 flex flex-wrap items-center justify-between gap-2 font-mono">
           <div>
             <div className="text-xs font-bold text-amber-400 tracking-widest">
-              PAPER PORTFOLIO &amp; ISOLATED MARGIN LEDGER
+              PAPER PORTFOLIO, AUTO SL/TP ENGINE &amp; TRADE JOURNAL
             </div>
             <div className="text-[11px] text-[#8b9bb4]">
-              Simulasi isolated margin dengan slippage 3 bps, taker fee 4.5 bps, dan proteksi kill-switch harian 5%.
+              Simulasi isolated margin + evaluasi otomatis Stop Loss / Take Profit / Liquidation, kurva ekuitas live &amp; jurnal trade per-user.
             </div>
           </div>
           {portfolio && (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" onClick={handleMarkToMarket} disabled={syncing}>
+                {syncing ? "EVALUATING…" : "SYNC SL/TP NOW"}
+              </Button>
               <Button
                 variant={portfolio.kill_switch_active ? "destructive" : "outline"}
                 size="sm"
@@ -155,7 +254,15 @@ export default function PortfolioPage() {
         </div>
 
         {notice && (
-          <div className="p-2.5 border border-cyan-500/40 bg-cyan-950/35 text-cyan-200 font-mono text-xs">
+          <div
+            className={`p-2.5 border font-mono text-xs ${
+              noticeTone === "err"
+                ? "border-red-500/50 bg-red-950/40 text-red-300"
+                : noticeTone === "ok"
+                  ? "border-emerald-500/50 bg-emerald-950/35 text-emerald-300"
+                  : "border-cyan-500/40 bg-cyan-950/35 text-cyan-200"
+            }`}
+          >
             {notice}
           </div>
         )}
@@ -222,7 +329,9 @@ export default function PortfolioPage() {
                   {netPnl >= 0 ? "+" : ""}
                   {fmtUsd(netPnl)}
                 </div>
-                <div className="text-[10px] text-[#697991] mt-0.5">{trades.length} closed trades</div>
+                <div className="text-[10px] text-[#697991] mt-0.5">
+                  {perf?.total_trades ?? trades.length} closed trades
+                </div>
               </div>
               <div className="terminal-panel p-3">
                 <div className="text-[10px] text-[#7c8da6]">KILL-SWITCH STATUS</div>
@@ -237,11 +346,112 @@ export default function PortfolioPage() {
               </div>
             </div>
 
+            {/* Equity Curve + Performance Analytics */}
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
+              <section className="xl:col-span-7 terminal-panel">
+                <div className="terminal-panel-header px-3 py-1.5 flex items-center justify-between">
+                  <span>CUMULATIVE PAPER EQUITY CURVE</span>
+                  <span className="text-[10px] text-[#8b9bb4]">
+                    {equityCurve.length} POINTS · BASE {fmtUsd(portfolio.initial_equity)}
+                  </span>
+                </div>
+                <div className="p-2 bg-[#070a0f]">
+                  <EquityCurveChart
+                    points={equityCurve}
+                    initialEquity={portfolio.initial_equity}
+                  />
+                </div>
+              </section>
+
+              <section className="xl:col-span-5 terminal-panel">
+                <div className="terminal-panel-header px-3 py-1.5 flex items-center justify-between">
+                  <span>REALIZED PERFORMANCE METRICS</span>
+                  <span className="text-[10px] text-cyan-300">
+                    {perf?.total_trades ?? 0} TRADES
+                  </span>
+                </div>
+                <div className="p-3 font-mono text-xs tabular-nums space-y-2.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    <div className="p-2 bg-[#070a0f] border border-[#18202c]">
+                      <div className="text-[9px] text-[#7c8da6]">WIN RATE</div>
+                      <div className="text-sm font-bold text-[#e6edf3]">
+                        {(perf?.win_rate_pct ?? 0).toFixed(1)}%
+                      </div>
+                      <div className="text-[10px] text-[#697991]">
+                        {perf?.wins ?? 0}W / {perf?.losses ?? 0}L
+                      </div>
+                    </div>
+                    <div className="p-2 bg-[#070a0f] border border-[#18202c]">
+                      <div className="text-[9px] text-[#7c8da6]">PROFIT FACTOR</div>
+                      <div className="text-sm font-bold text-cyan-300">
+                        {perf?.profit_factor !== null && perf?.profit_factor !== undefined
+                          ? perf.profit_factor.toFixed(2)
+                          : "—"}
+                      </div>
+                      <div className="text-[10px] text-[#697991]">Gross W / L</div>
+                    </div>
+                    <div className="p-2 bg-[#070a0f] border border-[#18202c]">
+                      <div className="text-[9px] text-[#7c8da6]">EXPECTANCY</div>
+                      <div
+                        className={`text-sm font-bold ${
+                          (perf?.expectancy_usd ?? 0) >= 0 ? "text-emerald-400" : "text-red-400"
+                        }`}
+                      >
+                        {(perf?.expectancy_usd ?? 0) >= 0 ? "+" : ""}
+                        {fmtUsd(perf?.expectancy_usd ?? 0)}
+                      </div>
+                      <div className="text-[10px] text-[#697991]">Per trade</div>
+                    </div>
+                    <div className="p-2 bg-[#070a0f] border border-[#18202c]">
+                      <div className="text-[9px] text-[#7c8da6]">MAX DRAWDOWN</div>
+                      <div className="text-sm font-bold text-amber-300">
+                        -{(perf?.max_drawdown_pct ?? 0).toFixed(2)}%
+                      </div>
+                    </div>
+                    <div className="p-2 bg-[#070a0f] border border-[#18202c]">
+                      <div className="text-[9px] text-[#7c8da6]">TOTAL FEES</div>
+                      <div className="text-sm font-bold text-[#cbd5e1]">
+                        -{fmtUsd(perf?.total_fees_usd ?? 0)}
+                      </div>
+                    </div>
+                    <div className="p-2 bg-[#070a0f] border border-[#18202c]">
+                      <div className="text-[9px] text-[#7c8da6]">REALIZED NET</div>
+                      <div
+                        className={`text-sm font-bold ${
+                          (perf?.net_realized_pnl_usd ?? 0) >= 0 ? "text-emerald-400" : "text-red-400"
+                        }`}
+                      >
+                        {(perf?.net_realized_pnl_usd ?? 0) >= 0 ? "+" : ""}
+                        {fmtUsd(perf?.net_realized_pnl_usd ?? 0)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Close Reason Breakdown */}
+                  <div className="pt-2 border-t border-[#18202c] flex flex-wrap gap-1.5 text-[10px]">
+                    <span className="text-[#7c8da6]">EXITS:</span>
+                    {Object.keys(perf?.close_reason_counts || {}).length === 0 ? (
+                      <span className="text-[#697991]">Belum ada trade tertutup</span>
+                    ) : (
+                      Object.entries(perf?.close_reason_counts || {}).map(([reason, cnt]) => (
+                        <span
+                          key={reason}
+                          className="px-1.5 py-0.5 bg-[#111722] border border-[#243042] text-[#cbd5e1]"
+                        >
+                          {reason}: <strong className="text-amber-400">{cnt}</strong>
+                        </span>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </section>
+            </div>
+
             {/* Open Positions + Risk Corridor */}
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
               <section className="xl:col-span-8 terminal-panel">
                 <div className="terminal-panel-header px-3 py-1.5">
-                  OPEN PAPER POSITIONS ({positions.length})
+                  OPEN PAPER POSITIONS ({positions.length}) — AUTO SL/TP/LIQ MONITORED
                 </div>
                 <div className="overflow-x-auto font-mono text-xs tabular-nums">
                   <table className="w-full">
@@ -250,7 +460,7 @@ export default function PortfolioPage() {
                         <th className="text-left px-3 py-2">SYMBOL</th>
                         <th className="text-left px-2 py-2">SIDE</th>
                         <th className="text-right px-2 py-2">SIZE</th>
-                        <th className="text-right px-2 py-2">ENTRY</th>
+                        <th className="text-right px-2 py-2">ENTRY / MARK</th>
                         <th className="text-right px-2 py-2">SL / TP</th>
                         <th className="text-right px-2 py-2">MARGIN</th>
                         <th className="text-right px-2 py-2">UNREALIZED</th>
@@ -278,7 +488,10 @@ export default function PortfolioPage() {
                             <td className="px-2 py-2 text-right">
                               {p.size_coins.toFixed(4)} {p.symbol}
                             </td>
-                            <td className="px-2 py-2 text-right">{fmtUsd(p.entry_price)}</td>
+                            <td className="px-2 py-2 text-right text-[11px]">
+                              <div>{fmtUsd(p.entry_price)}</div>
+                              <div className="text-cyan-300">{fmtUsd(p.mark_price ?? p.entry_price)}</div>
+                            </td>
                             <td className="px-2 py-2 text-right text-[11px]">
                               <span className="text-red-300">{fmtUsd(p.stop_loss)}</span>
                               <span className="text-[#55647a]"> / </span>
@@ -333,8 +546,8 @@ export default function PortfolioPage() {
                     </span>
                   </div>
                   <div className="flex justify-between py-1 border-b border-[#141a24]">
-                    <span className="text-[#8b9bb4]">Mandatory Stop Loss</span>
-                    <span className="text-emerald-400 font-bold">ENFORCED</span>
+                    <span className="text-[#8b9bb4]">Auto SL/TP/Liq Engine</span>
+                    <span className="text-emerald-400 font-bold">ACTIVE (30s)</span>
                   </div>
                   <div className="flex justify-between py-1">
                     <span className="text-[#8b9bb4]">Live Money Execution</span>
@@ -344,10 +557,10 @@ export default function PortfolioPage() {
               </section>
             </div>
 
-            {/* Closed Trades Ledger */}
+            {/* Closed Trades Ledger + Trade Journal */}
             <section className="terminal-panel">
               <div className="terminal-panel-header px-3 py-1.5 flex items-center justify-between">
-                <span>CLOSED PAPER TRADE LEDGER ({trades.length})</span>
+                <span>CLOSED PAPER TRADE LEDGER &amp; JOURNAL ({trades.length})</span>
                 <Button variant="outline" size="sm" onClick={handleExportCsv} disabled={trades.length === 0}>
                   EXPORT CSV
                 </Button>
@@ -360,20 +573,21 @@ export default function PortfolioPage() {
                       <th className="text-left px-2 py-2">SIDE</th>
                       <th className="text-right px-2 py-2">REALIZED PNL</th>
                       <th className="text-right px-2 py-2">FEES</th>
-                      <th className="text-left px-2 py-2">CLOSE REASON</th>
+                      <th className="text-left px-2 py-2">EXIT REASON</th>
+                      <th className="text-left px-2 py-2">TRADE JOURNAL</th>
                       <th className="text-right px-3 py-2">CLOSED UTC</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#141a24]">
                     {trades.length === 0 ? (
                       <tr>
-                        <td colSpan={6} className="px-3 py-6 text-center text-[#697991]">
+                        <td colSpan={7} className="px-3 py-6 text-center text-[#697991]">
                           Belum ada riwayat trade paper yang ditutup.
                         </td>
                       </tr>
                     ) : (
                       trades.map((t, idx) => (
-                        <tr key={`${t.symbol}-${t.closed_at_utc}-${idx}`} className="hover:bg-[#111722]">
+                        <tr key={`${t.id ?? idx}-${t.closed_at_utc}`} className="hover:bg-[#111722]">
                           <td className="px-3 py-2 font-bold text-amber-400">{t.symbol}-PERP</td>
                           <td className={t.side === "LONG" ? "px-2 py-2 text-emerald-400" : "px-2 py-2 text-red-400"}>
                             {t.side}
@@ -387,8 +601,48 @@ export default function PortfolioPage() {
                             {fmtUsd(t.realized_pnl_usd)}
                           </td>
                           <td className="px-2 py-2 text-right text-[#9fb0c7]">-{fmtUsd(t.total_fee_usd)}</td>
-                          <td className="px-2 py-2 text-[#a7b7ce]">{t.close_reason}</td>
-                          <td className="px-3 py-2 text-right text-[#7c8da6]">{t.closed_at_utc}</td>
+                          <td className="px-2 py-2">
+                            <span className="px-1.5 py-0.5 text-[10px] bg-[#141b26] border border-[#243042] text-[#cbd5e1]">
+                              {t.close_reason}
+                            </span>
+                          </td>
+                          <td className="px-2 py-2 max-w-[260px]">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                {t.journal ? (
+                                  <>
+                                    <div className="flex items-center gap-1 text-[10px]">
+                                      <span className="px-1 bg-cyan-950/70 border border-cyan-500/40 text-cyan-300">
+                                        {t.journal.strategy_tag}
+                                      </span>
+                                      <span className="px-1 bg-[#141a24] border border-[#243042] text-[#a7b7ce]">
+                                        {t.journal.emotion_tag}
+                                      </span>
+                                    </div>
+                                    {t.journal.notes && (
+                                      <div className="text-[11px] text-[#9fb0c7] truncate mt-0.5">
+                                        {t.journal.notes}
+                                      </div>
+                                    )}
+                                  </>
+                                ) : (
+                                  <span className="text-[10px] text-[#697991]">Belum ada catatan</span>
+                                )}
+                              </div>
+                              {t.id !== undefined && (
+                                <button
+                                  type="button"
+                                  onClick={() => openJournalEditor(t)}
+                                  className="shrink-0 px-1.5 py-0.5 bg-[#111722] border border-[#2b3648] hover:border-amber-500 text-[10px] text-amber-300 font-bold"
+                                >
+                                  {t.journal ? "EDIT" : "+ NOTE"}
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2 text-right text-[#7c8da6]">
+                            {t.closed_at_utc.replace("T", " ").slice(5, 19)}
+                          </td>
                         </tr>
                       ))
                     )}
@@ -399,6 +653,84 @@ export default function PortfolioPage() {
           </>
         )}
       </main>
+
+      {/* Trade Journal Modal */}
+      {editingTrade && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          onClick={() => setEditingTrade(null)}
+        >
+          <div
+            className="w-full max-w-lg bg-[#0a0d12] border border-amber-500/60 font-mono"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="terminal-panel-header px-3 py-2 flex items-center justify-between">
+              <span>
+                TRADE JOURNAL — {editingTrade.symbol}-PERP ({editingTrade.side} · {editingTrade.close_reason})
+              </span>
+              <button
+                type="button"
+                onClick={() => setEditingTrade(null)}
+                className="text-[10px] text-[#8b9bb4] hover:text-[#e6edf3]"
+              >
+                ESC
+              </button>
+            </div>
+            <form onSubmit={handleSaveJournal} className="p-4 space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[10px] text-[#7c8da6] mb-1">STRATEGY TAG</label>
+                  <select
+                    value={jStrategy}
+                    onChange={(e) => setJStrategy(e.target.value)}
+                    className="w-full h-8 px-2 bg-[#06090e] border border-[#243042] text-xs text-[#e6edf3]"
+                  >
+                    {STRATEGY_TAGS.map((tg) => (
+                      <option key={tg} value={tg}>
+                        {tg}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] text-[#7c8da6] mb-1">EXECUTION STATE</label>
+                  <select
+                    value={jEmotion}
+                    onChange={(e) => setJEmotion(e.target.value)}
+                    className="w-full h-8 px-2 bg-[#06090e] border border-[#243042] text-xs text-[#e6edf3]"
+                  >
+                    {EMOTION_TAGS.map((tg) => (
+                      <option key={tg} value={tg}>
+                        {tg}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-[10px] text-[#7c8da6] mb-1">
+                  THESIS, EXECUTION NOTES &amp; LESSONS LEARNED
+                </label>
+                <textarea
+                  rows={4}
+                  value={jNotes}
+                  onChange={(e) => setJNotes(e.target.value)}
+                  placeholder="Catat alasan entry, kondisi rezim, apakah sesuai aturan RiskGate, dan evaluasi pasca-trade…"
+                  className="w-full p-2 bg-[#06090e] border border-[#243042] text-xs text-[#e6edf3] placeholder:text-[#55647a] focus:outline-none focus:border-amber-500"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <Button type="button" variant="outline" size="sm" onClick={() => setEditingTrade(null)}>
+                  BATAL
+                </Button>
+                <Button type="submit" size="sm" disabled={jSaving}>
+                  {jSaving ? "SAVING…" : "SIMPAN JURNAL"}
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       <StatusBar />
     </div>

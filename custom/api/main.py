@@ -78,6 +78,7 @@ from custom.storage.repositories import (
     DebateRepository,
     SnapshotRepository,
     WatchlistAlertRepository,
+    JournalRepository,
 )
 from custom.storage.encryption import EnvelopeEncryption
 from custom.workers.market_ingestor import REDIS_CHANNEL
@@ -333,6 +334,13 @@ class AlertRuleToggleRequest(BaseModel):
     is_active: bool
 
 
+class TradeJournalRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    strategy_tag: str = Field(default="manual", max_length=48)
+    emotion_tag: str = Field(default="disciplined", max_length=32)
+    notes: str = Field(default="", max_length=2000)
+
+
 # ---------------------------------------------------------------------------
 # Helpers: Real DB -> Domain Objects (ZERO fabricated prices)
 # ---------------------------------------------------------------------------
@@ -515,7 +523,10 @@ async def _build_snapshot_from_db(
     snapshot_source = "db_snapshot"
     collected_at = datetime.now(timezone.utc)
 
-    if mkt_row is None:
+    should_fetch_live = mkt_row is None or (
+        allow_live_fetch and (mkt_row.source or "") == "hyperliquid_on_demand"
+    )
+    if should_fetch_live:
         if not allow_live_fetch:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1622,21 +1633,136 @@ async def desk_history(current_user: CurrentUser, session: DBSession, limit: int
 # ---------------------------------------------------------------------------
 
 
+def _compute_portfolio_analytics(
+    *,
+    initial_equity: float,
+    current_equity: float,
+    account_created_at: datetime,
+    trades: list[Any],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Compute deterministic realized trade metrics and cumulative equity curve."""
+    chrono = sorted(trades, key=lambda t: _ensure_utc(t.closed_at_utc))
+    wins = 0
+    losses = 0
+    gross_profit = 0.0
+    gross_loss = 0.0
+    total_fees = 0.0
+    net_realized = 0.0
+    reason_counts: dict[str, int] = {}
+
+    start_ts = int(_ensure_utc(account_created_at).timestamp())
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+    if start_ts >= now_ts:
+        start_ts = now_ts - 60
+
+    cum_eq = float(initial_equity)
+    peak_eq = max(1e-6, cum_eq)
+    max_dd_pct = 0.0
+    curve: list[dict[str, Any]] = [
+        {"time": start_ts, "equity": round(cum_eq, 2), "label": "INITIAL"}
+    ]
+    last_ts = start_ts
+
+    for t in chrono:
+        pnl = float(t.realized_pnl_usd or 0.0)
+        fee = float(t.total_fee_usd or 0.0)
+        reason = str(t.close_reason or "UNKNOWN")
+        reason_counts[reason] = reason_counts.get(reason, 0) + 1
+        total_fees += fee
+        net_realized += pnl
+        if pnl > 0.0:
+            wins += 1
+            gross_profit += pnl
+        elif pnl < 0.0:
+            losses += 1
+            gross_loss += abs(pnl)
+
+        cum_eq += pnl
+        if cum_eq > peak_eq:
+            peak_eq = cum_eq
+        elif peak_eq > 0.0:
+            dd = ((peak_eq - cum_eq) / peak_eq) * 100.0
+            if dd > max_dd_pct:
+                max_dd_pct = dd
+
+        t_ts = int(_ensure_utc(t.closed_at_utc).timestamp())
+        if t_ts <= last_ts:
+            t_ts = last_ts + 1
+        last_ts = t_ts
+        curve.append(
+            {
+                "time": t_ts,
+                "equity": round(cum_eq, 2),
+                "label": f"{t.symbol} {t.side} ({reason})",
+            }
+        )
+
+    final_ts = max(now_ts, last_ts + 1)
+    if current_equity < peak_eq and peak_eq > 0.0:
+        dd_now = ((peak_eq - current_equity) / peak_eq) * 100.0
+        if dd_now > max_dd_pct:
+            max_dd_pct = dd_now
+    curve.append({"time": final_ts, "equity": round(float(current_equity), 2), "label": "LIVE"})
+
+    total = len(chrono)
+    win_rate = round((wins / total) * 100.0, 2) if total > 0 else 0.0
+    expectancy = round(net_realized / total, 2) if total > 0 else 0.0
+    profit_factor: Optional[float]
+    if gross_loss > 0.0:
+        profit_factor = round(gross_profit / gross_loss, 3)
+    elif gross_profit > 0.0:
+        profit_factor = round(gross_profit, 3)
+    else:
+        profit_factor = None
+
+    perf = {
+        "total_trades": total,
+        "wins": wins,
+        "losses": losses,
+        "win_rate_pct": win_rate,
+        "profit_factor": profit_factor,
+        "expectancy_usd": expectancy,
+        "gross_profit_usd": round(gross_profit, 2),
+        "gross_loss_usd": round(gross_loss, 2),
+        "total_fees_usd": round(total_fees, 2),
+        "net_realized_pnl_usd": round(net_realized, 2),
+        "max_drawdown_pct": round(max_dd_pct, 2),
+        "close_reason_counts": reason_counts,
+    }
+    return perf, curve
+
+
 @app.get("/api/v1/portfolio")
 async def portfolio(current_user: CurrentUser, session: DBSession):
     port_repo = PortfolioRepository(session)
     snap_repo = SnapshotRepository(session)
+    journal_repo = JournalRepository(session)
     account = await port_repo.get_or_create_account(current_user.id)
     positions = await port_repo.list_positions(current_user.id)
-    trades = await port_repo.list_closed_trades(current_user.id, limit=50)
+    trades = await port_repo.list_closed_trades(current_user.id, limit=200)
+    journals_by_trade = await journal_repo.list_for_user(current_user.id)
 
     positions_out = []
     total_locked = 0.0
     total_upnl = 0.0
+    live_quotes_cache: Optional[dict[str, dict[str, Any]]] = None
     for p in positions:
         sym = p.symbol.upper()
         mkt_row = await snap_repo.latest_market(sym)
-        mark = float(mkt_row.mark_price) if mkt_row is not None else float(p.entry_price)
+        if mkt_row is not None and (mkt_row.source or "") != "hyperliquid_on_demand":
+            mark = float(mkt_row.mark_price)
+        else:
+            if live_quotes_cache is None:
+                live_quotes_cache = await _load_quotes_map_for_symbols(
+                    session, [pos.symbol for pos in positions]
+                )
+            q_mark = live_quotes_cache.get(sym, {}).get("mark_price")
+            if q_mark is not None and math.isfinite(float(q_mark)) and float(q_mark) > 0.0:
+                mark = float(q_mark)
+            elif mkt_row is not None:
+                mark = float(mkt_row.mark_price)
+            else:
+                mark = float(p.entry_price)
         if p.side.upper() == "LONG":
             upnl = (mark - float(p.entry_price)) * float(p.size_coins)
         else:
@@ -1661,6 +1787,39 @@ async def portfolio(current_user: CurrentUser, session: DBSession):
         )
 
     equity_usd = float(account.cash_balance) + total_locked + total_upnl
+    performance, equity_curve = _compute_portfolio_analytics(
+        initial_equity=float(account.initial_equity),
+        current_equity=equity_usd,
+        account_created_at=account.created_at,
+        trades=trades,
+    )
+
+    trades_out = []
+    for t in trades[:50]:
+        j = journals_by_trade.get(t.id)
+        trades_out.append(
+            {
+                "id": t.id,
+                "symbol": t.symbol,
+                "side": t.side,
+                "realized_pnl_usd": t.realized_pnl_usd,
+                "total_fee_usd": t.total_fee_usd,
+                "total_funding_usd": t.total_funding_usd,
+                "close_reason": t.close_reason,
+                "closed_at_utc": _ensure_utc(t.closed_at_utc).isoformat(),
+                "journal": (
+                    {
+                        "strategy_tag": j.strategy_tag,
+                        "emotion_tag": j.emotion_tag,
+                        "notes": j.notes,
+                        "updated_at": _ensure_utc(j.updated_at).isoformat(),
+                    }
+                    if j is not None
+                    else None
+                ),
+            }
+        )
+
     return {
         "account_id": account.id,
         "user_id": current_user.id,
@@ -1672,20 +1831,130 @@ async def portfolio(current_user: CurrentUser, session: DBSession):
         "kill_switch_active": account.kill_switch_active,
         "risk_config": account.risk_config_json,
         "positions": positions_out,
-        "recent_trades": [
+        "recent_trades": trades_out,
+        "performance": performance,
+        "equity_curve": equity_curve,
+        "paper_trading_only": PAPER_TRADING_ONLY,
+    }
+
+
+@app.post("/api/v1/portfolio/mark-to-market")
+async def portfolio_mark_to_market(
+    request: Request,
+    current_user: CurrentUser,
+    session: DBSession,
+):
+    """Evaluate open paper positions against live market prices and auto-close LIQ/SL/TP."""
+    _enforce_csrf(request)
+    if not PAPER_TRADING_ONLY or not LIVE_EXECUTION_HARD_DISABLED:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="LIVE_EXECUTION_BLOCKED")
+    port_repo = PortfolioRepository(session)
+    account = await port_repo.get_or_create_account(current_user.id)
+    open_positions = await port_repo.list_positions(current_user.id)
+    if not open_positions:
+        return {
+            "checked_positions": 0,
+            "auto_closed_count": 0,
+            "closed_trades": [],
+            "kill_switch_active": account.kill_switch_active,
+            "cash_balance": round(account.cash_balance, 4),
+            "paper_trading_only": PAPER_TRADING_ONLY,
+        }
+
+    quotes = await _load_quotes_map_for_symbols(session, [p.symbol for p in open_positions])
+    mark_prices = {
+        sym: float(q["mark_price"])
+        for sym, q in quotes.items()
+        if q.get("mark_price") is not None and math.isfinite(float(q["mark_price"])) and float(q["mark_price"]) > 0.0
+    }
+    closed = await port_repo.evaluate_sl_tp_for_account(
+        account,
+        mark_prices,
+        slippage_bps=_SLIPPAGE_BPS,
+        taker_fee_bps=_TAKER_FEE_BPS,
+    )
+    for t in closed:
+        await repo_create_audit(
+            session,
+            current_user.id,
+            "position_auto_close",
+            target=str(t.id),
+            detail={
+                "symbol": t.symbol,
+                "side": t.side,
+                "close_reason": t.close_reason,
+                "realized_pnl_usd": round(t.realized_pnl_usd, 4),
+            },
+        )
+    await session.commit()
+    return {
+        "checked_positions": len(open_positions),
+        "auto_closed_count": len(closed),
+        "closed_trades": [
             {
                 "id": t.id,
                 "symbol": t.symbol,
                 "side": t.side,
-                "realized_pnl_usd": t.realized_pnl_usd,
-                "total_fee_usd": t.total_fee_usd,
-                "total_funding_usd": t.total_funding_usd,
                 "close_reason": t.close_reason,
+                "realized_pnl_usd": round(t.realized_pnl_usd, 4),
+                "total_fee_usd": round(t.total_fee_usd, 4),
                 "closed_at_utc": _ensure_utc(t.closed_at_utc).isoformat(),
             }
-            for t in trades
+            for t in closed
         ],
+        "kill_switch_active": account.kill_switch_active,
+        "cash_balance": round(account.cash_balance, 4),
         "paper_trading_only": PAPER_TRADING_ONLY,
+    }
+
+
+@app.put("/api/v1/portfolio/trades/{trade_id}/journal")
+async def portfolio_trade_journal_upsert(
+    trade_id: int,
+    req: TradeJournalRequest,
+    request: Request,
+    current_user: CurrentUser,
+    session: DBSession,
+):
+    _enforce_csrf(request)
+    port_repo = PortfolioRepository(session)
+    account = await port_repo.get_or_create_account(current_user.id)
+    jrepo = JournalRepository(session)
+    entry = await jrepo.upsert_for_trade(
+        user_id=current_user.id,
+        account_id=account.id,
+        closed_trade_id=trade_id,
+        strategy_tag=req.strategy_tag,
+        emotion_tag=req.emotion_tag,
+        notes=req.notes,
+    )
+    if entry is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Closed trade not found")
+    await session.commit()
+    return {
+        "closed_trade_id": entry.closed_trade_id,
+        "strategy_tag": entry.strategy_tag,
+        "emotion_tag": entry.emotion_tag,
+        "notes": entry.notes,
+        "updated_at": _ensure_utc(entry.updated_at).isoformat(),
+    }
+
+
+@app.get("/api/v1/portfolio/journals")
+async def portfolio_journals_list(current_user: CurrentUser, session: DBSession):
+    jrepo = JournalRepository(session)
+    entries = await jrepo.list_for_user(current_user.id)
+    return {
+        "journals": [
+            {
+                "closed_trade_id": cid,
+                "strategy_tag": e.strategy_tag,
+                "emotion_tag": e.emotion_tag,
+                "notes": e.notes,
+                "updated_at": _ensure_utc(e.updated_at).isoformat(),
+            }
+            for cid, e in entries.items()
+        ]
     }
 
 

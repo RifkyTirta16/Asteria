@@ -31,7 +31,7 @@ from custom.data.collector import collect_market_whale_snapshot
 from custom.data.schemas import WhaleWalletSnapshot
 from custom.data.ws_feed import HyperliquidWebSocketFeed
 from custom.storage.db import create_all, get_engine, get_session_factory
-from custom.storage.repositories import SnapshotRepository
+from custom.storage.repositories import PortfolioRepository, SnapshotRepository
 
 REDIS_CHANNEL = "market:live"
 DEFAULT_SYMBOLS = ("BTC", "ETH", "SOL")
@@ -189,6 +189,19 @@ class MarketIngestor:
                     net_inflow_usd_stablecoins=snapshot.onchain_flows.net_inflow_usd_stablecoins,
                     raw_json=snapshot.onchain_flows.model_dump(mode="json"),
                 )
+            live_marks = {
+                sym.upper(): float(m.mark_price)
+                for sym, m in (snapshot.markets or {}).items()
+                if m.mark_price is not None and math.isfinite(float(m.mark_price)) and float(m.mark_price) > 0.0
+            }
+            if live_marks:
+                auto_closed = await PortfolioRepository(session).evaluate_all_accounts_sl_tp(live_marks)
+                if auto_closed:
+                    logger.info(
+                        "Paper SL/TP/Liq engine auto-closed %d position(s): %s",
+                        len(auto_closed),
+                        [(t.symbol, t.side, t.close_reason, round(t.realized_pnl_usd, 2)) for t in auto_closed],
+                    )
             await session.commit()
 
         self.last_tick_utc = now
