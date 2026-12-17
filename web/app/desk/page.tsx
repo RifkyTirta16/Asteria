@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Navbar } from "@/components/navbar";
 import { StatusBar } from "@/components/status-bar";
 import { Button } from "@/components/ui/button";
@@ -31,7 +31,7 @@ export default function DeskPage() {
   const [deskMode, setDeskMode] = useState<"deterministic" | "byok">("deterministic");
   const [byokProvider, setByokProvider] = useState("gemini");
   const [strategyProfile, setStrategyProfile] = useState<
-    "regime_filtered" | "baseline_legacy" | "range_mean_reversion"
+    "regime_filtered" | "baseline_legacy" | "range_mean_reversion" | "structural_trend_v2"
   >("regime_filtered");
   const [leverage, setLeverage] = useState("3");
 
@@ -83,7 +83,17 @@ export default function DeskPage() {
     loadHistoryAndOverview();
   }, [loadHistoryAndOverview]);
 
+  const [historyTime, setHistoryTime] = useState("");
+  const ticketVersion = useRef(0);
+  useEffect(() => {
+    ticketVersion.current++;
+    setTicket(null);
+    setTicketStatus("");
+  }, [symbol, leverage, copilotSide]);
+
   const runDebate = async () => {
+    setHistoryTime("");
+    setDebateResult(null);
     setDebateLoading(true);
     setDebateError("");
     try {
@@ -110,6 +120,7 @@ export default function DeskPage() {
   };
 
   const prepareTicket = async () => {
+    const version = ++ticketVersion.current;
     setTicketLoading(true);
     setTicketStatus("");
     setTicket(null);
@@ -121,6 +132,7 @@ export default function DeskPage() {
         leverage: lev,
         allow_live_fetch: true,
       });
+      if (ticketVersion.current !== version || data.symbol !== symbol || data.side !== copilotSide) return;
       setTicket(data);
       setTicketTone("info");
       setTicketStatus(`Tiket ${data.ticket_id} siap dikonfirmasi (TTL ${data.ttl_seconds}s).`);
@@ -133,7 +145,7 @@ export default function DeskPage() {
   };
 
   const confirmTicket = async () => {
-    if (!ticket) return;
+    if (!ticket || ticket.symbol !== symbol || ticket.side !== copilotSide) return;
     setTicketLoading(true);
     try {
       const res = await apiCopilotConfirm({
@@ -152,7 +164,7 @@ export default function DeskPage() {
   };
 
   const cancelTicket = async () => {
-    if (!ticket) return;
+    if (!ticket || ticket.symbol !== symbol || ticket.side !== copilotSide) return;
     setTicketLoading(true);
     try {
       await apiCopilotCancel({ ticket_id: ticket.ticket_id, confirm_token: ticket.confirm_token });
@@ -227,7 +239,14 @@ export default function DeskPage() {
                   <button
                     key={`${d.symbol}-${d.created_at}-${idx}`}
                     type="button"
-                    onClick={() => setSymbol(d.symbol)}
+                    disabled={debateLoading}
+                    onClick={() => {
+                      setSymbol(d.symbol);
+                      setHistoryTime(d.created_at);
+                      setDebateResult(d.result || null);
+                      setDebateError(d.result ? "" : "Detail sesi lama tidak tersedia.");
+                      setShowRawJson(false);
+                    }}
                     className="w-full text-left p-2 bg-[#070a0f] border border-[#18202c] hover:border-amber-500/50 transition-colors"
                   >
                     <div className="flex items-center justify-between">
@@ -261,8 +280,13 @@ export default function DeskPage() {
                     <label className="block text-[10px] text-[#7c8da6] mb-1">SYMBOL (ANY PERP)</label>
                     <input
                       list="asteria-desk-symbols"
+                      disabled={debateLoading}
                       value={symbol}
-                      onChange={(e) => setSymbol(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))}
+                      onChange={(e) => {
+                        setSymbol(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""));
+                        setDebateResult(null);
+                        setHistoryTime("");
+                      }}
                       placeholder="BTC, HYPE…"
                       className="w-full h-8 px-2 bg-[#06090e] border border-[#243042] text-xs uppercase text-[#e6edf3]"
                     />
@@ -307,6 +331,7 @@ export default function DeskPage() {
                         className="w-full h-8 px-2 bg-[#06090e] border border-[#243042] text-xs text-[#e6edf3]"
                       >
                         <option value="regime_filtered">regime_filtered</option>
+                        <option value="structural_trend_v2">structural_trend_v2 (Research v2)</option>
                         <option value="baseline_legacy">baseline_legacy</option>
                         <option value="range_mean_reversion">range_mean_reversion</option>
                       </select>
@@ -336,6 +361,7 @@ export default function DeskPage() {
             {/* 3-Stage Output */}
             {debateResult ? (
               <div className="space-y-3 font-mono text-xs">
+                {historyTime && <p className="text-amber-300">ARSIP · {debateResult.symbol} · {historyTime} · {debateResult.strategy_profile}</p>}
                 {/* Stage 1: Analyst */}
                 <div className="terminal-panel">
                   <div className="terminal-panel-header px-3 py-1.5 flex items-center justify-between">
@@ -582,7 +608,7 @@ export default function DeskPage() {
                   {ticketLoading ? "PREPARING…" : `PREPARE ${copilotSide} ${symbol}`}
                 </Button>
 
-                {ticket && (
+                {ticket && ticket.symbol === symbol && ticket.side === copilotSide && (
                   <div className="p-2.5 bg-[#0f131b] border border-amber-500/50 space-y-2 text-[11px]">
                     <div className="flex justify-between text-amber-400 font-bold">
                       <span>#{ticket.ticket_id.slice(0, 10)}</span>

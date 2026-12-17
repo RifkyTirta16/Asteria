@@ -23,7 +23,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from custom.data.schemas import RegimeLiteral
 
 
-StrategyProfileLiteral = Literal["regime_filtered", "baseline_legacy", "range_mean_reversion"]
+StrategyProfileLiteral = Literal[
+    "regime_filtered",
+    "baseline_legacy",
+    "range_mean_reversion",
+    "structural_trend_v2",
+]
 
 CopilotTicketStatus = Literal[
     "PENDING_CONFIRMATION",

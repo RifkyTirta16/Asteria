@@ -236,7 +236,7 @@ export default function AlertsPage() {
               WATCHLIST &amp; REAL-TIME DETERMINISTIC ALERT ENGINE
             </div>
             <div className="text-[11px] text-[#8b9bb4]">
-              Watchlist per-user terisolasi + mesin alert harga, funding APR &amp; perubahan 24j dengan cooldown anti-spam terhadap data live Hyperliquid.
+              Aturan diperiksa setiap siklus pengumpulan data saat worker aktif. Daftar diperbarui setiap 20 detik.
             </div>
           </div>
           {!authNeeded && (

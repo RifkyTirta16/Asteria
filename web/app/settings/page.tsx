@@ -29,6 +29,7 @@ export default function SettingsPage() {
   const [byokHints, setByokHints] = useState<ByokHint[]>([]);
   const [saved, setSaved] = useState("");
   const [savedTone, setSavedTone] = useState<"ok" | "err">("ok");
+  const [access, setAccess] = useState<"loading" | "ready" | "login" | "error">("loading");
   const [loadingRisk, setLoadingRisk] = useState(false);
 
   const loadSettings = useCallback(async () => {
@@ -36,14 +37,16 @@ export default function SettingsPage() {
       const data = await apiSettingsRisk();
       setRiskConfig(data);
       setRiskPctDisplay(((data.max_risk_per_trade_pct ?? 0.02) * 100).toFixed(2));
-    } catch {
-      // keep safe defaults if unauthenticated
+    } catch (err: any) {
+      setAccess(err?.status === 401 ? "login" : "error");
+      return;
     }
     try {
       const hints = await apiSettingsByokList();
       setByokHints(hints);
-    } catch {
-      setByokHints([]);
+      setAccess("ready");
+    } catch (err: any) {
+      setAccess(err?.status === 401 ? "login" : "error");
     }
   }, []);
 
@@ -102,6 +105,17 @@ export default function SettingsPage() {
       setSaved(err?.detail || "Gagal mencabut kunci BYOK.");
     }
   };
+
+  if (access !== "ready") return (
+    <>
+      <Navbar />
+      <main className="p-6 text-sm" role="status">
+        {access === "login" ? <a className="text-amber-400 underline" href="/login">Login untuk mengelola risiko dan kunci BYOK</a>
+          : access === "loading" ? "Memuat pengaturan…" :
+          <Button onClick={loadSettings}>Gagal memuat pengaturan. Coba lagi</Button>}
+      </main>
+    </>
+  );
 
   return (
     <div className="min-h-screen flex flex-col bg-[#05070a] text-[#e6edf3]">

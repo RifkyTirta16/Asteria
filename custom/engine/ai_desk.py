@@ -36,7 +36,9 @@ DEFAULT_CONFIGS_DIR = Path(__file__).resolve().parent.parent / "configs"
 ANALYST_CONFIG_FILENAME = "crypto_futures_analyst.json"
 SKEPTIC_CONFIG_FILENAME = "bear_skeptic_agent.json"
 SUPPORTED_MODES = frozenset({"auto", "deterministic", "gemini", "openai", "deepseek", "ollama"})
-SUPPORTED_STRATEGY_PROFILES = frozenset({"regime_filtered", "baseline_legacy", "range_mean_reversion"})
+SUPPORTED_STRATEGY_PROFILES = frozenset(
+    {"regime_filtered", "baseline_legacy", "range_mean_reversion", "structural_trend_v2"}
+)
 DEFAULT_CLOUD_TIMEOUT_SECONDS = 30.0
 DEFAULT_OLLAMA_TIMEOUT_SECONDS = 180.0
 DEFAULT_OLLAMA_NUM_PREDICT = 512
@@ -63,6 +65,27 @@ _RMR_STOP_ATR = 2.0                 # stop distance = 2.0x ATR
 _RMR_MIN_RR = 2.0                   # minimum reward:risk
 _RMR_MAX_HOLD_BARS = 24             # time exit after 24 bars if not hit SL/TP
 _RMR_NO_TRADE_ZONE_ATR = 0.5        # do not trade if within 0.5x ATR of EMA-20 (no edge)
+
+# --- Structural Trend v2 (structural_trend_v2) strategy thresholds ---
+# Derived strictly from first-principles crypto futures microstructure + IS (60%)
+# forensic diagnostics (ZERO OOS peeking/tuning):
+# 1) Hard volatile_chop & ranging exclusion (closes regime_filtered chop loophole).
+# 2) Macro 4h directional confirmation (ADX >= 20, ER >= 0.22, non-chop).
+# 3) Climax volatility shock guard (ATR_14 / ATR_50 <= 1.45).
+# 4) Anti-chasing corridor near 1h EMA-20 (0.0 < signed dist <= 1.5x ATR).
+# 5) Friction edge floor (ATR% >= 0.45%) + asymmetric fat-tail payoff (2.5x ATR SL, 4.0R TP).
+# 6) DI directional spread >= 4.0 & adverse funding block (>= 0.02%/hr).
+_STV2_HTF_ADX_MIN = 20.0
+_STV2_HTF_ER_MIN = 0.22
+_STV2_ATR_EXPANSION_MAX = 1.45
+_STV2_ATR_PCT_MIN = 0.45
+_STV2_EMA_MAX_EXT_ATR = 1.5
+_STV2_DI_SPREAD_MIN = 4.0
+_STV2_SCORE_MIN = 3.0
+_STV2_STOP_ATR = 2.5
+_STV2_SWING_STOP_MAX_ATR = 3.2
+_STV2_TP_RR = 4.0
+_STV2_MAX_TP_SWING_RR = 5.5
 
 
 class LLMProviderError(RuntimeError):
@@ -911,6 +934,7 @@ class AITradingDesk:
         )
         use_regime_strategy = self.strategy_profile == "regime_filtered" and has_regime_telemetry
         use_ranging_strategy = self.strategy_profile == "range_mean_reversion" and has_regime_telemetry
+        use_structural_v2 = self.strategy_profile == "structural_trend_v2"
 
         regime_1h = tf_1h.regime if tf_1h is not None else "unknown"
         adx_1h = tf_1h.adx_14 if tf_1h is not None else None
@@ -940,6 +964,31 @@ class AITradingDesk:
                 analyst_flags.append(
                     f"Regime filter blocked chop/range (1h regime={regime_1h}, ADX={adx_1h:.1f}, ER={er_1h:.2f})."
                 )
+        elif use_structural_v2:
+            if not has_regime_telemetry:
+                regime_passes = False
+                analyst_flags.append(
+                    "Regime filter blocked chop/range (1h ADX/ER telemetry unavailable for structural_trend_v2)."
+                )
+            else:
+                assert adx_1h is not None and er_1h is not None
+                # Hard exclusion of volatile_chop and ranging — zero chop loophole.
+                regime_passes = regime_1h == "trending"
+                if regime_passes and pdi_1h is not None and mdi_1h is not None:
+                    if pdi_1h > mdi_1h:
+                        score += 0.75
+                        drivers.append(
+                            f"1h strict trending regime (ADX={adx_1h:.1f}, ER={er_1h:.2f}, +DI={pdi_1h:.1f} > -DI={mdi_1h:.1f}) [+0.75]"
+                        )
+                    elif mdi_1h > pdi_1h:
+                        score -= 0.75
+                        drivers.append(
+                            f"1h strict trending regime (ADX={adx_1h:.1f}, ER={er_1h:.2f}, -DI={mdi_1h:.1f} > +DI={pdi_1h:.1f}) [-0.75]"
+                        )
+                elif not regime_passes:
+                    analyst_flags.append(
+                        f"Regime filter blocked chop/range (structural_trend_v2 strict trending only; 1h regime={regime_1h}, ADX={adx_1h:.1f}, ER={er_1h:.2f})."
+                    )
 
         # Determine Analyst directional stance
         htf_bias = tf_4h.trend_bias if tf_4h is not None else "neutral"
@@ -1022,6 +1071,92 @@ class AITradingDesk:
                         analyst_flags.append(
                             f"Price extension {ext_atr:.2f}x ATR from EMA-20 (< {_RMR_ENTRY_EXTENSION_ATR}x): not extended enough."
                         )
+            elif use_structural_v2:
+                if not has_regime_telemetry or tf_1h is None or adx_1h is None or er_1h is None:
+                    pass
+                else:
+                    mtf_bias = tf_1h.trend_bias
+                    aligned_long = tf_4h is not None and htf_bias == "bullish" and mtf_bias == "bullish"
+                    aligned_short = tf_4h is not None and htf_bias == "bearish" and mtf_bias == "bearish"
+                    er_4h = tf_4h.efficiency_ratio_20 if tf_4h is not None else None
+                    regime_4h = tf_4h.regime if tf_4h is not None else "unknown"
+                    atr_exp_1h = tf_1h.atr_expansion_ratio
+
+                    if not (aligned_long or aligned_short):
+                        analyst_flags.append(
+                            f"HTF/MTF non-alignment (4h={htf_bias}, 1h={mtf_bias}): structural_trend_v2 requires both aligned."
+                        )
+                    elif not regime_passes:
+                        pass
+                    elif regime_4h == "volatile_chop":
+                        analyst_flags.append(
+                            f"HTF chop blocked: 4h regime is volatile_chop (ADX={adx_4h}, ER={er_4h})."
+                        )
+                    elif adx_4h is None or adx_4h < _STV2_HTF_ADX_MIN:
+                        analyst_flags.append(
+                            f"HTF trend strength insufficient: 4h ADX={adx_4h or 0.0:.1f} < {_STV2_HTF_ADX_MIN:.1f}."
+                        )
+                    elif er_4h is not None and er_4h < _STV2_HTF_ER_MIN:
+                        analyst_flags.append(
+                            f"HTF efficiency insufficient: 4h ER={er_4h:.2f} < {_STV2_HTF_ER_MIN:.2f}."
+                        )
+                    elif atr_exp_1h is not None and atr_exp_1h > _STV2_ATR_EXPANSION_MAX:
+                        analyst_flags.append(
+                            f"Climax volatility shock blocked: 1h ATR expansion {atr_exp_1h:.2f}x > {_STV2_ATR_EXPANSION_MAX:.2f}x."
+                        )
+                    elif atr_pct is None or atr_pct < _STV2_ATR_PCT_MIN:
+                        analyst_flags.append(
+                            f"ATR% too low ({atr_pct or 0.0:.2f}% < {_STV2_ATR_PCT_MIN:.2f}%): fee/slippage drag exceeds volatility edge."
+                        )
+                    elif tf_1h.ema_20 is None:
+                        analyst_flags.append("1h EMA-20 unavailable; cannot evaluate structural pullback band.")
+                    else:
+                        signed_dist_atr = (
+                            (market.mark_price - tf_1h.ema_20) / atr_val
+                            if aligned_long
+                            else (tf_1h.ema_20 - market.mark_price) / atr_val
+                        )
+                        adverse_fund = funding_hr if aligned_long else -funding_hr
+                        if signed_dist_atr <= 0.0:
+                            analyst_flags.append(
+                                f"Price lost 1h EMA-20 structure ({signed_dist_atr:+.2f}x ATR); awaiting reclaim."
+                            )
+                        elif signed_dist_atr > _STV2_EMA_MAX_EXT_ATR:
+                            analyst_flags.append(
+                                f"Blowoff extension blocked ({signed_dist_atr:.2f}x ATR from 1h EMA-20 > {_STV2_EMA_MAX_EXT_ATR:.1f}x limit)."
+                            )
+                        elif adverse_fund >= _FUNDING_CAUTION_HOURLY:
+                            analyst_flags.append(
+                                f"Adverse funding crowding blocked ({adverse_fund * 100:.4f}%/hr >= {_FUNDING_CAUTION_HOURLY * 100:.4f}%/hr)."
+                            )
+                        elif (
+                            aligned_long
+                            and score >= _STV2_SCORE_MIN
+                            and pdi_1h is not None
+                            and mdi_1h is not None
+                            and (pdi_1h - mdi_1h) >= _STV2_DI_SPREAD_MIN
+                        ):
+                            candidate_side = "LONG"
+                            drivers.append(
+                                f"structural_trend_v2 LONG setup: 4h ADX={adx_4h:.1f}, 1h EMA20 dist=+{signed_dist_atr:.2f}x ATR, "
+                                f"+DI/-DI spread={pdi_1h - mdi_1h:+.1f}"
+                            )
+                        elif (
+                            aligned_short
+                            and score <= -_STV2_SCORE_MIN
+                            and pdi_1h is not None
+                            and mdi_1h is not None
+                            and (mdi_1h - pdi_1h) >= _STV2_DI_SPREAD_MIN
+                        ):
+                            candidate_side = "SHORT"
+                            drivers.append(
+                                f"structural_trend_v2 SHORT setup: 4h ADX={adx_4h:.1f}, 1h EMA20 dist=-{signed_dist_atr:.2f}x ATR, "
+                                f"-DI/+DI spread={mdi_1h - pdi_1h:+.1f}"
+                            )
+                        else:
+                            analyst_flags.append(
+                                f"Composite score ({score:+.2f}) or DI margin (+DI={pdi_1h}, -DI={mdi_1h}, min spread {_STV2_DI_SPREAD_MIN:.1f}) insufficient."
+                            )
             else:
                 if score >= 2.0 and htf_bias != "bearish":
                     candidate_side = "LONG"
@@ -1034,6 +1169,10 @@ class AITradingDesk:
                     base_stop_mult = max(self.risk_config.atr_stop_multiplier, 2.2)
                     tp_mult = max(2.8, self.risk_config.min_rr_ratio + 0.8)
                     max_tp_swing_rr = 3.8
+                elif use_structural_v2:
+                    base_stop_mult = max(self.risk_config.atr_stop_multiplier, _STV2_STOP_ATR)
+                    tp_mult = max(_STV2_TP_RR, self.risk_config.min_rr_ratio + 2.0)
+                    max_tp_swing_rr = _STV2_MAX_TP_SWING_RR
                 elif use_ranging_strategy:
                     base_stop_mult = _RMR_STOP_ATR
                     tp_mult = _RMR_MIN_RR
@@ -1049,6 +1188,10 @@ class AITradingDesk:
                     if use_regime_strategy and tf_1h is not None and tf_1h.recent_swing_low is not None:
                         structural_sl = tf_1h.recent_swing_low - 0.15 * atr_val
                         if 0.0 < (mark - structural_sl) <= 2.8 * atr_val:
+                            cand_sl = min(raw_sl, structural_sl)
+                    elif use_structural_v2 and tf_1h is not None and tf_1h.recent_swing_low is not None:
+                        structural_sl = tf_1h.recent_swing_low - 0.20 * atr_val
+                        if 0.0 < (mark - structural_sl) <= _STV2_SWING_STOP_MAX_ATR * atr_val:
                             cand_sl = min(raw_sl, structural_sl)
                     stop_dist = mark - cand_sl
                     if use_ranging_strategy and tf_1h is not None and tf_1h.ema_20 is not None:
@@ -1082,6 +1225,10 @@ class AITradingDesk:
                     if use_regime_strategy and tf_1h is not None and tf_1h.recent_swing_high is not None:
                         structural_sl = tf_1h.recent_swing_high + 0.15 * atr_val
                         if 0.0 < (structural_sl - mark) <= 2.8 * atr_val:
+                            cand_sl = max(raw_sl, structural_sl)
+                    elif use_structural_v2 and tf_1h is not None and tf_1h.recent_swing_high is not None:
+                        structural_sl = tf_1h.recent_swing_high + 0.20 * atr_val
+                        if 0.0 < (structural_sl - mark) <= _STV2_SWING_STOP_MAX_ATR * atr_val:
                             cand_sl = max(raw_sl, structural_sl)
                     stop_dist = cand_sl - mark
                     if use_ranging_strategy and tf_1h is not None and tf_1h.ema_20 is not None:
@@ -1221,7 +1368,7 @@ class AITradingDesk:
 
         if snapshot.warnings:
             skeptic_flags.append(f"Snapshot carries {len(snapshot.warnings)} upstream data warning(s).")
-        if use_regime_strategy and tf_1h is not None and regime_1h == "ranging":
+        if (use_regime_strategy or use_structural_v2) and tf_1h is not None and regime_1h == "ranging":
             msg = (
                 f"Choppy/ranging 1h regime (ADX={adx_1h:.1f}, ER={er_1h:.2f}): "
                 f"mean-reversion whipsaw hazard."

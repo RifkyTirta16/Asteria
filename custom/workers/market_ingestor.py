@@ -27,6 +27,7 @@ from custom.logging import configure_logging, get_logger
 
 logger = get_logger(__name__)
 
+from custom.workers.market_alerts import evaluate_active_alerts
 from custom.data.collector import collect_market_whale_snapshot
 from custom.data.schemas import WhaleWalletSnapshot
 from custom.data.ws_feed import HyperliquidWebSocketFeed
@@ -93,7 +94,7 @@ class MarketIngestor:
         self._session_factory = get_session_factory()
 
     async def _setup_redis(self) -> None:
-        if not self.enable_redis:
+        if not self.enable_redis or not self.redis_url:
             self._redis = None
             return
         try:
@@ -229,6 +230,12 @@ class MarketIngestor:
             "delta_count": len(snapshot.whale_deltas or []),
         }
         await self._publish(REDIS_CHANNEL, {"type": "snapshot", "data": payload})
+
+        # Alert failures must not roll back market data or paper stop processing.
+        try:
+            await evaluate_active_alerts(self._session_factory, payload["markets"])
+        except Exception as exc:
+            logger.warning("Automatic alert evaluation failed: %r", exc)
 
     async def _publish_ws_ticks(self) -> None:
         """Publish live WebSocket mid-price ticks to Redis if changed."""

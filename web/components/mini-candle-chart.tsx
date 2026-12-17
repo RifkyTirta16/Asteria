@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import {
   createChart,
   ColorType,
@@ -9,11 +9,11 @@ import {
   type ISeriesApi,
   type UTCTimestamp,
 } from "lightweight-charts";
-import { apiMarketCandles, type CandlesResponse } from "@/lib/api";
+import { useLiveCandles, type ChartInterval } from "@/lib/use-live-candles";
 
 interface MiniCandleChartProps {
   symbol: string;
-  interval: "15m" | "1h" | "4h";
+  interval: ChartInterval;
   active?: boolean;
   onSelect?: (symbol: string) => void;
 }
@@ -23,27 +23,11 @@ export function MiniCandleChart({ symbol, interval, active, onSelect }: MiniCand
   const chartRef = useRef<IChartApi | null>(null);
   const candleRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const ema20Ref = useRef<ISeriesApi<"Line"> | null>(null);
+  const lastRenderedTimeRef = useRef<number>(0);
+  const baseKeyRef = useRef<string>("");
 
-  const [data, setData] = useState<CandlesResponse | null>(null);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    let mounted = true;
-    setError("");
-    apiMarketCandles(symbol, interval, 80)
-      .then((res) => {
-        if (mounted) setData(res);
-      })
-      .catch((err: any) => {
-        if (mounted) {
-          setData(null);
-          setError(err?.detail || "Gagal memuat candle");
-        }
-      });
-    return () => {
-      mounted = false;
-    };
-  }, [symbol, interval]);
+  const { data, liveTick, wsState, error } = useLiveCandles(symbol, interval, 80);
+  const fitted = useRef(false);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -94,6 +78,8 @@ export function MiniCandleChart({ symbol, interval, active, onSelect }: MiniCand
     window.addEventListener("resize", onResize);
     return () => {
       window.removeEventListener("resize", onResize);
+      baseKeyRef.current = "";
+      lastRenderedTimeRef.current = 0;
       chart.remove();
       chartRef.current = null;
       candleRef.current = null;
@@ -101,12 +87,15 @@ export function MiniCandleChart({ symbol, interval, active, onSelect }: MiniCand
     };
   }, []);
 
+  // Load initial historical bars once per symbol/interval
   useEffect(() => {
     if (!candleRef.current || !ema20Ref.current) return;
     const raw = data?.candles || [];
     if (raw.length === 0) {
       candleRef.current.setData([]);
       ema20Ref.current.setData([]);
+      baseKeyRef.current = "";
+      lastRenderedTimeRef.current = 0;
       return;
     }
     const sorted = [...raw].sort((a, b) => a.time - b.time);
@@ -124,11 +113,34 @@ export function MiniCandleChart({ symbol, interval, active, onSelect }: MiniCand
     }
     candleRef.current.setData(candlesOut);
     ema20Ref.current.setData(emaOut);
-    chartRef.current?.timeScale().fitContent();
+    lastRenderedTimeRef.current = candlesOut.length ? Number(candlesOut[candlesOut.length - 1].time) : 0;
+    baseKeyRef.current = `${data?.symbol?.toUpperCase()}/${data?.interval}`;
+    if (!fitted.current) chartRef.current?.timeScale().fitContent();
+    fitted.current = true;
   }, [data]);
 
+  // Apply sub-second real-time Hyperliquid WS ticks incrementally (zero flicker)
+  useEffect(() => {
+    if (!liveTick || !candleRef.current || !ema20Ref.current) return;
+    if (baseKeyRef.current !== `${liveTick.symbol}/${liveTick.interval}`) return;
+    if (liveTick.time < lastRenderedTimeRef.current) return;
+
+    const t = liveTick.time as UTCTimestamp;
+    candleRef.current.update({
+      time: t,
+      open: liveTick.open,
+      high: liveTick.high,
+      low: liveTick.low,
+      close: liveTick.close,
+    });
+    if (liveTick.ema_20 !== null && Number.isFinite(liveTick.ema_20)) {
+      ema20Ref.current.update({ time: t, value: liveTick.ema_20 });
+    }
+    lastRenderedTimeRef.current = liveTick.time;
+  }, [liveTick]);
+
   const ind = data?.indicators;
-  const lastClose = ind?.last_close;
+  const lastClose = liveTick?.close ?? ind?.last_close;
 
   return (
     <div
@@ -142,6 +154,15 @@ export function MiniCandleChart({ symbol, interval, active, onSelect }: MiniCand
           onClick={() => onSelect?.(symbol)}
           className="flex items-center gap-2 hover:text-amber-300"
         >
+          <span
+            className={`inline-block h-1.5 w-1.5 rounded-full ${
+              wsState === "live" && liveTick
+                ? "bg-emerald-400 animate-pulse"
+                : wsState === "connecting"
+                  ? "bg-amber-400"
+                  : "bg-[#55647a]"
+            }`}
+          />
           <span className="font-bold text-amber-400">{symbol}-PERP</span>
           <span className="text-cyan-300 font-semibold">
             {lastClose !== undefined

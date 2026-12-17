@@ -467,7 +467,11 @@ def test_research_reports_honest_negative_oos_and_real_checks():
     assert checks_by_name["oos_sample_size"]["passed"] is True
 
 
-def test_backtest_job_user_isolation():
+def test_backtest_job_user_isolation(monkeypatch):
+    monkeypatch.setattr(
+        "custom.api.main.run_walk_forward",
+        lambda symbol, profile, days: {"symbol": symbol, "strategy_profile": profile, "days": days},
+    )
     _login(A)
     headers_a = _csrf()
     r = client.post("/api/v1/backtests", headers=headers_a)
@@ -475,6 +479,7 @@ def test_backtest_job_user_isolation():
     job_id = r.json()["job_id"]
     r = client.get(f"/api/v1/backtests/{job_id}", headers=headers_a)
     assert r.status_code == 200
+    assert r.json()["result"] == {"symbol": "BTC", "strategy_profile": "regime_filtered", "days": 7}
     _login(B)
     r = client.get(f"/api/v1/backtests/{job_id}", headers=_csrf())
     assert r.status_code == 403, r.text

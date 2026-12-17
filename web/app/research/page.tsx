@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { BacktestRunner } from "@/components/backtest-runner";
 import { Navbar } from "@/components/navbar";
 import { StatusBar } from "@/components/status-bar";
 import { Button } from "@/components/ui/button";
@@ -23,6 +24,7 @@ export default function ResearchPage() {
   const [foldScheme, setFoldScheme] = useState<"anchored_expanding" | "rolling_window">(
     "anchored_expanding"
   );
+  const [selectedLabProfile, setSelectedLabProfile] = useState<string>("structural_trend_v2");
 
   useEffect(() => {
     let mounted = true;
@@ -49,12 +51,18 @@ export default function ResearchPage() {
   const summary = report?.summary;
   const trb = report?.trade_regime_breakdown || {};
   const multiFold = report?.multi_fold?.[foldScheme]?.folds || [];
+  const labV2 = report?.strategy_lab_v2 || null;
+  const activeLabCard =
+    labV2?.profiles?.find((p) => p.profile === selectedLabProfile) ||
+    labV2?.profiles?.[labV2.profiles.length - 1] ||
+    null;
 
   return (
     <div className="min-h-screen flex flex-col bg-[#05070a] text-[#e6edf3]">
       <Navbar />
 
       <main className="flex-1 p-3 space-y-3 max-w-[1680px] w-full mx-auto">
+        <BacktestRunner />
         <div className="terminal-panel px-3 py-2 flex flex-wrap items-center justify-between gap-2 font-mono">
           <div>
             <div className="text-xs font-bold text-amber-400 tracking-widest">
@@ -164,6 +172,218 @@ export default function ResearchPage() {
                   <div className="text-[10px] text-[#8b9bb4] mt-0.5">Equal-weight BTC/ETH/SOL</div>
                 </div>
               </div>
+            )}
+
+            {/* Strategy Lab v2 — 4-Profile Comparative Walk-Forward & Graduation Gate */}
+            {labV2 && labV2.profiles && labV2.profiles.length > 0 && (
+              <section className="terminal-panel border-cyan-500/40">
+                <div className="terminal-panel-header px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-cyan-300">
+                    STRATEGY LAB V2 — 4-PROFILE WALK-FORWARD BENCHMARK ({labV2.evaluation_days ?? "—"} DAYS · ZERO OOS TUNING)
+                  </span>
+                  <span className="text-[10px] text-amber-300">
+                    CHOP LEAK: {labV2.verdict?.regime_filtered_chop_trades_overall ?? 0} →{" "}
+                    {labV2.verdict?.structural_v2_chop_trades_overall ?? 0} TRADES
+                  </span>
+                </div>
+
+                <div className="p-3 space-y-3 font-mono text-xs">
+                  {labV2.verdict?.honest_verdict_id && (
+                    <div className="p-2.5 border border-cyan-500/35 bg-cyan-950/20 text-[11px] space-y-1">
+                      <div className="font-bold text-cyan-300">
+                        {labV2.verdict.honest_verdict_id}
+                      </div>
+                      {labV2.hypothesis_pre_commitment && (
+                        <div className="text-[10px] text-[#9fb0c7] leading-relaxed">
+                          {labV2.hypothesis_pre_commitment}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 4-Profile Side-by-Side OOS / IS / Overall Comparison Table */}
+                  <div className="overflow-x-auto tabular-nums">
+                    <table className="w-full">
+                      <thead>
+                        <tr className="border-b border-[#18202c] text-[10px] text-[#7c8da6] bg-[#080b10]">
+                          <th className="text-left px-3 py-2">STRATEGY PROFILE</th>
+                          <th className="text-right px-2 py-2">IS RET (60%)</th>
+                          <th className="text-right px-2 py-2">OOS RET (40%)</th>
+                          <th className="text-right px-2 py-2">OOS PF</th>
+                          <th className="text-right px-2 py-2">OOS EXP</th>
+                          <th className="text-right px-2 py-2">OOS DD</th>
+                          <th className="text-right px-2 py-2">OOS TRADES</th>
+                          <th className="text-right px-2 py-2">CHOP TRADES</th>
+                          <th className="text-right px-2 py-2">OOS FEES</th>
+                          <th className="text-right px-3 py-2">GATE</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#141a24]">
+                        {labV2.profiles.map((p) => {
+                          const isRet = p.in_sample?.net_return_pct;
+                          const oosRet = p.out_of_sample?.net_return_pct;
+                          const chopTrades = p.trade_regime_overall?.volatile_chop?.total_trades ?? 0;
+                          const isSelected = activeLabCard?.profile === p.profile;
+                          return (
+                            <tr
+                              key={p.profile}
+                              onClick={() => setSelectedLabProfile(p.profile)}
+                              className={`cursor-pointer transition-colors ${
+                                isSelected
+                                  ? "bg-cyan-950/30 border-l-2 border-l-cyan-400"
+                                  : "hover:bg-[#111722]"
+                              }`}
+                            >
+                              <td className="px-3 py-2 font-bold text-[#e6edf3]">
+                                <span>{p.profile}</span>
+                                {p.profile === "structural_trend_v2" && (
+                                  <span className="ml-1.5 px-1 py-0.5 text-[9px] bg-cyan-950/80 border border-cyan-500/40 text-cyan-300">
+                                    NEW V2
+                                  </span>
+                                )}
+                              </td>
+                              <td
+                                className={`px-2 py-2 text-right ${
+                                  (isRet ?? 0) >= 0 ? "text-emerald-400" : "text-red-400"
+                                }`}
+                              >
+                                {fmtPct(isRet)}
+                              </td>
+                              <td
+                                className={`px-2 py-2 text-right font-bold ${
+                                  (oosRet ?? 0) >= 0 ? "text-emerald-400" : "text-red-400"
+                                }`}
+                              >
+                                {fmtPct(oosRet)}
+                              </td>
+                              <td className="px-2 py-2 text-right">
+                                {fmtNum(p.out_of_sample?.profit_factor)}
+                              </td>
+                              <td
+                                className={`px-2 py-2 text-right ${
+                                  (p.out_of_sample?.expectancy_usd ?? 0) >= 0
+                                    ? "text-emerald-400"
+                                    : "text-red-400"
+                                }`}
+                              >
+                                {(p.out_of_sample?.expectancy_usd ?? 0) >= 0 ? "+" : ""}$
+                                {fmtNum(p.out_of_sample?.expectancy_usd)}
+                              </td>
+                              <td className="px-2 py-2 text-right text-amber-300">
+                                {fmtNum(p.out_of_sample?.max_drawdown_pct)}%
+                              </td>
+                              <td className="px-2 py-2 text-right">
+                                {p.out_of_sample?.total_trades ?? 0}
+                              </td>
+                              <td className="px-2 py-2 text-right text-cyan-300">{chopTrades}</td>
+                              <td className="px-2 py-2 text-right text-[#8b9bb4]">
+                                -${fmtNum(p.out_of_sample?.total_fees_usd)}
+                              </td>
+                              <td className="px-3 py-2 text-right">
+                                <span
+                                  className={`px-1.5 py-0.5 text-[10px] font-bold border ${
+                                    p.ready_for_controlled_auto
+                                      ? "bg-emerald-950/70 text-emerald-300 border-emerald-500/40"
+                                      : "bg-red-950/60 text-red-300 border-red-500/40"
+                                  }`}
+                                >
+                                  {p.graduation_passed_count}/{p.graduation_total_checks}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Active Selected Profile Gate Checks + Multi-Fold Summary */}
+                  {activeLabCard && (
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-1">
+                      <div className="p-2.5 bg-[#070a0f] border border-[#18202c] space-y-2">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-bold text-amber-400">
+                            GATE INSPECTOR: {activeLabCard.profile}
+                          </span>
+                          <span className="text-[#8b9bb4]">
+                            {activeLabCard.graduation_passed_count}/{activeLabCard.graduation_total_checks} PASSED · LIVE LOCKED
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          {(activeLabCard.graduation_checks || []).map((c) => (
+                            <div
+                              key={c.name}
+                              className="p-2 bg-[#05070a] border border-[#18202c] text-[10px] space-y-0.5"
+                            >
+                              <div className="flex items-center justify-between">
+                                <span className="font-semibold text-[#e6edf3]">{c.name}</span>
+                                <span
+                                  className={
+                                    c.passed ? "text-emerald-400 font-bold" : "text-red-400 font-bold"
+                                  }
+                                >
+                                  {c.passed ? "LULUS" : "GAGAL"}
+                                </span>
+                              </div>
+                              <div className="text-cyan-300">{c.actual}</div>
+                              <div className="text-[#697991]">REQ: {c.threshold}</div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="p-2.5 bg-[#070a0f] border border-[#18202c] space-y-2">
+                        <div className="text-[11px] font-bold text-amber-400">
+                          MULTI-FOLD OOS STABILITY ({foldScheme.replace("_", " ").toUpperCase()})
+                        </div>
+                        <table className="w-full text-[11px] tabular-nums">
+                          <thead>
+                            <tr className="border-b border-[#18202c] text-[10px] text-[#7c8da6]">
+                              <th className="text-left py-1">PROFILE</th>
+                              <th className="text-right py-1">POS FOLDS</th>
+                              <th className="text-right py-1">MEAN OOS</th>
+                              <th className="text-right py-1">WORST DD</th>
+                              <th className="text-right py-1">TRADES</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#141a24]">
+                            {labV2.profiles.map((p) => {
+                              const ms =
+                                labV2.multi_fold_summaries?.[foldScheme]?.profile_summaries?.[
+                                  p.profile
+                                ];
+                              if (!ms) return null;
+                              return (
+                                <tr key={p.profile}>
+                                  <td className="py-1 font-semibold text-[#e6edf3]">
+                                    {p.profile}
+                                  </td>
+                                  <td className="py-1 text-right text-cyan-300">
+                                    {ms.positive_oos_folds}/{ms.total_folds}
+                                  </td>
+                                  <td
+                                    className={`py-1 text-right font-bold ${
+                                      (ms.mean_oos_return_pct ?? 0) >= 0
+                                        ? "text-emerald-400"
+                                        : "text-red-400"
+                                    }`}
+                                  >
+                                    {fmtPct(ms.mean_oos_return_pct)}
+                                  </td>
+                                  <td className="py-1 text-right text-amber-300">
+                                    {fmtNum(ms.worst_oos_dd_pct)}%
+                                  </td>
+                                  <td className="py-1 text-right">{ms.total_oos_trades}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </section>
             )}
 
             {/* Primary 60/40 Walk-Forward Table + 6-Check Graduation Gate */}

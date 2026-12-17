@@ -22,14 +22,17 @@ from custom.data.schemas import (
 
 HYPERLIQUID_INFO_URL = "https://api.hyperliquid.xyz/info"
 
-TimeframeLiteral = Literal["15m", "1h", "4h"]
+TimeframeLiteral = Literal["1m", "5m", "15m", "1h", "4h", "1d"]
 
 DEFAULT_TIMEFRAMES: tuple[TimeframeLiteral, ...] = ("15m", "1h", "4h")
 
 TIMEFRAME_INTERVAL_MS: dict[TimeframeLiteral, int] = {
+    "1m": 60 * 1000,
+    "5m": 5 * 60 * 1000,
     "15m": 15 * 60 * 1000,
     "1h": 60 * 60 * 1000,
     "4h": 4 * 60 * 60 * 1000,
+    "1d": 24 * 60 * 60 * 1000,
 }
 
 _RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})

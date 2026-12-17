@@ -1048,9 +1048,24 @@ class WatchlistAlertRepository(RepositoryBase):
         rule: UserAlertRule,
         observed_value: float,
         message: str,
-    ) -> UserAlertEvent:
+    ) -> Optional[UserAlertEvent]:
+        # Manual evaluation and the worker may race. Only the transaction which
+        # atomically claims this user's still-active rule may insert its event.
         now = _utc_now()
-        rule.last_triggered_at = now
+        eligible = now - timedelta(seconds=rule.cooldown_seconds)
+        claimed = await self.session.execute(
+            update(UserAlertRule)
+            .where(
+                UserAlertRule.user_id == user_id,
+                UserAlertRule.id == rule.id,
+                UserAlertRule.is_active.is_(True),
+                UserAlertRule.last_triggered_at.is_(None) | (UserAlertRule.last_triggered_at <= eligible),
+            )
+            .values(last_triggered_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        if claimed.rowcount != 1:
+            return None
         ev = UserAlertEvent(
             user_id=user_id,
             rule_id=rule.id,

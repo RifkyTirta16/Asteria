@@ -3,7 +3,7 @@
  * - Menggunakan endpoint relatif `/api/v1/*` (Next.js rewrite → backend FastAPI di :8000).
  * - Mengirim `credentials: "include"` agar cookie httpOnly (access/refresh token) ikut serta.
  * - Menambahkan header `csrf-token` dari cookie `asteria_csrf_token` pada request yang mengubah state.
- * - Mengarahkan ke `/login` secara otomatis saat 401 (session kedaluwarsa / tidak sah).
+ * - Perbarui sesi satu kali saat akses kedaluwarsa. Halaman publik tetap bisa dibuka.
  */
 
 import { getCookie } from "./cookies";
@@ -35,7 +35,10 @@ async function handleResponse(res: Response): Promise<any> {
     body = await res.text();
   }
   if (!res.ok) {
-    const detail = body && typeof body === "object" ? body.detail : undefined;
+    const reason = body && typeof body === "object" ? body.detail : undefined;
+    const detail = Array.isArray(reason)
+      ? reason.map((item) => item.msg).join(", ")
+      : typeof reason === "string" ? reason : undefined;
     const err: ApiError = Object.assign(new Error(detail ?? `Request failed (${res.status})`), {
       status: res.status,
       detail,
@@ -54,21 +57,53 @@ function requestHeaders(method: string, extra: Record<string, string> = {}): Hea
   return headers;
 }
 
+// All concurrent 401s share one single-use refresh. Coordinate other tabs when
+// Web Locks is available. Never retry transport failures or CSRF rejections.
+let refreshing: Promise<boolean> | undefined;
+let guestUntil = 0;
+
+function renewSession(previous: string): Promise<boolean> {
+  if (refreshing) return refreshing;
+  async function rotate() {
+    const current = csrfToken();
+    if (current && current !== previous) return true;
+    if (!current && Date.now() < guestUntil) return false;
+    const response = await fetch(API_BASE + "/api/v1/auth/refresh", {
+      method: "POST", credentials: "include",
+    });
+    if (response.status === 401) {
+      guestUntil = Date.now() + 30000;
+      window.dispatchEvent(new Event("asteria-session-expired"));
+    }
+    if (!response.ok && response.status !== 401) await handleResponse(response);
+    return response.ok;
+  }
+  const task: Promise<boolean> = navigator.locks
+    ? navigator.locks.request("asteria-session-refresh", rotate).then((v) => Boolean(v))
+    : rotate();
+  const next = task.finally(() => { refreshing = undefined; });
+  refreshing = next;
+  return next;
+}
+
 export async function apiRequest(
   path: string,
   { method = "GET", body, headers }: { method?: string; body?: any; headers?: Record<string, string> } = {}
 ): Promise<any> {
   const url = `${API_BASE}${path}`;
-  const init: RequestInit = {
+  const previous = csrfToken();
+  const send = () => fetch(url, {
     method,
-    headers: {
-      "content-type": "application/json",
-      ...requestHeaders(method, headers),
-    },
+    headers: { "content-type": "application/json", ...requestHeaders(method, headers) },
     credentials: "include",
-  };
-  if (body !== undefined) init.body = JSON.stringify(body);
-  const res = await fetch(url, init);
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  let res = await send();
+  if (path === "/api/v1/auth/login" && res.ok) guestUntil = 0;
+  const skipRefresh = ["/api/v1/auth/login", "/api/v1/auth/register", "/api/v1/auth/refresh"].includes(path);
+  if (typeof window !== "undefined" && res.status === 401 && !skipRefresh && await renewSession(previous)) {
+    res = await send(); // read the rotated CSRF cookie again
+  }
   return handleResponse(res);
 }
 
@@ -245,7 +280,7 @@ export async function apiMarketsOverview(): Promise<OverviewResponse> {
 
 export async function apiMarketCandles(
   symbol: string,
-  interval: "15m" | "1h" | "4h" = "1h",
+  interval: "1m" | "5m" | "15m" | "1h" | "4h" | "1d" = "1h",
   limit = 120
 ): Promise<CandlesResponse> {
   return apiRequest(
@@ -569,7 +604,11 @@ export interface DebateRequest {
   symbol: string;
   mode?: "deterministic" | "byok" | "gemini" | "openai" | "deepseek" | "ollama";
   provider?: string;
-  strategy_profile?: "regime_filtered" | "baseline_legacy" | "range_mean_reversion";
+  strategy_profile?:
+    | "regime_filtered"
+    | "baseline_legacy"
+    | "range_mean_reversion"
+    | "structural_trend_v2";
   leverage?: number;
   allow_live_fetch?: boolean;
 }
@@ -594,6 +633,7 @@ export async function apiDeskDebate(req: DebateRequest): Promise<DebateResult> {
 }
 
 export interface DebateRun {
+  result?: DebateResult;
   symbol: string;
   stance: string;
   verdict: string;
@@ -878,6 +918,63 @@ export interface ResearchReport {
   } | null;
   trade_regime_breakdown?: any;
   multi_fold?: any;
+  strategy_lab_v2?: StrategyLabV2Summary | null;
+}
+
+export interface StrategyLabV2ProfileSummary {
+  profile: string;
+  trailing_stop_enabled: boolean;
+  graduation_passed_count: number;
+  graduation_total_checks: number;
+  ready_for_controlled_auto: boolean;
+  live_execution_unlocked: boolean;
+  graduation_verdict: string;
+  graduation_checks: GateCheckItem[];
+  in_sample?: any;
+  out_of_sample?: any;
+  overall?: any;
+  trade_regime_overall?: Record<string, any>;
+}
+
+export interface StrategyLabV2Summary {
+  report_id: string;
+  generated_at_utc?: string | null;
+  symbols: string[];
+  evaluation_days?: number | null;
+  evaluation_bars_1h?: number | null;
+  oos_parameter_tuning_performed: boolean;
+  hypothesis_pre_commitment: string;
+  buy_and_hold?: {
+    portfolio_in_sample_pct?: number;
+    portfolio_out_of_sample_pct?: number;
+    portfolio_overall_pct?: number;
+  };
+  regime_distribution_overall?: {
+    bar_regime_pct?: Record<string, number>;
+  };
+  verdict?: {
+    any_profile_passed_graduation_gate?: boolean;
+    best_oos_return_profile?: string | null;
+    best_oos_expectancy_profile?: string | null;
+    best_oos_profit_factor_profile?: string | null;
+    lowest_oos_drawdown_profile?: string | null;
+    structural_v2_vs_regime_filtered_oos_return_delta_pct?: number;
+    structural_v2_vs_regime_filtered_is_return_delta_pct?: number;
+    structural_v2_chop_trades_overall?: number;
+    regime_filtered_chop_trades_overall?: number;
+    honest_verdict_id?: string;
+    honest_verdict_en?: string;
+    next_scientific_recommendations?: string[];
+  };
+  profiles: StrategyLabV2ProfileSummary[];
+  multi_fold_summaries?: Record<
+    string,
+    {
+      total_folds: number;
+      profile_summaries: Record<string, any>;
+    }
+  >;
+  limitations_and_disclosures?: string[];
 }
 
 export async function apiResearchReports(): Promise<ResearchReport> {
@@ -888,8 +985,8 @@ export async function apiResearchReports(): Promise<ResearchReport> {
 // Backtest jobs
 // ---------------------------------------------------------------------------
 
-export async function apiCreateBacktest(): Promise<{ job_id: string; status: string }> {
-  return apiRequest("/api/v1/backtests", { method: "POST" });
+export async function apiCreateBacktest(body?: {symbol: string; strategy_profile: string; days: number}): Promise<{ job_id: string; status: string }> {
+  return apiRequest("/api/v1/backtests", { method: "POST", body });
 }
 
 export async function apiGetBacktest(job_id: string): Promise<any> {

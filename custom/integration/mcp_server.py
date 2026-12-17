@@ -91,7 +91,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "strategy_profile": {
                     "type": "string",
-                    "enum": ["regime_filtered", "baseline_legacy"],
+                    "enum": [
+                        "regime_filtered",
+                        "baseline_legacy",
+                        "range_mean_reversion",
+                        "structural_trend_v2",
+                    ],
                     "default": "regime_filtered",
                 },
                 "leverage": {"type": "number", "minimum": 1.0, "maximum": 10.0, "default": 3.0},
@@ -117,7 +122,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "days": {"type": "integer", "minimum": 3, "maximum": 208, "default": 14},
                 "strategy_profile": {
                     "type": "string",
-                    "enum": ["regime_filtered", "baseline_legacy"],
+                    "enum": [
+                        "regime_filtered",
+                        "baseline_legacy",
+                        "range_mean_reversion",
+                        "structural_trend_v2",
+                    ],
                     "default": "regime_filtered",
                 },
                 "train_ratio": {"type": "number", "minimum": 0.1, "maximum": 0.9, "default": 0.6},
@@ -164,7 +174,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "strategy_profile": {
                     "type": "string",
-                    "enum": ["regime_filtered", "baseline_legacy"],
+                    "enum": [
+                        "regime_filtered",
+                        "baseline_legacy",
+                        "range_mean_reversion",
+                        "structural_trend_v2",
+                    ],
                     "default": "regime_filtered",
                 },
                 "leverage": {"type": "number", "minimum": 1.0, "maximum": 10.0, "default": 3.0},

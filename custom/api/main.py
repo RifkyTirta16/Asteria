@@ -39,6 +39,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 
 from custom.data.analytics import compute_correlation_and_vol_matrix
+from custom.data.collector import collect_market_whale_snapshot
 from custom.data.hyperliquid import (
     TIMEFRAME_INTERVAL_MS,
     compute_timeframe_indicators,
@@ -56,6 +57,7 @@ from custom.data.schemas import (
     WhaleWalletSnapshot,
 )
 from custom.engine.ai_desk import AITradingDesk, SUPPORTED_MODES, SUPPORTED_STRATEGY_PROFILES
+from custom.engine.alerts import evaluate_rule_condition
 from custom.engine.copilot import (
     LIVE_EXECUTION_HARD_DISABLED,
     PAPER_COPILOT_ONLY,
@@ -82,6 +84,7 @@ from custom.storage.repositories import (
 )
 from custom.storage.encryption import EnvelopeEncryption
 from custom.workers.market_ingestor import REDIS_CHANNEL
+from custom.api.research_jobs import run_walk_forward
 from custom.api.security import (
     hash_password,
     verify_password,
@@ -109,6 +112,85 @@ _REPORTS_DIR = Path(__file__).resolve().parent.parent / "reports"
 _websocket_clients: set[WebSocket] = set()
 _redis_client: Optional[aioredis.Redis] = None
 _redis_listener_task: Optional[asyncio.Task[None]] = None
+_IS_VERCEL: bool = bool(os.getenv("VERCEL"))
+_serverless_bootstrapped: bool = False
+_serverless_bootstrap_lock = asyncio.Lock()
+_serverless_seed_lock = asyncio.Lock()
+_serverless_last_seed_mono: float = 0.0
+_SERVERLESS_SEED_TTL_SECONDS = 45.0
+
+
+async def _ensure_serverless_db_ready() -> None:
+    global _serverless_bootstrapped
+    if _serverless_bootstrapped:
+        return
+    async with _serverless_bootstrap_lock:
+        if _serverless_bootstrapped:
+            return
+        if get_database_url().startswith("sqlite"):
+            await db_create_all()
+        _serverless_bootstrapped = True
+
+
+async def _ensure_serverless_live_snapshots(session: Any) -> None:
+    """On Vercel serverless (no persistent ingestor daemon), seed real Hyperliquid data lazily."""
+    global _serverless_last_seed_mono
+    if not _IS_VERCEL:
+        return
+    await _ensure_serverless_db_ready()
+    now_mono = time.monotonic()
+    if _serverless_last_seed_mono > 0.0 and (now_mono - _serverless_last_seed_mono) < _SERVERLESS_SEED_TTL_SECONDS:
+        return
+    async with _serverless_seed_lock:
+        now_mono = time.monotonic()
+        if _serverless_last_seed_mono > 0.0 and (now_mono - _serverless_last_seed_mono) < _SERVERLESS_SEED_TTL_SECONDS:
+            return
+        try:
+            snapshot = await asyncio.to_thread(
+                collect_market_whale_snapshot,
+                symbols=list(_DEFAULT_SYMBOLS),
+                include_etherscan=False,
+            )
+        except Exception as exc:
+            logger.warning("Serverless Hyperliquid live seed failed: %r", exc)
+            return
+
+        repo = SnapshotRepository(session)
+        for sym, market in (snapshot.markets or {}).items():
+            await repo.add_market_snapshot(
+                symbol=sym,
+                source="hyperliquid_serverless",
+                mark_price=market.mark_price,
+                funding_rate_hourly=market.funding_rate_hourly,
+                open_interest_usd=market.open_interest_usd,
+                volume_24h_usd=market.volume_24h_usd,
+                spread_bps=market.orderbook.spread_bps,
+                imbalance_ratio=market.orderbook.imbalance_ratio,
+                regime_1h=(market.timeframes.get("1h").regime if market.timeframes.get("1h") else None),
+                raw_json=market.model_dump(mode="json"),
+            )
+            await repo.add_orderbook_l2(
+                symbol=sym,
+                best_bid=market.orderbook.best_bid,
+                best_ask=market.orderbook.best_ask,
+                spread_bps=market.orderbook.spread_bps,
+                imbalance_ratio=market.orderbook.imbalance_ratio,
+                bid_depth_usd=market.orderbook.bid_notional_top_n,
+                ask_depth_usd=market.orderbook.ask_notional_top_n,
+                raw_json=market.orderbook.model_dump(mode="json"),
+            )
+        for whale in (snapshot.whales or []):
+            await repo.add_whale_position(
+                address=whale.wallet,
+                label=whale.label,
+                wallet_type=whale.wallet_type,
+                account_value_usd=whale.account_value_usd,
+                total_notional_usd=whale.total_notional_usd,
+                positions_json=[p.model_dump(mode="json") for p in (whale.positions or [])],
+                fetch_error=whale.fetch_error,
+            )
+        await session.commit()
+        _serverless_last_seed_mono = time.monotonic()
 
 
 async def _broadcast(payload: dict[str, Any]) -> None:
@@ -174,9 +256,15 @@ async def lifespan(_app: FastAPI):
         except Exception as exc:
             logger.warning("Redis unavailable at startup (%s); WS fan-out & rate limiter degraded to local mode", exc)
             _redis_client = None
+    local_stream: Optional[asyncio.Task[None]] = None
+    if not _IS_VERCEL:
+        local_stream = asyncio.create_task(_stream_local_snapshots())
     try:
         yield
     finally:
+        if local_stream is not None:
+            local_stream.cancel()
+            await asyncio.gather(local_stream, return_exceptions=True)
         if _redis_listener_task is not None:
             _redis_listener_task.cancel()
             try:
@@ -204,6 +292,12 @@ CORS_ORIGINS = [
     for o in os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",")
     if o.strip()
 ]
+for _vercel_host_var in ("VERCEL_URL", "VERCEL_PROJECT_PRODUCTION_URL", "VERCEL_BRANCH_URL"):
+    _vh = os.getenv(_vercel_host_var, "").strip()
+    if _vh:
+        _origin = _vh if _vh.startswith("http") else f"https://{_vh}"
+        if _origin not in CORS_ORIGINS:
+            CORS_ORIGINS.append(_origin)
 
 app.add_middleware(
     CORSMiddleware,
@@ -223,6 +317,8 @@ _SESSION_ENCRYPTION = (
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
+    if _IS_VERCEL:
+        await _ensure_serverless_db_ready()
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
@@ -253,7 +349,12 @@ class DebateRequest(BaseModel):
     symbol: str = "BTC"
     mode: str = "deterministic"  # deterministic | byok | gemini | openai | deepseek | ollama
     provider: Optional[str] = None
-    strategy_profile: Literal["regime_filtered", "baseline_legacy", "range_mean_reversion"] = "regime_filtered"
+    strategy_profile: Literal[
+        "regime_filtered",
+        "baseline_legacy",
+        "range_mean_reversion",
+        "structural_trend_v2",
+    ] = "regime_filtered"
     leverage: float = Field(default=3.0, ge=1.0, le=10.0)
     allow_live_fetch: bool = False
 
@@ -300,8 +401,14 @@ class KillSwitchRequest(BaseModel):
 
 class BacktestCreateRequest(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
-    symbol: str = "BTC"
-    strategy_profile: Literal["regime_filtered", "baseline_legacy", "range_mean_reversion"] = "regime_filtered"
+    symbol: str = Field(default="BTC", pattern=r"^[A-Za-z0-9]{1,24}$")
+    days: Literal[7, 14, 30] = 7
+    strategy_profile: Literal[
+        "regime_filtered",
+        "baseline_legacy",
+        "range_mean_reversion",
+        "structural_trend_v2",
+    ] = "regime_filtered"
 
 
 AlertConditionLiteral = Literal[
@@ -838,7 +945,7 @@ async def auth_me(current_user: CurrentUser):
 # ---------------------------------------------------------------------------
 
 
-_CANDLE_CACHE_TTL_SECONDS = 30.0
+_CANDLE_CACHE_TTL_SECONDS = 5.0
 _candle_cache: dict[tuple[str, str, int], tuple[float, dict[str, Any]]] = {}
 
 _SCREENER_CACHE_TTL_SECONDS = 20.0
@@ -955,6 +1062,7 @@ def _running_ema_series(values: list[float], period: int) -> list[Optional[float
 @app.get("/api/v1/markets/overview")
 async def markets_overview(session: DBSession, symbols: Optional[str] = None):
     """Unified read-only terminal overview from shared DB (0 direct Hyperliquid calls)."""
+    await _ensure_serverless_live_snapshots(session)
     repo = SnapshotRepository(session)
     sym_list = (
         tuple(s.strip().upper() for s in symbols.split(",") if s.strip())
@@ -1165,6 +1273,7 @@ async def markets_candles(
 
 @app.get("/api/v1/markets/latest")
 async def markets_latest(session: DBSession, symbols: Optional[str] = None):
+    await _ensure_serverless_live_snapshots(session)
     repo = SnapshotRepository(session)
     sym_list = (
         tuple(s.strip().upper() for s in symbols.split(",") if s.strip())
@@ -1396,6 +1505,7 @@ async def news_latest(
 
 @app.get("/api/v1/whales/latest")
 async def whales_latest(session: DBSession, limit: int = 50):
+    await _ensure_serverless_live_snapshots(session)
     repo = SnapshotRepository(session)
     rows = await repo.latest_whales(limit=limit)
     flow_row = await repo.latest_exchange_flow()
@@ -1461,6 +1571,26 @@ async def whales_deltas(session: DBSession, limit: int = 50, symbol: Optional[st
 # ---------------------------------------------------------------------------
 # WebSocket live fan-out (from Redis Pub/Sub `market:live`)
 # ---------------------------------------------------------------------------
+
+
+async def _stream_local_snapshots() -> None:
+    """One DB reader per API process, only while local WS clients need it."""
+    last_seen = None
+    while True:
+        if _websocket_clients and (_redis_listener_task is None or _redis_listener_task.done()):
+            try:
+                async with get_session_factory()() as session:
+                    payload = await markets_latest(session)
+                markets = payload["markets"]
+                stamp = max((q["recorded_at_utc"] for q in markets.values()), default=None)
+                if stamp and stamp != last_seen:
+                    await _broadcast({"type": "snapshot", "data": {"collected_at_utc": stamp, "markets": markets}})
+                    last_seen = stamp
+            except Exception as exc:
+                logger.warning("Local snapshot delivery failed: %r", exc)
+        else:
+            last_seen = None
+        await asyncio.sleep(3)
 
 
 @app.websocket("/api/v1/ws/live")
@@ -1620,6 +1750,7 @@ async def desk_history(current_user: CurrentUser, session: DBSession, limit: int
             {
                 "symbol": r.symbol,
                 "stance": r.stance,
+                "result": r.result_json,
                 "verdict": r.verdict,
                 "created_at": _ensure_utc(r.created_at).isoformat(),
             }
@@ -2487,6 +2618,73 @@ def _load_real_research_report() -> dict[str, Any]:
         },
         "trade_regime_breakdown": trade_breakdown,
         "multi_fold": multi_fold,
+        "strategy_lab_v2": _load_strategy_lab_v2_summary(),
+    }
+
+
+def _load_strategy_lab_v2_summary() -> Optional[dict[str, Any]]:
+    lab_path = _REPORTS_DIR / "strategy_research_v2_180d.json"
+    if not lab_path.exists():
+        return None
+    try:
+        raw = json.loads(lab_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("Failed to parse strategy_research_v2_180d.json: %s", exc)
+        return None
+
+    meta = raw.get("metadata") or {}
+    prov = raw.get("dataset_provenance") or {}
+    profiles_raw = raw.get("profiles") or {}
+    multi_fold_raw = raw.get("multi_fold") or {}
+
+    profiles_out: list[dict[str, Any]] = []
+    for prof_name in meta.get("profiles_evaluated") or list(profiles_raw.keys()):
+        card = profiles_raw.get(prof_name)
+        if not isinstance(card, dict):
+            continue
+        bt = card.get("backtest_report") or {}
+        gate = card.get("graduation_gate") or {}
+        trb_overall = (card.get("trade_regime_breakdown") or {}).get("overall") or {}
+        profiles_out.append(
+            {
+                "profile": prof_name,
+                "trailing_stop_enabled": bool(card.get("trailing_stop_enabled", False)),
+                "graduation_passed_count": int(card.get("graduation_passed_count", 0)),
+                "graduation_total_checks": int(card.get("graduation_total_checks", 6)),
+                "ready_for_controlled_auto": bool(gate.get("ready_for_controlled_auto", False)),
+                "live_execution_unlocked": False,
+                "graduation_verdict": gate.get("verdict_summary", ""),
+                "graduation_checks": gate.get("checks") or [],
+                "in_sample": bt.get("in_sample") or {},
+                "out_of_sample": bt.get("out_of_sample") or {},
+                "overall": bt.get("overall") or {},
+                "trade_regime_overall": trb_overall,
+            }
+        )
+
+    multi_fold_summaries: dict[str, Any] = {}
+    for scheme in ("anchored_expanding", "rolling_window"):
+        suite = multi_fold_raw.get(scheme)
+        if isinstance(suite, dict):
+            multi_fold_summaries[scheme] = {
+                "total_folds": len(suite.get("folds") or []),
+                "profile_summaries": suite.get("profile_summaries") or {},
+            }
+
+    return {
+        "report_id": "strategy_research_v2_180d",
+        "generated_at_utc": meta.get("generated_at_utc"),
+        "symbols": meta.get("symbols") or ["BTC", "ETH", "SOL"],
+        "evaluation_days": prov.get("eval_days_span"),
+        "evaluation_bars_1h": prov.get("eval_bars_common_aligned"),
+        "oos_parameter_tuning_performed": bool(meta.get("oos_parameter_tuning_performed", False)),
+        "hypothesis_pre_commitment": meta.get("hypothesis_pre_commitment", ""),
+        "buy_and_hold": raw.get("buy_and_hold") or {},
+        "regime_distribution_overall": raw.get("regime_distribution_overall") or {},
+        "verdict": raw.get("verdict") or {},
+        "profiles": profiles_out,
+        "multi_fold_summaries": multi_fold_summaries,
+        "limitations_and_disclosures": raw.get("limitations_and_disclosures") or [],
     }
 
 
@@ -2501,32 +2699,14 @@ async def _run_backtest_job(job_id: str, symbol: str, strategy_profile: str) -> 
         return
     job["status"] = "running"
     try:
-        factory = get_session_factory()
-        async with factory() as session:
-            repo = SnapshotRepository(session)
-            rows = await repo.list_market_history(symbol, limit=2000)
-        if len(rows) < 60:
-            job["status"] = "failed"
-            job["error"] = (
-                f"Data historis lokal di DB belum cukup untuk backtest ({len(rows)} snapshot untuk {symbol}; "
-                "minimal 60 bar). Gunakan CLI `--backtest` atau tunggu market ingestor mengumpulkan data."
-            )
-            return
-        prices = [float(r.mark_price) for r in rows if r.mark_price and r.mark_price > 0]
-        bh_pct = ((prices[-1] - prices[0]) / prices[0] * 100.0) if len(prices) >= 2 else 0.0
+        job["result"] = await asyncio.to_thread(run_walk_forward, symbol, strategy_profile, job["days"])
         job["status"] = "completed"
-        job["completed_at"] = datetime.now(timezone.utc).isoformat()
-        job["result"] = {
-            "symbol": symbol,
-            "strategy_profile": strategy_profile,
-            "snapshots_evaluated": len(prices),
-            "buy_and_hold_pct": round(bh_pct, 4),
-            "paper_trading_only": PAPER_TRADING_ONLY,
-        }
     except Exception as exc:
         logger.warning("Backtest job %s failed: %r", job_id, exc)
         job["status"] = "failed"
-        job["error"] = str(exc)
+        job["error"] = "Simulasi gagal. Periksa simbol dan ketersediaan riwayat candle serta funding."
+    finally:
+        job["completed_at"] = datetime.now(timezone.utc).isoformat()
 
 
 @app.post("/api/v1/backtests")
@@ -2542,8 +2722,15 @@ async def create_backtest(
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limited")
     symbol = (req.symbol if req else "BTC").strip().upper()
     profile = req.strategy_profile if req else "regime_filtered"
+    active = [job for job in _backtest_jobs.values() if job["status"] in ("queued", "running")]
+    if len(active) >= 2 or any(job["user_id"] == current_user.id for job in active):
+        raise HTTPException(status_code=429, detail="Simulasi sedang berjalan. Coba lagi setelah selesai.")
+    while len(_backtest_jobs) >= 100:
+        oldest = next(k for k, v in _backtest_jobs.items() if v["status"] in ("completed", "failed"))
+        del _backtest_jobs[oldest]
     job_id = secrets.token_hex(8)
     _backtest_jobs[job_id] = {
+        "days": req.days if req else 7,
         "job_id": job_id,
         "user_id": current_user.id,
         "symbol": symbol,
@@ -2660,48 +2847,13 @@ async def settings_byok_delete(
 # ---------------------------------------------------------------------------
 
 
-def _evaluate_rule_condition(
-    condition: str,
-    threshold: float,
-    quote: dict[str, Any],
-) -> tuple[bool, Optional[float], str]:
-    cond = condition.strip().upper()
-    sym = str(quote.get("symbol") or "").upper()
-    if cond in ("PRICE_ABOVE", "PRICE_BELOW"):
-        val = quote.get("mark_price")
-        if val is None or not math.isfinite(float(val)):
-            return False, None, ""
-        obs = float(val)
-        matched = (obs >= threshold) if cond == "PRICE_ABOVE" else (obs <= threshold)
-        op = ">=" if cond == "PRICE_ABOVE" else "<="
-        return matched, obs, f"{sym} mark ${obs:,.4f} {op} ${threshold:,.4f}"
-
-    if cond in ("FUNDING_APR_ABOVE", "FUNDING_APR_BELOW"):
-        val = quote.get("funding_rate_annualized_pct")
-        if val is None or not math.isfinite(float(val)):
-            return False, None, ""
-        obs = float(val)
-        matched = (obs >= threshold) if cond == "FUNDING_APR_ABOVE" else (obs <= threshold)
-        op = ">=" if cond == "FUNDING_APR_ABOVE" else "<="
-        return matched, obs, f"{sym} funding APR {obs:+.2f}% {op} {threshold:+.2f}%"
-
-    if cond in ("CHANGE_24H_ABOVE", "CHANGE_24H_BELOW"):
-        val = quote.get("change_24h_pct")
-        if val is None or not math.isfinite(float(val)):
-            return False, None, ""
-        obs = float(val)
-        matched = (obs >= threshold) if cond == "CHANGE_24H_ABOVE" else (obs <= threshold)
-        op = ">=" if cond == "CHANGE_24H_ABOVE" else "<="
-        return matched, obs, f"{sym} 24h chg {obs:+.2f}% {op} {threshold:+.2f}%"
-
-    return False, None, ""
-
-
 async def _load_quotes_map_for_symbols(
     session: DBSession,
     symbols: list[str],
 ) -> dict[str, dict[str, Any]]:
     quotes: dict[str, dict[str, Any]] = {}
+    if not symbols:
+        return quotes
     try:
         rows, _ = await _get_screener_rows()
         for r in rows:
@@ -2920,7 +3072,7 @@ async def alerts_evaluate(
         quote = quotes.get(r.symbol.upper())
         if quote is None:
             continue
-        matched, obs, msg = _evaluate_rule_condition(r.condition, r.threshold, quote)
+        matched, obs, msg = evaluate_rule_condition(r.condition, r.threshold, quote)
         if matched and obs is not None:
             ev = await repo.record_trigger(
                 user_id=current_user.id,
@@ -2928,6 +3080,8 @@ async def alerts_evaluate(
                 observed_value=obs,
                 message=msg,
             )
+            if ev is None:  # another evaluator already claimed this cooldown
+                continue
             new_events.append(
                 {
                     "id": ev.id,
@@ -3003,7 +3157,7 @@ async def healthz():
         "status": "ok",
         "paper_trading_only": PAPER_TRADING_ONLY,
         "live_execution_hard_disabled": LIVE_EXECUTION_HARD_DISABLED,
-        "redis_connected": _redis_client is not None,
+        "redis_connected": _redis_listener_task is not None and not _redis_listener_task.done(),
         "service": "api",
     }
 

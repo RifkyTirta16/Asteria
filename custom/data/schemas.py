@@ -65,7 +65,7 @@ class Candle(_StrictBaseModel):
 class TimeframeIndicators(_StrictBaseModel):
     """Computed trend, volatility, regime, and swing structure indicators for one timeframe."""
 
-    timeframe: Literal["15m", "1h", "4h"]
+    timeframe: Literal["1m", "5m", "15m", "1h", "4h", "1d"]
     candle_count: int = Field(..., ge=0)
     last_close: float
     atr_14: Optional[float] = Field(default=None, ge=0.0)

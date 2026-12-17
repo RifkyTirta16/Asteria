@@ -39,14 +39,20 @@ def _normalize_database_url(url: str) -> str:
     return url
 
 
+def _default_database_url() -> str:
+    if os.getenv("VERCEL"):
+        return "sqlite+aiosqlite:////tmp/asteria_storage.db"
+    return DEFAULT_DATABASE_URL
+
+
 def get_database_url() -> str:
-    return _normalize_database_url(os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL))
+    return _normalize_database_url(os.getenv("DATABASE_URL") or _default_database_url())
 
 
 def get_engine(url: Optional[str] = None, echo: bool = False):
     """Mengembalikan async engine (dikosongkan per pemanggilan untuk uji isolasi)."""
     global _engine, _engine_url, _session_factory
-    database_url = _normalize_database_url(url or os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL))
+    database_url = _normalize_database_url(url or os.getenv("DATABASE_URL") or _default_database_url())
     connect_args: dict = {}
     if database_url.startswith("sqlite+aiosqlite://"):
         connect_args = {"check_same_thread": False}

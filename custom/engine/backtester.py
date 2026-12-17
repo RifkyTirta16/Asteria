@@ -144,10 +144,18 @@ def _classify_analyst_block_reason(debate: DebateResult) -> str:
         return "spread_veto"
     if any("HTF/MTF non-alignment" in f for f in flags):
         return "htf_mtf_non_alignment"
+    if any("HTF chop blocked" in f or "HTF trend strength insufficient" in f or "HTF efficiency insufficient" in f for f in flags):
+        return "htf_weak_or_chop"
+    if any("Climax volatility shock blocked" in f for f in flags):
+        return "climax_volatility_shock"
     if any("ATR% too low" in f for f in flags):
         return "atr_too_low"
     if any("Blowoff extension blocked" in f for f in flags):
         return "blowoff_extension"
+    if any("Adverse funding crowding blocked" in f for f in flags):
+        return "adverse_funding_crowding"
+    if any("Range mean reversion blocked" in f or "not extended enough" in f or "no mean-reversion edge" in f for f in flags):
+        return "range_mean_reversion_filter"
     if any("Composite score" in f for f in flags):
         return "score_or_di_insufficient"
     if any("stop-loss is non-positive" in f or "take-profit is non-positive" in f for f in flags):
@@ -347,9 +355,15 @@ class WalkForwardBacktester:
             raise ValueError(f"train_ratio must be in [0.1, 0.9], got {train_ratio}")
         if warmup_bars < 50:
             raise ValueError(f"warmup_bars must be >= 50 so EMA-50 & ATR-14 are valid, got {warmup_bars}")
-        if strategy_profile not in ("regime_filtered", "baseline_legacy", "range_mean_reversion"):
+        if strategy_profile not in (
+            "regime_filtered",
+            "baseline_legacy",
+            "range_mean_reversion",
+            "structural_trend_v2",
+        ):
             raise ValueError(
-                f"Unsupported strategy_profile={strategy_profile!r}; expected 'regime_filtered', 'baseline_legacy', or 'range_mean_reversion'."
+                f"Unsupported strategy_profile={strategy_profile!r}; expected one of "
+                f"'regime_filtered', 'baseline_legacy', 'range_mean_reversion', or 'structural_trend_v2'."
             )
         if snapshot_store is not None and not isinstance(snapshot_store, SnapshotStore):
             raise TypeError("snapshot_store must be a SnapshotStore instance.")
@@ -368,7 +382,7 @@ class WalkForwardBacktester:
         self.close_open_at_end: bool = bool(close_open_at_end)
         self.strategy_profile: StrategyProfileLiteral = strategy_profile
         self.enable_trailing_stop: bool = (
-            (strategy_profile == "regime_filtered")
+            (strategy_profile in ("regime_filtered", "structural_trend_v2"))
             if enable_trailing_stop is None
             else bool(enable_trailing_stop)
         )

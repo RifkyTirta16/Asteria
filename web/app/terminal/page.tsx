@@ -1,6 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { useLiveCandles, type ChartInterval } from "@/lib/use-live-candles";
+import { hyperliquidWs, type HyperliquidL2BookTick } from "@/lib/hyperliquid-ws";
+import { useMarketStream } from "@/lib/use-market-stream";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Navbar } from "@/components/navbar";
 import { StatusBar } from "@/components/status-bar";
 import { MiniCandleChart } from "@/components/mini-candle-chart";
@@ -16,7 +20,6 @@ import {
 import {
   apiMarketsOverview,
   apiMarketsScreener,
-  apiMarketCandles,
   apiMarketOrderbook,
   apiPortfolio,
   apiSetKillSwitch,
@@ -29,7 +32,6 @@ import {
   apiWatchlistRemove,
   type OverviewResponse,
   type ScreenerItem,
-  type CandlesResponse,
   type OrderbookResponse,
   type PaperPosition,
   type ClosedTrade,
@@ -37,8 +39,8 @@ import {
 } from "@/lib/api";
 
 const QUICK_SYMBOLS = ["BTC", "ETH", "SOL", "HYPE", "DOGE", "SUI", "XRP"] as const;
-const INTERVALS = ["15m", "1h", "4h"] as const;
-type IntervalKey = (typeof INTERVALS)[number];
+const INTERVALS: readonly ChartInterval[] = ["1m", "5m", "15m", "1h", "4h", "1d"] as const;
+type IntervalKey = ChartInterval;
 
 function fmtPrice(val: number | null | undefined): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return "—";
@@ -63,20 +65,41 @@ function fmtCompactUsd(val: number | null | undefined): string {
 }
 
 export default function TerminalPage() {
-  const [selectedSymbol, setSelectedSymbol] = useState<string>("BTC");
-  const [symbolInitialized, setSymbolInitialized] = useState(false);
-  const activeSymbolRef = useRef<string>("BTC");
+  return <Suspense fallback={<p className="p-4">Memuat terminal…</p>}><Terminal /></Suspense>;
+}
+
+function Terminal() {
+  const symbol = useSearchParams().get("symbol")?.trim().toUpperCase() || "BTC";
+  const selectedSymbol = /^[A-Z0-9]{1,24}$/.test(symbol) ? symbol : "";
+  const setSelectedSymbol = (next: string) => {
+    if (next === selectedSymbol) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set("symbol", next);
+    window.history.pushState(null, "", url);
+  };
   const [customTicker, setCustomTicker] = useState("");
   const [interval, setIntervalState] = useState<IntervalKey>("1h");
   const [chartLayout, setChartLayout] = useState<"single" | "quad">("single");
 
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [screenerMap, setScreenerMap] = useState<Record<string, ScreenerItem>>({});
-  const [candleData, setCandleData] = useState<CandlesResponse | null>(null);
-  const [candleError, setCandleError] = useState("");
-  const [candleLoading, setCandleLoading] = useState(true);
-  const [liveOb, setLiveOb] = useState<OrderbookResponse["orderbook"]>(null);
-  const [obSource, setObSource] = useState("");
+  const {
+    data: candleData,
+    liveTick,
+    wsState: candleWsState,
+    loading: candleLoading,
+    error: candleError,
+    reload,
+  } = useLiveCandles(selectedSymbol, interval, 120, !!selectedSymbol && chartLayout === "single");
+  const [book, setBook] = useState<OrderbookResponse | null>(null);
+  const [wsBook, setWsBook] = useState<HyperliquidL2BookTick | null>(null);
+  const activeWsBook = wsBook?.symbol === selectedSymbol ? wsBook : null;
+  const liveOb = activeWsBook || (book?.symbol === selectedSymbol ? book.orderbook : null);
+  const obSource = activeWsBook ? "hyperliquid_ws" : liveOb ? book?.source : "";
+  const ticketVersion = useRef(0);
+  const fittedChart = useRef("");
+  const lastRenderedTimeRef = useRef<number>(0);
+  const baseChartKeyRef = useRef<string>("");
 
   const [equity, setEquity] = useState<number | null>(null);
   const [netPnl, setNetPnl] = useState<number | null>(null);
@@ -84,7 +107,7 @@ export default function TerminalPage() {
   const [positions, setPositions] = useState<PaperPosition[]>([]);
   const [closedTrades, setClosedTrades] = useState<ClosedTrade[]>([]);
   const [portfolioError, setPortfolioError] = useState("");
-  const [wsConnected, setWsConnected] = useState(false);
+
 
   // Quick 1-Click Paper Copilot state
   const [orderSide, setOrderSide] = useState<"LONG" | "SHORT">("LONG");
@@ -139,22 +162,6 @@ export default function TerminalPage() {
   const ema50SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
 
-  // Read optional ?symbol=ANY_HYPERLIQUID_TICKER before firing initial symbol-specific fetches
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const params = new URLSearchParams(window.location.search);
-    const sym = (params.get("symbol") || "").trim().toUpperCase();
-    if (/^[A-Z0-9]{2,12}$/.test(sym)) {
-      activeSymbolRef.current = sym;
-      setSelectedSymbol(sym);
-    }
-    setSymbolInitialized(true);
-  }, []);
-
-  useEffect(() => {
-    activeSymbolRef.current = selectedSymbol;
-  }, [selectedSymbol]);
-
   const loadOverviewAndScreener = useCallback(async () => {
     try {
       const [ovRes, scrRes] = await Promise.allSettled([
@@ -176,41 +183,7 @@ export default function TerminalPage() {
     }
   }, []);
 
-  const loadCandles = useCallback(async (sym: string, tf: IntervalKey) => {
-    setCandleLoading(true);
-    try {
-      const res = await apiMarketCandles(sym, tf, 120);
-      if (activeSymbolRef.current !== sym) return;
-      setCandleData(res);
-      setCandleError("");
-    } catch (err: any) {
-      if (activeSymbolRef.current !== sym) return;
-      setCandleData(null);
-      setCandleError(err?.detail || `Gagal memuat candle live untuk ${sym} (${tf}).`);
-    } finally {
-      if (activeSymbolRef.current === sym) {
-        setCandleLoading(false);
-      }
-    }
-  }, []);
-
-  const loadOrderbook = useCallback(async (sym: string) => {
-    try {
-      const res = await apiMarketOrderbook(sym, true, 5);
-      if (activeSymbolRef.current !== sym) return;
-      if (res.available && res.orderbook) {
-        setLiveOb(res.orderbook);
-        setObSource(res.source || "");
-      } else {
-        setLiveOb(null);
-        setObSource("");
-      }
-    } catch {
-      if (activeSymbolRef.current === sym) {
-        setLiveOb(null);
-      }
-    }
-  }, []);
+  const wsConnected = useMarketStream(loadOverviewAndScreener);
 
   const loadPortfolio = useCallback(async () => {
     try {
@@ -223,6 +196,8 @@ export default function TerminalPage() {
       setClosedTrades(data.recent_trades || []);
       setPortfolioError("");
     } catch (err: any) {
+      setEquity(null);
+      setNetPnl(null);
       setPositions([]);
       setClosedTrades([]);
       setPortfolioError(
@@ -245,47 +220,45 @@ export default function TerminalPage() {
   }, [loadOverviewAndScreener, loadPortfolio, loadWatchlist]);
 
   useEffect(() => {
-    if (!symbolInitialized) return;
-    setLiveOb(null);
-    setCandleData(null);
-    loadCandles(selectedSymbol, interval);
-    loadOrderbook(selectedSymbol);
     setTicket(null);
-    const obTimer = setInterval(() => loadOrderbook(selectedSymbol), 10000);
-    return () => clearInterval(obTimer);
-  }, [symbolInitialized, selectedSymbol, interval, loadCandles, loadOrderbook]);
+    setStatusMessage("");
+    ticketVersion.current++;
+  }, [selectedSymbol, orderSide, orderLeverage, interval]);
 
-  // WebSocket live fan-out
+  // Subscribe to sub-second live L2 Orderbook via Hyperliquid WebSocket (with REST fallback)
   useEffect(() => {
-    const base =
-      process.env.NEXT_PUBLIC_WS_URL ||
-      (typeof window !== "undefined"
-        ? window.location.origin.replace(/^http/, "ws").replace(":3000", ":8000")
-        : "ws://127.0.0.1:8000");
-    const wsUrl = base.replace(/\/+$/, "") + "/api/v1/ws/live";
-    let ws: WebSocket | null = null;
-    if (typeof window !== "undefined" && "WebSocket" in window) {
+    if (!selectedSymbol) return;
+    setWsBook(null);
+    return hyperliquidWs.subscribeL2Book(selectedSymbol, (tick) => {
+      if (tick.symbol === selectedSymbol) {
+        setWsBook(tick);
+      }
+    });
+  }, [selectedSymbol]);
+
+  useEffect(() => {
+    if (!selectedSymbol) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function update() {
       try {
-        ws = new WebSocket(wsUrl);
-        ws.onopen = () => setWsConnected(true);
-        ws.onclose = () => setWsConnected(false);
-        ws.onerror = () => setWsConnected(false);
-        ws.onmessage = () => {
-          loadOverviewAndScreener();
-        };
+        if (!document.hidden && hyperliquidWs.getState() !== "live") {
+          const response = await apiMarketOrderbook(selectedSymbol, true, 5);
+          if (!disposed) setBook(response.available ? response : null);
+        }
       } catch {
-        setWsConnected(false);
+        if (!disposed) setBook(null);
+      } finally {
+        if (!disposed) timer = setTimeout(update, 10000);
       }
     }
-    return () => {
-      ws?.close();
-      setWsConnected(false);
-    };
-  }, [loadOverviewAndScreener]);
+    void update();
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [selectedSymbol]);
 
   // Initialize Lightweight Charts v4 when in SINGLE layout mode
   useEffect(() => {
-    if (chartLayout !== "single") return;
+    if (chartLayout !== "single" || !selectedSymbol) return;
     const container = chartContainerRef.current;
     if (!container) return;
 
@@ -370,6 +343,9 @@ export default function TerminalPage() {
     return () => {
       ro?.disconnect();
       window.removeEventListener("resize", handleResize);
+      fittedChart.current = "";
+      baseChartKeyRef.current = "";
+      lastRenderedTimeRef.current = 0;
       chart.remove();
       chartRef.current = null;
       candleSeriesRef.current = null;
@@ -377,9 +353,9 @@ export default function TerminalPage() {
       ema50SeriesRef.current = null;
       volumeSeriesRef.current = null;
     };
-  }, [chartLayout]);
+  }, [chartLayout, selectedSymbol]);
 
-  // Push real Hyperliquid OHLCV + EMA-20/50 + Volume into series (ZERO synthetic candles)
+  // Push initial historical Hyperliquid OHLCV + EMA-20/50 + Volume into series (ZERO synthetic candles)
   useEffect(() => {
     if (
       chartLayout !== "single" ||
@@ -396,6 +372,8 @@ export default function TerminalPage() {
       ema20SeriesRef.current.setData([]);
       ema50SeriesRef.current.setData([]);
       volumeSeriesRef.current.setData([]);
+      baseChartKeyRef.current = "";
+      lastRenderedTimeRef.current = 0;
       return;
     }
 
@@ -428,15 +406,60 @@ export default function TerminalPage() {
     ema20SeriesRef.current.setData(ema20Out);
     ema50SeriesRef.current.setData(ema50Out);
     volumeSeriesRef.current.setData(volOut);
-    chartRef.current?.timeScale().fitContent();
+    lastRenderedTimeRef.current = candlesOut.length ? Number(candlesOut[candlesOut.length - 1].time) : 0;
+    const key = `${candleData?.symbol?.toUpperCase()}/${candleData?.interval}`;
+    baseChartKeyRef.current = key;
+    if (fittedChart.current !== key) chartRef.current?.timeScale().fitContent();
+    fittedChart.current = key;
   }, [candleData, chartLayout]);
+
+  // Apply sub-second real-time Hyperliquid WS ticks incrementally (zero flicker, preserves zoom/pan)
+  useEffect(() => {
+    if (
+      chartLayout !== "single" ||
+      !liveTick ||
+      !candleSeriesRef.current ||
+      !ema20SeriesRef.current ||
+      !ema50SeriesRef.current ||
+      !volumeSeriesRef.current
+    ) {
+      return;
+    }
+    const tickKey = `${liveTick.symbol}/${liveTick.interval}`;
+    if (baseChartKeyRef.current !== tickKey) return;
+    if (liveTick.time < lastRenderedTimeRef.current) return;
+
+    const t = liveTick.time as UTCTimestamp;
+    candleSeriesRef.current.update({
+      time: t,
+      open: liveTick.open,
+      high: liveTick.high,
+      low: liveTick.low,
+      close: liveTick.close,
+    });
+    volumeSeriesRef.current.update({
+      time: t,
+      value: liveTick.volume,
+      color: liveTick.close >= liveTick.open ? "rgba(16, 185, 129, 0.32)" : "rgba(239, 68, 68, 0.32)",
+    });
+    if (liveTick.ema_20 !== null && Number.isFinite(liveTick.ema_20)) {
+      ema20SeriesRef.current.update({ time: t, value: liveTick.ema_20 });
+    }
+    if (liveTick.ema_50 !== null && Number.isFinite(liveTick.ema_50)) {
+      ema50SeriesRef.current.update({ time: t, value: liveTick.ema_50 });
+    }
+    lastRenderedTimeRef.current = liveTick.time;
+  }, [liveTick, chartLayout]);
 
   const handleCustomTickerSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = customTicker.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-    if (cleaned.length >= 2) {
+    const cleaned = customTicker.trim().toUpperCase();
+    if (/^[A-Z0-9]{1,24}$/.test(cleaned)) {
       setSelectedSymbol(cleaned);
       setCustomTicker("");
+    } else {
+      setStatusTone("err");
+      setStatusMessage("Simbol tidak valid.");
     }
   };
 
@@ -458,6 +481,7 @@ export default function TerminalPage() {
   };
 
   const handlePrepareTicket = async () => {
+    const version = ++ticketVersion.current;
     setTicketBusy(true);
     setStatusMessage("");
     setTicket(null);
@@ -469,9 +493,10 @@ export default function TerminalPage() {
         leverage: lev,
         allow_live_fetch: true,
       });
+      if (version !== ticketVersion.current || res.symbol !== selectedSymbol || res.side !== orderSide) return;
       setTicket(res);
       setStatusTone("info");
-      setStatusMessage(`Tiket ${res.ticket_id} disiapkan (TTL ${res.ttl_seconds}d, drift guard 30 bps).`);
+      setStatusMessage(`Tiket ${res.ticket_id} disiapkan (TTL ${res.ttl_seconds}s, drift guard 30 bps).`);
     } catch (err: any) {
       setStatusTone("err");
       setStatusMessage(err?.detail || "Gagal menyiapkan tiket Paper Copilot (pastikan login & simbol aktif di ingestor).");
@@ -481,7 +506,7 @@ export default function TerminalPage() {
   };
 
   const handleConfirmTicket = async () => {
-    if (!ticket) return;
+    if (!ticket || ticket.symbol !== selectedSymbol || ticket.side !== orderSide) return;
     setTicketBusy(true);
     try {
       const res = await apiCopilotConfirm({
@@ -503,7 +528,7 @@ export default function TerminalPage() {
   };
 
   const handleCancelTicket = async () => {
-    if (!ticket) return;
+    if (!ticket || ticket.symbol !== selectedSymbol || ticket.side !== orderSide) return;
     setTicketBusy(true);
     try {
       await apiCopilotCancel({ ticket_id: ticket.ticket_id, confirm_token: ticket.confirm_token });
@@ -535,9 +560,16 @@ export default function TerminalPage() {
     }
   };
 
+  if (!selectedSymbol) return <><Navbar /><p role="alert" className="p-4">Simbol tidak valid. <a href="/terminal" className="underline">Kembali ke BTC</a></p></>;
+
   const dbMarket = overview?.markets?.[selectedSymbol];
   const scrMarket = screenerMap[selectedSymbol];
-  const markPrice = dbMarket?.mark_price ?? scrMarket?.mark_price ?? candleData?.indicators?.last_close;
+  const markPrice =
+    liveTick?.close ??
+    activeWsBook?.mid_price ??
+    dbMarket?.mark_price ??
+    scrMarket?.mark_price ??
+    candleData?.indicators?.last_close;
   const apr =
     dbMarket?.funding_rate_annualized_pct ??
     scrMarket?.funding_rate_annualized_pct ??
@@ -545,6 +577,8 @@ export default function TerminalPage() {
   const openInterest = dbMarket?.open_interest_usd ?? scrMarket?.open_interest_usd;
   const ob = liveOb || dbMarket?.orderbook;
   const ind = candleData?.indicators || dbMarket?.timeframes?.[interval];
+  const displayEma20 = liveTick?.ema_20 ?? ind?.ema_20;
+  const displayEma50 = liveTick?.ema_50 ?? ind?.ema_50;
 
   const bidDepth = ob?.bid_depth_usd ?? 0;
   const askDepth = ob?.ask_depth_usd ?? 0;
@@ -750,24 +784,31 @@ export default function TerminalPage() {
                       {selectedSymbol}/USD PERP — {interval.toUpperCase()} OHLCV
                     </span>
                     <span className="text-[10px] font-normal text-amber-300">
-                      ● EMA20: {ind?.ema_20 !== null && ind?.ema_20 !== undefined ? fmtPrice(ind.ema_20) : "—"}
+                      ● EMA20: {displayEma20 !== null && displayEma20 !== undefined ? fmtPrice(displayEma20) : "—"}
                     </span>
                     <span className="text-[10px] font-normal text-cyan-300">
-                      ● EMA50: {ind?.ema_50 !== null && ind?.ema_50 !== undefined ? fmtPrice(ind.ema_50) : "—"}
+                      ● EMA50: {displayEma50 !== null && displayEma50 !== undefined ? fmtPrice(displayEma50) : "—"}
                     </span>
                     <span className="hidden sm:inline text-[10px] font-normal text-[#8b9bb4]">
                       ATR14%: {ind?.atr_pct !== null && ind?.atr_pct !== undefined ? `${ind.atr_pct.toFixed(2)}%` : "—"}
                     </span>
                   </div>
                   <div className="flex items-center gap-2 text-[10px] font-normal text-[#8b9bb4]">
-                    {candleData && (
-                      <span>
-                        {candleData.candles.length} BARS {candleData.cached ? "(30s CACHE)" : "(LIVE)"}
+                    {candleWsState === "live" && liveTick ? (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-emerald-500/45 bg-emerald-950/40 text-emerald-300 font-bold">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                        WS REALTIME
                       </span>
-                    )}
+                    ) : candleWsState === "connecting" ? (
+                      <span className="px-1.5 py-0.5 border border-amber-500/40 bg-amber-950/30 text-amber-300">
+                        WS CONNECTING…
+                      </span>
+                    ) : candleData ? (
+                      <span>{candleData.candles.length} BARS (REST)</span>
+                    ) : null}
                     <button
                       type="button"
-                      onClick={() => loadCandles(selectedSymbol, interval)}
+                      onClick={reload}
                       className="px-1.5 py-0.5 border border-[#243042] hover:border-amber-500 text-[#cbd5e1]"
                     >
                       RELOAD
@@ -818,7 +859,14 @@ export default function TerminalPage() {
               <div className="terminal-panel-header px-3 py-1.5 flex items-center justify-between">
                 <span>L2 ORDERBOOK LADDER ({selectedSymbol})</span>
                 <span className="text-[10px] text-[#8b9bb4]">
-                  {ob ? `${ob.spread_bps.toFixed(2)} BPS` : "—"} {obSource === "hyperliquid_live" ? "· LIVE" : ""}
+                  {ob ? `${ob.spread_bps.toFixed(2)} BPS` : "—"}{" "}
+                  {obSource === "hyperliquid_ws" ? (
+                    <span className="text-emerald-400 font-bold">· WS LIVE</span>
+                  ) : obSource === "hyperliquid_live" ? (
+                    "· LIVE"
+                  ) : (
+                    ""
+                  )}
                 </span>
               </div>
               <div className="p-2.5 font-mono text-[11px] tabular-nums space-y-2">
@@ -966,13 +1014,13 @@ export default function TerminalPage() {
 
                 <Button
                   onClick={handlePrepareTicket}
-                  disabled={ticketBusy || killSwitch}
+                  disabled={ticketBusy || killSwitch || !selectedSymbol || !!portfolioError}
                   className="w-full"
                 >
                   {ticketBusy ? "EVALUATING RISKGATE…" : `SIAPKAN TIKET ${orderSide} ${selectedSymbol}`}
                 </Button>
 
-                {ticket && (
+                {ticket && ticket.symbol === selectedSymbol && ticket.side === orderSide && (
                   <div className="p-2.5 bg-[#0f131b] border border-amber-500/50 space-y-2 text-[11px]">
                     <div className="flex items-center justify-between text-amber-400 font-bold">
                       <span>TICKET {ticket.ticket_id.slice(0, 12)}</span>
@@ -1204,7 +1252,7 @@ export default function TerminalPage() {
         </section>
       </main>
 
-      <StatusBar wsConnected={wsConnected} />
+      <StatusBar wsConnected={wsConnected || candleWsState === "live"} />
     </div>
   );
 }

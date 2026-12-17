@@ -34,12 +34,15 @@ export function Navbar() {
   const [authLoaded, setAuthLoaded] = useState(false);
   const [utcNow, setUtcNow] = useState("");
   const [tickerMarkets, setTickerMarkets] = useState<OverviewMarketItem[]>([]);
+  const [feed, setFeed] = useState("CHECKING");
   const [unreadAlerts, setUnreadAlerts] = useState(0);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
 
   useEffect(() => {
     let mounted = true;
+    const expired = () => setUser(null);
+    window.addEventListener("asteria-session-expired", expired);
     apiMe()
       .then((u) => {
         if (mounted) {
@@ -54,6 +57,7 @@ export function Navbar() {
         }
       });
     return () => {
+      window.removeEventListener("asteria-session-expired", expired);
       mounted = false;
     };
   }, [pathname]);
@@ -71,9 +75,14 @@ export function Navbar() {
   const loadTicker = useCallback(async () => {
     try {
       const ov = await apiMarketsOverview();
-      setTickerMarkets(Object.values(ov.markets || {}));
+      const markets = Object.values(ov.markets || {});
+      setTickerMarkets(markets);
+      setFeed(markets.length && markets.every((m) => {
+        const age = Date.now() - Date.parse(m.recorded_at_utc || "");
+        return age >= -30000 && age < 90000;
+      }) ? "LIVE" : "STALE");
     } catch {
-      // keep previous live quotes
+      setFeed("OFFLINE");
     }
   }, []);
 
@@ -138,7 +147,7 @@ export function Navbar() {
       t.label.toLowerCase().includes(trimmedCmd.toLowerCase()) ||
       t.desc.toLowerCase().includes(trimmedCmd.toLowerCase())
   );
-  const tickerCandidate = /^[A-Za-z0-9]{2,10}$/.test(trimmedCmd) ? trimmedCmd.toUpperCase() : "";
+  const tickerCandidate = /^[A-Za-z0-9]{1,24}$/.test(trimmedCmd) ? trimmedCmd.toUpperCase() : "";
 
   return (
     <>
@@ -167,9 +176,8 @@ export function Navbar() {
               <kbd className="px-1 bg-[#161e2b] text-[#a7b7ce] text-[10px] border border-[#283447] shrink-0">Ctrl+K</kbd>
             </button>
 
-            <span className="hidden lg:inline-flex items-center gap-1.5 text-[11px] text-emerald-400 shrink-0">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              LIVE
+            <span className={`hidden lg:inline-flex text-[11px] ${feed === "LIVE" ? "text-emerald-400" : "text-amber-400"}`}>
+              ● {feed}
             </span>
           </div>
 
