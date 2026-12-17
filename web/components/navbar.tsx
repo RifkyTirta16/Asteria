@@ -1,50 +1,294 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { Button } from "./ui/button";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useState, useCallback } from "react";
+import {
+  apiMe,
+  apiLogout,
+  apiMarketsOverview,
+  type AuthUser,
+  type OverviewMarketItem,
+} from "@/lib/api";
 
-const NAV_LINKS = [
-  { href: "/", label: "Beranda" },
-  { href: "/login", label: "Masuk" },
-  { href: "/register", label: "Daftar" },
-  { href: "/terminal", label: "Terminal" },
+const DESK_TABS = [
+  { href: "/dashboard", label: "DASHBOARD", key: "1", desc: "Multi-widget market, regime & whale pulse" },
+  { href: "/terminal", label: "CRYPTO", key: "2", desc: "Candlestick OHLC, L2 orderbook & 1-Click Paper Copilot" },
+  { href: "/derivatives", label: "DERIVATIVES", key: "3", desc: "Funding APR, OI, spread bps & 15m/1h/4h regime matrix" },
+  { href: "/whales", label: "WHALES", key: "4", desc: "Classified mainnet vaults, bagholder alerts & delta feed" },
+  { href: "/desk", label: "AI DESK", key: "5", desc: "2-stage Analyst -> Bear Skeptic -> Hardcoded RiskGate" },
+  { href: "/research", label: "BACKTEST", key: "6", desc: "202.71d walk-forward benchmark & Graduation Gate" },
+  { href: "/portfolio", label: "PORTFOLIO", key: "7", desc: "Isolated-margin paper positions, trades & kill-switch" },
+  { href: "/settings", label: "SETTINGS", key: "8", desc: "Risk corridor & AES-256-GCM BYOK vault" },
 ];
 
 export function Navbar() {
   const pathname = usePathname();
+  const router = useRouter();
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [authLoaded, setAuthLoaded] = useState(false);
+  const [utcNow, setUtcNow] = useState("");
+  const [tickerMarkets, setTickerMarkets] = useState<OverviewMarketItem[]>([]);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [cmdQuery, setCmdQuery] = useState("");
+
+  useEffect(() => {
+    let mounted = true;
+    apiMe()
+      .then((u) => {
+        if (mounted) {
+          setUser(u);
+          setAuthLoaded(true);
+        }
+      })
+      .catch(() => {
+        if (mounted) {
+          setUser(null);
+          setAuthLoaded(true);
+        }
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [pathname]);
+
+  useEffect(() => {
+    const tick = () => {
+      const now = new Date();
+      setUtcNow(now.toISOString().replace("T", " ").slice(0, 19) + " UTC");
+    };
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  const loadTicker = useCallback(async () => {
+    try {
+      const ov = await apiMarketsOverview();
+      setTickerMarkets(Object.values(ov.markets || {}));
+    } catch {
+      // keep previous live quotes
+    }
+  }, []);
+
+  useEffect(() => {
+    loadTicker();
+    const id = setInterval(loadTicker, 15000);
+    return () => clearInterval(id);
+  }, [loadTicker]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdOpen((v) => !v);
+        setCmdQuery("");
+      } else if (e.key === "Escape") {
+        setCmdOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const handleLogout = async () => {
+    try {
+      await apiLogout();
+    } catch {
+      // ignore if already logged out
+    }
+    setUser(null);
+    router.push("/login");
+  };
+
+  const filteredCommands = DESK_TABS.filter(
+    (t) =>
+      t.label.toLowerCase().includes(cmdQuery.trim().toLowerCase()) ||
+      t.desc.toLowerCase().includes(cmdQuery.trim().toLowerCase())
+  );
+
   return (
-    <nav className="sticky top-0 z-50 border-b border-input bg-background/80 backdrop-blur-lg">
-      <div className="flex items-center justify-between px-6 py-4">
-        <Link href="/" className="flex items-center gap-2">
-          <span className="rounded-md bg-primary px-2 py-1 text-xs font-bold text-primary-foreground">
-            A
-          </span>
-          <span className="font-bold tracking-tight">Asteria</span>
-        </Link>
-        <div className="hidden md:flex items-center gap-6">
-          {NAV_LINKS.map((link) => (
-            <Link
-              key={link.href}
-              href={link.href}
-              className={`text-sm font-medium transition-colors ${
-                pathname === link.href ? "text-primary" : "text-muted-foreground hover:text-primary"
-              }`}
-            >
-              {link.label}
+    <>
+      <header className="sticky top-0 z-50 bg-[#05070a] border-b border-[#1e2633] font-mono select-none">
+        {/* Row 1: Top Command Bar */}
+        <div className="flex items-center justify-between gap-3 px-3 h-9 border-b border-[#141a24] bg-[#070a0f]">
+          <div className="flex items-center gap-3 min-w-0">
+            <Link href="/" className="flex items-center gap-2 shrink-0">
+              <span className="px-1.5 py-0.5 bg-amber-500 text-[#05070a] text-[11px] font-black tracking-widest">
+                ASTERIA
+              </span>
+              <span className="hidden lg:inline text-[11px] text-[#8b9bb4] tracking-wider">
+                CRYPTO FUTURES &amp; WHALE DESK
+              </span>
             </Link>
-          ))}
+
+            <button
+              type="button"
+              onClick={() => {
+                setCmdOpen(true);
+                setCmdQuery("");
+              }}
+              className="hidden sm:flex items-center justify-between gap-6 h-6 px-2.5 bg-[#0c1118] border border-[#232d3f] hover:border-amber-500/60 text-[11px] text-[#7c8da6] w-56 lg:w-64 transition-colors"
+            >
+              <span>Jump desk / command…</span>
+              <kbd className="px-1 bg-[#161e2b] text-[#a7b7ce] text-[10px] border border-[#283447]">Ctrl+K</kbd>
+            </button>
+
+            <span className="hidden md:inline-flex items-center gap-1.5 text-[11px] text-emerald-400">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              LIVE
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2.5 text-[11px] shrink-0">
+            <span className="hidden xl:inline text-[#7c8da6] tabular-nums">{utcNow}</span>
+            <span className="px-2 py-0.5 bg-red-950/70 border border-red-500/50 text-red-400 text-[10px] font-bold tracking-widest">
+              PAPER ONLY
+            </span>
+
+            {authLoaded && user ? (
+              <div className="flex items-center gap-2">
+                <span className="hidden sm:inline text-[#a7b7ce] max-w-[160px] truncate">{user.email}</span>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="px-2 py-0.5 bg-[#161e2b] border border-red-500/40 text-red-300 hover:bg-red-950/50 text-[10px] font-bold uppercase tracking-wider"
+                >
+                  LOGOUT
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5">
+                <Link
+                  href="/login"
+                  className="px-2 py-0.5 bg-[#111722] border border-[#2b3648] text-[#d8e1ec] hover:border-amber-500 text-[10px] font-bold uppercase tracking-wider"
+                >
+                  LOGIN
+                </Link>
+                <Link
+                  href="/register"
+                  className="px-2 py-0.5 bg-amber-500 text-[#05070a] hover:bg-amber-400 text-[10px] font-bold uppercase tracking-wider"
+                >
+                  REGISTER
+                </Link>
+              </div>
+            )}
+          </div>
         </div>
-        <div className="flex items-center gap-3">
-          <span className="hidden md:flex items-center gap-2 text-xs">
-            <span className="w-2 h-2 rounded-full bg-green-500"></span>
-            <span className="text-muted-foreground">Paper Trading Only</span>
+
+        {/* Row 2: Horizontal Desk Tab Bar */}
+        <nav className="flex items-center overflow-x-auto bg-[#090c12] border-b border-[#18202c] px-1">
+          {DESK_TABS.map((tab) => {
+            const active = pathname === tab.href || (pathname === "/" && tab.href === "/dashboard");
+            return (
+              <Link
+                key={tab.href}
+                href={tab.href}
+                className={`px-3.5 py-1.5 text-[11px] font-bold tracking-wider whitespace-nowrap border-r border-[#141b26] transition-colors ${
+                  active
+                    ? "bg-amber-500 text-[#05070a]"
+                    : "text-[#9fb0c7] hover:bg-[#121824] hover:text-[#e6edf3]"
+                }`}
+              >
+                {tab.label}
+              </Link>
+            );
+          })}
+        </nav>
+
+        {/* Row 3: Live Ticker Tape */}
+        <div className="flex items-center gap-5 overflow-x-auto px-3 h-7 bg-[#05070a] text-[11px] tabular-nums">
+          <span className="text-[10px] font-bold text-amber-500/90 tracking-widest shrink-0">
+            HYPERLIQUID PERPS
           </span>
-          <Button variant="outline" size="sm">
-            Masuk
-          </Button>
+          {tickerMarkets.length === 0 ? (
+            <span className="text-[#697991]">Menunggu snapshot pasar dari shared ingestor…</span>
+          ) : (
+            tickerMarkets.map((m) => {
+              const apr = m.funding_rate_annualized_pct ?? m.funding_rate_hourly * 24 * 365 * 100;
+              const imb = m.imbalance_ratio ?? 0;
+              const regime = (m.regime_1h || "N/A").toUpperCase();
+              return (
+                <Link
+                  key={m.symbol}
+                  href={`/terminal?symbol=${m.symbol}`}
+                  className="flex items-center gap-2 shrink-0 hover:text-amber-300 transition-colors"
+                >
+                  <span className="font-bold text-[#e6edf3]">{m.symbol}-PERP</span>
+                  <span className="text-cyan-300 font-semibold">
+                    ${m.mark_price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 3 })}
+                  </span>
+                  <span className={apr >= 0 ? "text-emerald-400" : "text-red-400"}>
+                    FND {apr >= 0 ? "+" : ""}
+                    {apr.toFixed(1)}%
+                  </span>
+                  <span className={imb >= 0 ? "text-emerald-400/80" : "text-red-400/80"}>
+                    OB {imb >= 0 ? "+" : ""}
+                    {imb.toFixed(2)}
+                  </span>
+                  <span className="px-1 bg-[#121824] border border-[#243042] text-[10px] text-[#a7b7ce]">
+                    {regime}
+                  </span>
+                </Link>
+              );
+            })
+          )}
         </div>
-      </div>
-    </nav>
+      </header>
+
+      {/* Command Palette Modal (Ctrl+K) */}
+      {cmdOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-start justify-center pt-20 px-4"
+          onClick={() => setCmdOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg bg-[#0b0f17] border border-amber-500/60 shadow-2xl font-mono"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-3 py-2 border-b border-[#1e2633] bg-[#0f141d]">
+              <span className="text-[11px] font-bold text-amber-400 tracking-widest">
+                ASTERIA COMMAND PALETTE
+              </span>
+              <span className="text-[10px] text-[#7c8da6]">ESC to close</span>
+            </div>
+            <div className="p-2 border-b border-[#1e2633]">
+              <input
+                autoFocus
+                value={cmdQuery}
+                onChange={(e) => setCmdQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && filteredCommands.length > 0) {
+                    setCmdOpen(false);
+                    router.push(filteredCommands[0].href);
+                  }
+                }}
+                placeholder="Ketik nama desk (dashboard, crypto, derivatives, whales, ai, backtest, portfolio, settings)…"
+                className="w-full h-8 px-2.5 bg-[#05070a] border border-[#283447] text-xs text-[#e6edf3] focus:outline-none focus:border-amber-500"
+              />
+            </div>
+            <div className="max-h-72 overflow-y-auto divide-y divide-[#141a24]">
+              {filteredCommands.map((item) => (
+                <button
+                  key={item.href}
+                  type="button"
+                  onClick={() => {
+                    setCmdOpen(false);
+                    router.push(item.href);
+                  }}
+                  className="w-full flex items-center justify-between px-3 py-2 text-left hover:bg-[#141c29] transition-colors"
+                >
+                  <div>
+                    <div className="text-xs font-bold text-amber-400">{item.label}</div>
+                    <div className="text-[11px] text-[#8b9bb4]">{item.desc}</div>
+                  </div>
+                  <span className="text-[10px] text-[#697991]">{item.href}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   );
 }

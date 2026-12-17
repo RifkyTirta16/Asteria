@@ -14,12 +14,14 @@ custom/*.db
 custom/*.db-wal
 custom/*.db-shm
 /data/
+/runtime/
 
 # Frontend (Next.js / Node)
 web/node_modules/
 web/.next/
 web/out/
 web/*.tsbuildinfo
+web/AGENTS.md
 
 # Secrets (Docker)
 secrets/

@@ -1,88 +1,117 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Navbar } from "@/components/navbar";
+import { StatusBar } from "@/components/status-bar";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
 import {
   apiDeskDebate,
   apiDeskHistory,
-  type DebateResult,
-  type DebateRun,
+  apiMarketsOverview,
   apiCopilotPrepare,
   apiCopilotConfirm,
   apiCopilotCancel,
+  type DebateResult,
+  type DebateRun,
+  type OverviewResponse,
   type CopilotTicket,
 } from "@/lib/api";
+
+const SYMBOLS = ["BTC", "ETH", "SOL"] as const;
+
+function fmtUsd(val: number | null | undefined, digits = 2): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
+  return "$" + val.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
 
 export default function DeskPage() {
   const [symbol, setSymbol] = useState("BTC");
   const [deskMode, setDeskMode] = useState<"deterministic" | "byok">("deterministic");
   const [byokProvider, setByokProvider] = useState("gemini");
-  const [strategyProfile, setStrategyProfile] = useState<"regime_filtered" | "baseline_legacy" | "range_mean_reversion">("regime_filtered");
+  const [strategyProfile, setStrategyProfile] = useState<
+    "regime_filtered" | "baseline_legacy" | "range_mean_reversion"
+  >("regime_filtered");
+  const [leverage, setLeverage] = useState("3");
+
   const [debateResult, setDebateResult] = useState<DebateResult | null>(null);
   const [debateLoading, setDebateLoading] = useState(false);
   const [debateError, setDebateError] = useState("");
+  const [showRawJson, setShowRawJson] = useState(false);
+
   const [debateHistory, setDebateHistory] = useState<DebateRun[]>([]);
   const [historyLoading, setHistoryLoading] = useState(true);
+  const [overview, setOverview] = useState<OverviewResponse | null>(null);
 
-  // Copilot ticket state
-  const [copilotSymbol, setCopilotSymbol] = useState("BTC");
+  // Copilot Ticket
   const [copilotSide, setCopilotSide] = useState<"LONG" | "SHORT">("LONG");
   const [ticket, setTicket] = useState<CopilotTicket | null>(null);
   const [ticketLoading, setTicketLoading] = useState(false);
   const [ticketStatus, setTicketStatus] = useState("");
-  const [confirmToken, setConfirmToken] = useState("");
+  const [ticketTone, setTicketTone] = useState<"info" | "ok" | "err">("info");
+
+  const loadHistoryAndOverview = useCallback(async () => {
+    try {
+      const ov = await apiMarketsOverview();
+      setOverview(ov);
+    } catch {
+      // ignore
+    }
+    try {
+      const hist = await apiDeskHistory(50);
+      setDebateHistory(hist);
+    } catch {
+      // unauthenticated or empty
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadHistoryAndOverview();
+  }, [loadHistoryAndOverview]);
 
   const runDebate = async () => {
     setDebateLoading(true);
-    setDebateResult(null);
     setDebateError("");
     try {
+      const lev = Math.max(1, Math.min(10, parseFloat(leverage) || 3));
       const data = await apiDeskDebate({
         symbol: symbol.toUpperCase(),
         mode: deskMode,
         provider: deskMode === "byok" ? byokProvider : undefined,
         strategy_profile: strategyProfile,
-        leverage: 3.0,
+        leverage: lev,
       });
       setDebateResult(data);
+      const stance = String(data.analyst?.stance || "").toUpperCase();
+      if (stance === "LONG" || stance === "SHORT") {
+        setCopilotSide(stance);
+      }
+      await loadHistoryAndOverview();
     } catch (err: any) {
-      setDebateError(err.detail || "Debat gagal");
+      setDebateError(err?.detail || "Debat gagal (pastikan sudah login & data pasar tersedia).");
     } finally {
       setDebateLoading(false);
     }
   };
-
-  useEffect(() => {
-    let mounted = true;
-    apiDeskHistory(50)
-      .then((data) => {
-        if (mounted) setDebateHistory(data);
-      })
-      .catch(() => {
-        if (mounted) setHistoryLoading(false);
-      })
-      .finally(() => {
-        if (mounted) setHistoryLoading(false);
-      });
-    return () => {
-      mounted = false;
-    };
-  }, []);
 
   const prepareTicket = async () => {
     setTicketLoading(true);
     setTicketStatus("");
     setTicket(null);
     try {
-      const data = await apiCopilotPrepare({ symbol: copilotSymbol.toUpperCase(), side: copilotSide, leverage: 3.0 });
+      const lev = Math.max(1, Math.min(10, parseFloat(leverage) || 3));
+      const data = await apiCopilotPrepare({
+        symbol: symbol.toUpperCase(),
+        side: copilotSide,
+        leverage: lev,
+      });
       setTicket(data);
-      setConfirmToken(data.confirm_token);
-      setTicketStatus(`Tiket ${data.ticket_id} siap dikonfirmasi (TTL 5 menit).`);
+      setTicketTone("info");
+      setTicketStatus(`Tiket ${data.ticket_id} siap dikonfirmasi (TTL ${data.ttl_seconds}s).`);
     } catch (err: any) {
-      setTicketStatus(err.detail || "Gagal menyiapkan tiket");
+      setTicketTone("err");
+      setTicketStatus(err?.detail || "Gagal menyiapkan tiket Paper Copilot.");
     } finally {
       setTicketLoading(false);
     }
@@ -90,254 +119,465 @@ export default function DeskPage() {
 
   const confirmTicket = async () => {
     if (!ticket) return;
+    setTicketLoading(true);
     try {
-      const data = await apiCopilotConfirm({
+      const res = await apiCopilotConfirm({
         ticket_id: ticket.ticket_id,
         confirm_token: ticket.confirm_token,
       });
-      setTicketStatus("Tiket dikonfirmasi (paper trade disimulasikan).");
       setTicket(null);
+      setTicketTone("ok");
+      setTicketStatus(`PAPER FILLED: ${res.side} ${res.symbol} @ ${fmtUsd(res.entry_price)}.`);
     } catch (err: any) {
-      setTicketStatus(err.detail || "Gagal mengonfirmasi tiket");
+      setTicketTone("err");
+      setTicketStatus(err?.detail || "Konfirmasi tiket gagal.");
+    } finally {
+      setTicketLoading(false);
     }
   };
 
   const cancelTicket = async () => {
     if (!ticket) return;
+    setTicketLoading(true);
     try {
       await apiCopilotCancel({ ticket_id: ticket.ticket_id, confirm_token: ticket.confirm_token });
-      setTicketStatus("Tiket dibatalkan.");
       setTicket(null);
-      setConfirmToken("");
+      setTicketTone("info");
+      setTicketStatus("Tiket dibatalkan.");
     } catch (err: any) {
-      setTicketStatus(err.detail || "Gagal membatalkan tiket");
+      setTicketTone("err");
+      setTicketStatus(err?.detail || "Gagal membatalkan tiket.");
+    } finally {
+      setTicketLoading(false);
     }
   };
 
   const verdictBadge = (verdict: string) => {
-    const colors: Record<string, string> = {
-      PROCEED: "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400",
-      CAUTION: "bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-400",
-      VETO: "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400",
-    };
-    return (
-      <span className={`px-2 py-0.5 rounded text-xs font-medium ${colors[verdict] || ""}`}>
-        {verdict}
-      </span>
-    );
+    const v = (verdict || "").toUpperCase();
+    const cls =
+      v === "PROCEED"
+        ? "bg-emerald-950/70 text-emerald-300 border border-emerald-500/40"
+        : v === "CAUTION"
+          ? "bg-amber-950/70 text-amber-300 border border-amber-500/40"
+          : "bg-red-950/70 text-red-300 border border-red-500/40";
+    return <span className={`px-1.5 py-0.5 text-[10px] font-bold uppercase ${cls}`}>{v || "N/A"}</span>;
   };
 
+  const mkt = overview?.markets?.[symbol];
+  const tf1h = mkt?.timeframes?.["1h"];
+
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900 text-gray-900 dark:text-gray-100">
+    <div className="min-h-screen flex flex-col bg-[#05070a] text-[#e6edf3]">
       <Navbar />
-      <main className="max-w-7xl mx-auto p-6">
-        <div className="mb-8">
-          <h1 className="text-2xl font-bold">AI Trading Desk</h1>
-          <p className="text-muted-foreground text-sm">
-            Jalankan debat analis (Analyst → Bear Skeptic) lalu RiskGate. Semua keputusan eksekusi
-            melewati aturan risiko yang dikodekan keras — tidak pernah diserahkan ke LLM.
-          </p>
+
+      <main className="flex-1 p-3 space-y-3 max-w-[1680px] w-full mx-auto">
+        <div className="terminal-panel px-3 py-2 flex flex-wrap items-center justify-between gap-2 font-mono">
+          <div>
+            <div className="text-xs font-bold text-amber-400 tracking-widest">
+              AI RESEARCH DESK — ANALYST → BEAR SKEPTIC → HARDCODED RISKGATE
+            </div>
+            <div className="text-[11px] text-[#8b9bb4]">
+              Debat terstruktur 2 tahap dengan validasi RiskGate deterministik Python (SL wajib, risk ≤ 2%, R:R ≥ 2.0, leverage ≤ 10x).
+            </div>
+          </div>
+          <span className="px-2 py-0.5 bg-red-950/60 border border-red-500/40 text-red-300 text-[10px] font-bold">
+            NO LLM EXECUTION AUTHORITY
+          </span>
         </div>
 
-        <div className="grid lg:grid-cols-3 gap-6">
-          {/* Left: Debate Runner */}
-          <Card className="lg:col-span-2">
-            <CardHeader>
-              <CardTitle>Jalankan Analisis</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {debateError && (
-                <div className="mb-2 p-3 rounded-md border border-destructive/50 bg-destructive/10 text-destructive text-sm">{debateError}</div>
-              )}
-              <div className="grid sm:grid-cols-4 gap-3 items-end">
-                <Input
-                  label="Simbol"
-                  value={symbol}
-                  onChange={(e) => setSymbol(e.target.value.toUpperCase())}
-                  placeholder="BTC"
-                />
-                <div className="space-y-1">
-                  <label className="text-xs font-medium">Mode AI</label>
-                  <select
-                    value={deskMode}
-                    onChange={(e) => setDeskMode(e.target.value as "deterministic" | "byok")}
-                    className="w-full h-10 rounded-md border border-input bg-background px-3 py-2 text-sm"
+        {/* 3-Column Dense AI Research Workspace */}
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
+          {/* Left 3 Columns: Debate Session History */}
+          <aside className="xl:col-span-3 terminal-panel flex flex-col">
+            <div className="terminal-panel-header px-3 py-1.5 flex items-center justify-between">
+              <span>DEBATE SESSIONS</span>
+              <span className="text-[10px] text-[#8b9bb4]">{debateHistory.length}</span>
+            </div>
+            <div className="p-2 space-y-1.5 max-h-[640px] overflow-y-auto font-mono text-[11px] tabular-nums">
+              {historyLoading ? (
+                <div className="py-6 text-center text-[#697991]">Memuat riwayat…</div>
+              ) : debateHistory.length === 0 ? (
+                <div className="py-6 text-center text-[#697991]">
+                  Belum ada sesi debat tersimpan (atau belum login).
+                </div>
+              ) : (
+                debateHistory.map((d, idx) => (
+                  <button
+                    key={`${d.symbol}-${d.created_at}-${idx}`}
+                    type="button"
+                    onClick={() => setSymbol(d.symbol)}
+                    className="w-full text-left p-2 bg-[#070a0f] border border-[#18202c] hover:border-amber-500/50 transition-colors"
                   >
-                    <option value="deterministic">Deterministic (Gratis)</option>
-                    <option value="byok">BYOK LLM</option>
-                  </select>
-                </div>
-                {deskMode === "byok" ? (
-                  <div className="space-y-1">
-                    <label className="text-xs font-medium">Provider BYOK</label>
-                    <select
-                      value={byokProvider}
-                      onChange={(e) => setByokProvider(e.target.value)}
-                      className="w-full h-10 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    >
-                      <option value="gemini">Gemini</option>
-                      <option value="openai">OpenAI</option>
-                      <option value="deepseek">DeepSeek</option>
-                      <option value="ollama">Ollama</option>
-                    </select>
-                  </div>
-                ) : (
-                  <div className="space-y-1">
-                    <label className="text-xs font-medium">Profil Strategi</label>
-                    <select
-                      value={strategyProfile}
-                      onChange={(e) => setStrategyProfile(e.target.value as any)}
-                      className="w-full h-10 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    >
-                      <option value="regime_filtered">regime_filtered</option>
-                      <option value="baseline_legacy">baseline_legacy</option>
-                      <option value="range_mean_reversion">range_mean_reversion</option>
-                    </select>
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-amber-400">{d.symbol}-PERP</span>
+                      {verdictBadge(d.verdict)}
+                    </div>
+                    <div className="flex items-center justify-between mt-1 text-[10px]">
+                      <span className="text-[#cbd5e1]">STANCE: {d.stance}</span>
+                      <span className="text-[#697991]">{d.created_at.slice(5, 19).replace("T", " ")}</span>
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+          </aside>
+
+          {/* Center 6 Columns: Controls + 3-Stage Debate Output */}
+          <section className="xl:col-span-6 space-y-3">
+            {/* Control Strip */}
+            <div className="terminal-panel">
+              <div className="terminal-panel-header px-3 py-1.5">DEBATE ENGINE CONTROLS</div>
+              <div className="p-3 space-y-3 font-mono text-xs">
+                {debateError && (
+                  <div className="p-2 border border-red-500/50 bg-red-950/35 text-red-300 text-xs">
+                    {debateError}
                   </div>
                 )}
-                <Button onClick={runDebate} disabled={debateLoading} className="w-full">
-                  {debateLoading ? "Menjalankan…" : "Jalankan Debat"}
-                </Button>
-              </div>
-              {debateResult && (
-                <div className="space-y-3">
-                  <div className="grid sm:grid-cols-3 gap-3 text-xs">
-                    <div className="p-3 rounded border border-gray-200 dark:border-gray-700">
-                      <div className="font-semibold mb-1">Stage 1: Analyst</div>
-                      <div className="font-mono">{debateResult.analyst?.stance ?? "—"}</div>
-                      <p className="text-muted-foreground mt-1">{debateResult.analyst?.thesis ?? ""}</p>
-                    </div>
-                    <div className="p-3 rounded border border-gray-200 dark:border-gray-700">
-                      <div className="font-semibold mb-1">Stage 2: Bear Skeptic</div>
-                      <div>{verdictBadge(debateResult.verdict)}</div>
-                      <p className="text-muted-foreground mt-1">{debateResult.skeptic?.thesis ?? ""}</p>
-                    </div>
-                    <div className="p-3 rounded border border-gray-200 dark:border-gray-700">
-                      <div className="font-semibold mb-1">Stage 3: Hardcoded RiskGate</div>
-                      <div className={`font-mono font-bold ${debateResult.decision?.approved ? "text-green-600" : "text-red-600"}`}>
-                        {debateResult.decision?.approved ? "APPROVED (PAPER)" : "REJECTED"}
-                      </div>
-                      <p className="text-muted-foreground mt-1">
-                        {(debateResult.decision?.rejection_reasons || []).join("; ") || "Lolos seluruh aturan risiko."}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="bg-gray-900 dark:bg-gray-950 p-4 rounded-lg text-xs font-mono overflow-x-auto text-green-400 max-h-72 overflow-y-auto">
-                    {JSON.stringify(debateResult, null, 2)}
-                  </div>
-                </div>
-              )}
-              <p className="text-xs text-muted-foreground">
-                Verifikasi: semua keputusan eksekusi melewati RiskGate (SL wajib, risk ≤ 2%,
-                R:R ≥ 2.0, leverage ≤ 10x, daily DD ≤ 5%). Tidak ada eksekusi uang asli.
-              </p>
-            </CardContent>
-          </Card>
 
-          {/* Right: Copilot Ticket */}
-          <Card>
-            <CardHeader>
-              <CardTitle>1-Click Paper Copilot</CardTitle>
-              <CardDescription>Siapkan tiket konfirmasi untuk trade paper.</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="grid md:grid-cols-2 gap-4">
-                <Input
-                  label="Simbol"
-                  value={copilotSymbol}
-                  onChange={(e) => setCopilotSymbol(e.target.value.toUpperCase())}
-                  placeholder="BTC"
-                />
-                <select
-                  value={copilotSide}
-                  onChange={(e) => setCopilotSide(e.target.value as "LONG" | "SHORT")}
-                  className="w-full h-10 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                >
-                  <option value="LONG">LONG</option>
-                  <option value="SHORT">SHORT</option>
-                </select>
-              </div>
-              {ticketStatus && (
-                <div className={`p-3 rounded-md text-sm ${
-                  ticketStatus.includes("Gagal") || ticketStatus.includes("gagal")
-                    ? "border border-destructive/50 bg-destructive/10 text-destructive"
-                    : ticketStatus.includes("dikonfirmasi") || ticketStatus.includes("dibatalkan")
-                      ? "border border-green-200 bg-green-50 text-green-800"
-                      : "border border-blue-200 bg-blue-50 text-blue-800"
-                }`}>{ticketStatus}</div>
-              )}
-              <div className="flex gap-2">
-                <Button onClick={prepareTicket} disabled={ticketLoading} className="w-auto">
-                  {ticketLoading ? "Menyiapkan…" : "Siapkan Tiket"}
-                </Button>
-                {ticket && (
-                  <>
-                    <Button onClick={confirmTicket} variant="default" className="w-auto" disabled={!ticket.confirm_token}>
-                      Konfirmasi Paper
-                    </Button>
-                    <Button onClick={cancelTicket} variant="outline" className="w-auto">
-                      Batalkan
-                    </Button>
-                  </>
-                )}
-              </div>
-              {ticket && (
-                <div className="bg-orange-50 dark:bg-orange-900/20 border border-orange-100 dark:border-orange-800/30 rounded-lg p-4">
-                  <h4 className="text-sm font-semibold text-orange-800 dark:text-orange-400 mb-2">
-                    Tiket #{ticket.ticket_id}
-                  </h4>
-                  <div className="space-y-2 text-xs text-muted-foreground">
-                    <div>Simbol: {ticket.symbol} • Sisi: {ticket.side}</div>
-                    <div>Status: {ticket.status}</div>
-                    <div>TTL: {ticket.ttl_seconds} detik</div>
-                    <div className="text-orange-600 dark:text-orange-400 font-medium">
-                      Paper only — tidak ada eksekusi uang asli
-                    </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-end">
+                  <div>
+                    <label className="block text-[10px] text-[#7c8da6] mb-1">SYMBOL</label>
+                    <select
+                      value={symbol}
+                      onChange={(e) => setSymbol(e.target.value)}
+                      className="w-full h-8 px-2 bg-[#06090e] border border-[#243042] text-xs text-[#e6edf3]"
+                    >
+                      {SYMBOLS.map((s) => (
+                        <option key={s} value={s}>
+                          {s}-PERP
+                        </option>
+                      ))}
+                    </select>
                   </div>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        </div>
 
-        <div className="mt-8">
-          <Card>
-            <CardHeader>
-              <CardTitle>Riwayat Debat</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-gray-200 dark:border-gray-700">
-                      <th className="text-left pb-3 text-gray-500 dark:text-gray-400 font-medium">Simbol</th>
-                      <th className="text-left pb-3 text-gray-500 dark:text-gray-400 font-medium">Stance</th>
-                      <th className="text-center pb-3 text-gray-500 dark:text-gray-400 font-medium">Verdict</th>
-                      <th className="text-left pb-3 text-gray-500 dark:text-gray-400 font-medium">Waktu</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
-                    {historyLoading ? (
-                      <tr><td colSpan={4} className="pb-4 text-center text-sm text-muted-foreground">Memuat riwayat…</td></tr>
-                    ) : debateHistory.length === 0 ? (
-                      <tr><td colSpan={4} className="pb-4 text-center text-sm text-muted-foreground">Belum ada riwayat debat</td></tr>
+                  <div>
+                    <label className="block text-[10px] text-[#7c8da6] mb-1">ENGINE MODE</label>
+                    <select
+                      value={deskMode}
+                      onChange={(e) => setDeskMode(e.target.value as "deterministic" | "byok")}
+                      className="w-full h-8 px-2 bg-[#06090e] border border-[#243042] text-xs text-[#e6edf3]"
+                    >
+                      <option value="deterministic">Deterministic (Free)</option>
+                      <option value="byok">BYOK LLM</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] text-[#7c8da6] mb-1">
+                      {deskMode === "byok" ? "PROVIDER" : "STRATEGY"}
+                    </label>
+                    {deskMode === "byok" ? (
+                      <select
+                        value={byokProvider}
+                        onChange={(e) => setByokProvider(e.target.value)}
+                        className="w-full h-8 px-2 bg-[#06090e] border border-[#243042] text-xs text-[#e6edf3]"
+                      >
+                        <option value="gemini">Gemini</option>
+                        <option value="openai">OpenAI</option>
+                        <option value="deepseek">DeepSeek</option>
+                        <option value="ollama">Ollama</option>
+                      </select>
                     ) : (
-                      debateHistory.map((d) => (
-                        <tr key={`${d.symbol}-${d.created_at}`} className="hover:bg-gray-50 dark:hover:bg-gray-800/50">
-                          <td className="pb-3 font-medium">{d.symbol}</td>
-                          <td className="pb-3">{d.stance}</td>
-                          <td className="text-center pb-3">{verdictBadge(d.verdict)}</td>
-                          <td className="pb-3 text-xs text-muted-foreground font-mono">{d.created_at}</td>
-                        </tr>
-                      ))
+                      <select
+                        value={strategyProfile}
+                        onChange={(e) => setStrategyProfile(e.target.value as any)}
+                        className="w-full h-8 px-2 bg-[#06090e] border border-[#243042] text-xs text-[#e6edf3]"
+                      >
+                        <option value="regime_filtered">regime_filtered</option>
+                        <option value="baseline_legacy">baseline_legacy</option>
+                        <option value="range_mean_reversion">range_mean_reversion</option>
+                      </select>
                     )}
-                  </tbody>
-                </table>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] text-[#7c8da6] mb-1">LEVERAGE</label>
+                    <select
+                      value={leverage}
+                      onChange={(e) => setLeverage(e.target.value)}
+                      className="w-full h-8 px-2 bg-[#06090e] border border-[#243042] text-xs text-[#e6edf3]"
+                    >
+                      <option value="2">2x</option>
+                      <option value="3">3x</option>
+                      <option value="5">5x</option>
+                      <option value="10">10x</option>
+                    </select>
+                  </div>
+                </div>
+                <Button onClick={runDebate} disabled={debateLoading} className="w-full">
+                  {debateLoading ? "RUNNING DEBATE PIPELINE…" : `RUN 2-STAGE AI DEBATE ON ${symbol}-PERP`}
+                </Button>
               </div>
-            </CardContent>
-          </Card>
+            </div>
+
+            {/* 3-Stage Output */}
+            {debateResult ? (
+              <div className="space-y-3 font-mono text-xs">
+                {/* Stage 1: Analyst */}
+                <div className="terminal-panel">
+                  <div className="terminal-panel-header px-3 py-1.5 flex items-center justify-between">
+                    <span>STAGE 1 — CRYPTO FUTURES ANALYST</span>
+                    <span className="text-cyan-300 font-bold">
+                      STANCE: {debateResult.analyst?.stance ?? "—"}
+                    </span>
+                  </div>
+                  <div className="p-3 space-y-2 text-[11px]">
+                    <p className="text-[#d8e1ec] leading-relaxed">
+                      {debateResult.analyst?.thesis || "Tidak ada tesis tertulis."}
+                    </p>
+                    {Array.isArray(debateResult.analyst?.key_drivers) &&
+                      debateResult.analyst.key_drivers.length > 0 && (
+                        <ul className="list-disc pl-4 space-y-0.5 text-[#9fb0c7]">
+                          {debateResult.analyst.key_drivers.map((drv: string, i: number) => (
+                            <li key={i}>{drv}</li>
+                          ))}
+                        </ul>
+                      )}
+                  </div>
+                </div>
+
+                {/* Stage 2: Bear Skeptic */}
+                <div className="terminal-panel">
+                  <div className="terminal-panel-header px-3 py-1.5 flex items-center justify-between">
+                    <span>STAGE 2 — ADVERSARIAL BEAR SKEPTIC</span>
+                    {verdictBadge(debateResult.verdict)}
+                  </div>
+                  <div className="p-3 space-y-2 text-[11px]">
+                    <p className="text-[#d8e1ec] leading-relaxed">
+                      {debateResult.skeptic?.thesis || debateResult.skeptic?.counter_thesis || "—"}
+                    </p>
+                    {Array.isArray(debateResult.skeptic?.risk_flags) &&
+                      debateResult.skeptic.risk_flags.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {debateResult.skeptic.risk_flags.map((flag: string, i: number) => (
+                            <span
+                              key={i}
+                              className="px-1.5 py-0.5 bg-amber-950/60 border border-amber-500/40 text-amber-300 text-[10px]"
+                            >
+                              {flag}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                  </div>
+                </div>
+
+                {/* Stage 3: Hardcoded RiskGate */}
+                <div className="terminal-panel">
+                  <div className="terminal-panel-header px-3 py-1.5 flex items-center justify-between">
+                    <span>STAGE 3 — PYTHON DETERMINISTIC RISKGATE</span>
+                    <span
+                      className={`px-1.5 py-0.5 text-[10px] font-bold ${
+                        debateResult.decision?.approved
+                          ? "bg-emerald-950/70 text-emerald-300 border border-emerald-500/40"
+                          : "bg-red-950/70 text-red-300 border border-red-500/40"
+                      }`}
+                    >
+                      {debateResult.decision?.approved ? "APPROVED (PAPER)" : "REJECTED"}
+                    </span>
+                  </div>
+                  <div className="p-3 space-y-2 text-[11px] tabular-nums">
+                    {debateResult.decision?.approved ? (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        <div className="p-2 bg-[#070a0f] border border-[#18202c]">
+                          <div className="text-[9px] text-[#7c8da6]">SIZE</div>
+                          <div className="text-cyan-300 font-bold">
+                            {Number(debateResult.decision.position_size_coins || 0).toFixed(4)} {debateResult.symbol}
+                          </div>
+                        </div>
+                        <div className="p-2 bg-[#070a0f] border border-[#18202c]">
+                          <div className="text-[9px] text-[#7c8da6]">LEVERAGE</div>
+                          <div className="text-[#e6edf3] font-bold">
+                            {Number(debateResult.decision.effective_leverage || 0).toFixed(1)}x
+                          </div>
+                        </div>
+                        <div className="p-2 bg-[#070a0f] border border-[#18202c]">
+                          <div className="text-[9px] text-[#7c8da6]">MARGIN REQ</div>
+                          <div className="text-[#e6edf3] font-bold">
+                            {fmtUsd(debateResult.decision.margin_required_usd)}
+                          </div>
+                        </div>
+                        <div className="p-2 bg-[#070a0f] border border-[#18202c]">
+                          <div className="text-[9px] text-[#7c8da6]">MAX RISK</div>
+                          <div className="text-amber-300 font-bold">
+                            {fmtUsd(debateResult.decision.actual_risk_usd)}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="p-2 bg-red-950/35 border border-red-500/40 text-red-300">
+                        {(debateResult.decision?.rejection_reasons || []).join(" · ") ||
+                          "Tidak ada trade proposal yang lolos aturan RiskGate."}
+                      </div>
+                    )}
+
+                    <div className="pt-1 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => setShowRawJson((v) => !v)}
+                        className="text-[10px] text-[#7c8da6] hover:text-amber-400 underline"
+                      >
+                        {showRawJson ? "Sembunyikan Raw Audit JSON" : "Lihat Raw Audit JSON"}
+                      </button>
+                    </div>
+                    {showRawJson && (
+                      <pre className="p-2.5 bg-[#05070a] border border-[#18202c] text-[10px] text-emerald-300 overflow-x-auto max-h-64">
+                        {JSON.stringify(debateResult, null, 2)}
+                      </pre>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="terminal-panel p-8 text-center font-mono text-xs text-[#7c8da6]">
+                Pilih simbol dan klik <span className="text-amber-400 font-bold">RUN DEBATE</span> untuk menjalankan pipeline
+                Analyst → Bear Skeptic → RiskGate terhadap snapshot pasar live terbaru.
+              </div>
+            )}
+          </section>
+
+          {/* Right 3 Columns: Live Market Context + 1-Click Paper Copilot */}
+          <aside className="xl:col-span-3 space-y-3">
+            {/* Live Context for Selected Symbol */}
+            <section className="terminal-panel">
+              <div className="terminal-panel-header px-3 py-1.5">
+                LIVE CONTEXT — {symbol}-PERP
+              </div>
+              <div className="p-3 font-mono text-[11px] tabular-nums space-y-1.5">
+                {mkt ? (
+                  <>
+                    <div className="flex justify-between">
+                      <span className="text-[#7c8da6]">Mark Price</span>
+                      <span className="text-cyan-300 font-bold">{fmtUsd(mkt.mark_price)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#7c8da6]">1h Regime</span>
+                      <span className="text-amber-400 font-bold uppercase">
+                        {(mkt.regime_1h || "N/A").replace("_", " ")}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#7c8da6]">1h ADX / ER</span>
+                      <span>
+                        {tf1h?.adx_14 !== undefined && tf1h?.adx_14 !== null ? tf1h.adx_14.toFixed(1) : "—"} /{" "}
+                        {tf1h?.efficiency_ratio_20 !== undefined && tf1h?.efficiency_ratio_20 !== null
+                          ? tf1h.efficiency_ratio_20.toFixed(2)
+                          : "—"}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#7c8da6]">Funding APR</span>
+                      <span>
+                        {(mkt.funding_rate_annualized_pct ?? mkt.funding_rate_hourly * 24 * 365 * 100).toFixed(1)}%
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#7c8da6]">L2 Imbalance</span>
+                      <span>
+                        {(mkt.imbalance_ratio ?? 0) >= 0 ? "+" : ""}
+                        {(mkt.imbalance_ratio ?? 0).toFixed(3)}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-[#697991]">Menunggu snapshot {symbol}…</div>
+                )}
+              </div>
+            </section>
+
+            {/* 1-Click Paper Copilot */}
+            <section className="terminal-panel">
+              <div className="terminal-panel-header px-3 py-1.5 flex items-center justify-between">
+                <span>1-CLICK PAPER COPILOT</span>
+                <span className="text-[10px] text-red-400">PAPER</span>
+              </div>
+              <div className="p-3 font-mono text-xs space-y-3 tabular-nums">
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setCopilotSide("LONG")}
+                    className={`py-1.5 font-bold border ${
+                      copilotSide === "LONG"
+                        ? "bg-emerald-600 text-white border-emerald-400"
+                        : "bg-[#0c1118] text-[#8b9bb4] border-[#243042]"
+                    }`}
+                  >
+                    LONG {symbol}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCopilotSide("SHORT")}
+                    className={`py-1.5 font-bold border ${
+                      copilotSide === "SHORT"
+                        ? "bg-red-600 text-white border-red-400"
+                        : "bg-[#0c1118] text-[#8b9bb4] border-[#243042]"
+                    }`}
+                  >
+                    SHORT {symbol}
+                  </button>
+                </div>
+
+                {ticketStatus && (
+                  <div
+                    className={`p-2 text-[11px] border ${
+                      ticketTone === "err"
+                        ? "border-red-500/50 bg-red-950/40 text-red-300"
+                        : ticketTone === "ok"
+                          ? "border-emerald-500/50 bg-emerald-950/40 text-emerald-300"
+                          : "border-cyan-500/50 bg-cyan-950/35 text-cyan-200"
+                    }`}
+                  >
+                    {ticketStatus}
+                  </div>
+                )}
+
+                <Button onClick={prepareTicket} disabled={ticketLoading} className="w-full">
+                  {ticketLoading ? "PREPARING…" : `PREPARE ${copilotSide} ${symbol}`}
+                </Button>
+
+                {ticket && (
+                  <div className="p-2.5 bg-[#0f131b] border border-amber-500/50 space-y-2 text-[11px]">
+                    <div className="flex justify-between text-amber-400 font-bold">
+                      <span>#{ticket.ticket_id.slice(0, 10)}</span>
+                      <span>TTL {ticket.ttl_seconds}s</span>
+                    </div>
+                    <div className="space-y-0.5 text-[#cbd5e1]">
+                      <div className="flex justify-between">
+                        <span className="text-[#7c8da6]">Mark</span>
+                        <span>{fmtUsd(ticket.prepared_mark_price)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-red-400">SL</span>
+                        <span className="text-red-300">{fmtUsd(ticket.stop_loss)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-emerald-400">TP</span>
+                        <span className="text-emerald-300">{fmtUsd(ticket.take_profit)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[#7c8da6]">Margin / Risk</span>
+                        <span>
+                          {fmtUsd(ticket.margin_required_usd)} / {fmtUsd(ticket.max_loss_usd)}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 pt-1">
+                      <Button size="sm" onClick={confirmTicket} disabled={ticketLoading}>
+                        CONFIRM
+                      </Button>
+                      <Button variant="outline" size="sm" onClick={cancelTicket} disabled={ticketLoading}>
+                        CANCEL
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </section>
+          </aside>
         </div>
       </main>
+
+      <StatusBar />
     </div>
   );
 }

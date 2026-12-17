@@ -1,195 +1,391 @@
 "use client";
 
-import { useEffect, useState, useCallback, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Navbar } from "@/components/navbar";
+import { StatusBar } from "@/components/status-bar";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { createChart, ColorType, type IChartApi, type ISeriesApi, type UTCTimestamp } from "lightweight-charts";
 import {
-  apiMarketsLatest,
-  apiMarketHistory,
+  createChart,
+  ColorType,
+  CrosshairMode,
+  type IChartApi,
+  type ISeriesApi,
+  type UTCTimestamp,
+} from "lightweight-charts";
+import {
+  apiMarketsOverview,
+  apiMarketCandles,
   apiPortfolio,
-  apiHealth,
   apiSetKillSwitch,
   apiClosePosition,
-  type MarketQuote,
-  type MarketHistoryPoint,
+  apiCopilotPrepare,
+  apiCopilotConfirm,
+  apiCopilotCancel,
+  type OverviewResponse,
+  type CandlesResponse,
   type PaperPosition,
+  type ClosedTrade,
+  type CopilotTicket,
 } from "@/lib/api";
 
 const SYMBOLS = ["BTC", "ETH", "SOL"] as const;
+const INTERVALS = ["15m", "1h", "4h"] as const;
+
+type SymbolKey = (typeof SYMBOLS)[number];
+type IntervalKey = (typeof INTERVALS)[number];
+
+function fmtUsd(val: number | null | undefined, digits = 2): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
+  return "$" + val.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+
+function fmtCompactUsd(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
+  const abs = Math.abs(val);
+  const sign = val < 0 ? "-" : "";
+  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`;
+  if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(1)}K`;
+  return `${sign}$${abs.toFixed(0)}`;
+}
 
 export default function TerminalPage() {
-  const [selectedSymbol, setSelectedSymbol] = useState<(typeof SYMBOLS)[number]>("BTC");
-  const [equity, setEquity] = useState<number | null>(null);
-  const [dailyPnL, setDailyPnL] = useState<number | null>(null);
-  const [killSwitch, setKillSwitch] = useState(false);
-  const [wsConnected, setWsConnected] = useState(false);
-  const [markets, setMarkets] = useState<MarketQuote[]>([]);
-  const [history, setHistory] = useState<MarketHistoryPoint[]>([]);
-  const [positions, setPositions] = useState<PaperPosition[]>([]);
-  const [apiReady, setApiReady] = useState(false);
-  const [statusMessage, setStatusMessage] = useState("");
-  const [marketError, setMarketError] = useState("");
-  const [portfolioError, setPortfolioError] = useState("");
+  const [selectedSymbol, setSelectedSymbol] = useState<SymbolKey>("BTC");
+  const [interval, setIntervalState] = useState<IntervalKey>("1h");
+  const [overview, setOverview] = useState<OverviewResponse | null>(null);
+  const [candleData, setCandleData] = useState<CandlesResponse | null>(null);
+  const [candleError, setCandleError] = useState("");
+  const [candleLoading, setCandleLoading] = useState(true);
 
+  const [equity, setEquity] = useState<number | null>(null);
+  const [netPnl, setNetPnl] = useState<number | null>(null);
+  const [killSwitch, setKillSwitch] = useState(false);
+  const [positions, setPositions] = useState<PaperPosition[]>([]);
+  const [closedTrades, setClosedTrades] = useState<ClosedTrade[]>([]);
+  const [portfolioError, setPortfolioError] = useState("");
+  const [wsConnected, setWsConnected] = useState(false);
+
+  // Quick 1-Click Paper Copilot state
+  const [orderSide, setOrderSide] = useState<"LONG" | "SHORT">("LONG");
+  const [orderLeverage, setOrderLeverage] = useState("3");
+  const [ticket, setTicket] = useState<CopilotTicket | null>(null);
+  const [ticketBusy, setTicketBusy] = useState(false);
+  const [statusMessage, setStatusMessage] = useState("");
+  const [statusTone, setStatusTone] = useState<"info" | "ok" | "err">("info");
+
+  // Bottom desk tab
+  const [bottomTab, setBottomTab] = useState<"positions" | "whales" | "trades">("positions");
+
+  // Chart refs (cleaned up strictly on unmount)
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
-  const seriesRef = useRef<ISeriesApi<"Area"> | null>(null);
+  const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const ema20SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const ema50SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
 
-  const loadMarkets = useCallback(async () => {
-    try {
-      const data = await apiMarketsLatest();
-      const rows = Object.values(data);
-      setMarkets(rows);
-      setMarketError(
-        rows.length === 0
-          ? "Belum ada snapshot pasar live di database — jalankan market ingestor."
-          : ""
-      );
-    } catch (err: any) {
-      setMarkets([]);
-      setMarketError(err?.detail || "Backend pasar belum dapat dihubungi.");
+  // Read optional ?symbol=BTC|ETH|SOL without useSearchParams prerender trap
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const sym = (params.get("symbol") || "").toUpperCase();
+    if (sym === "BTC" || sym === "ETH" || sym === "SOL") {
+      setSelectedSymbol(sym);
     }
   }, []);
 
-  const loadHistory = useCallback(async (sym: string) => {
+  const loadOverview = useCallback(async () => {
     try {
-      const pts = await apiMarketHistory(sym, 200);
-      setHistory(pts);
+      const data = await apiMarketsOverview();
+      setOverview(data);
     } catch {
-      setHistory([]);
+      // preserve last valid snapshot
+    }
+  }, []);
+
+  const loadCandles = useCallback(async (sym: SymbolKey, tf: IntervalKey) => {
+    setCandleLoading(true);
+    try {
+      const res = await apiMarketCandles(sym, tf, 120);
+      setCandleData(res);
+      setCandleError("");
+    } catch (err: any) {
+      setCandleData(null);
+      setCandleError(err?.detail || `Gagal memuat candle live untuk ${sym} (${tf}).`);
+    } finally {
+      setCandleLoading(false);
     }
   }, []);
 
   const loadPortfolio = useCallback(async () => {
     try {
       const data = await apiPortfolio();
-      setEquity(data.equity_usd ?? data.cash_balance);
+      const eq = data.equity_usd ?? data.cash_balance;
+      setEquity(eq);
+      setNetPnl(eq - data.initial_equity);
       setKillSwitch(data.kill_switch_active);
       setPositions(data.positions || []);
-      setDailyPnL((data.equity_usd ?? data.cash_balance) - data.initial_equity);
+      setClosedTrades(data.recent_trades || []);
       setPortfolioError("");
     } catch (err: any) {
       setPositions([]);
+      setClosedTrades([]);
       setPortfolioError(
         err?.status === 401
-          ? "Silakan login untuk melihat portofolio paper Anda."
+          ? "Login diperlukan untuk melihat portofolio paper & membuka tiket Copilot."
           : err?.detail || "Portofolio belum tersedia."
       );
     }
   }, []);
 
   useEffect(() => {
-    let mounted = true;
-    apiHealth()
-      .then((health) => {
-        if (mounted) setApiReady(health?.status === "ok");
-      })
-      .catch(() => {
-        if (mounted) setApiReady(false);
-      });
-    return () => {
-      mounted = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    loadMarkets();
+    loadOverview();
     loadPortfolio();
-  }, [loadMarkets, loadPortfolio]);
+    const id = setInterval(() => {
+      loadOverview();
+      loadPortfolio();
+    }, 15000);
+    return () => clearInterval(id);
+  }, [loadOverview, loadPortfolio]);
 
   useEffect(() => {
-    loadHistory(selectedSymbol);
-  }, [selectedSymbol, loadHistory]);
+    loadCandles(selectedSymbol, interval);
+    setTicket(null);
+  }, [selectedSymbol, interval, loadCandles]);
 
-  // WebSocket live fan-out from Redis Pub/Sub
+  // WebSocket live fan-out
   useEffect(() => {
     const base =
       process.env.NEXT_PUBLIC_WS_URL ||
-      (typeof window !== "undefined" ? window.location.origin.replace(/^http/, "ws").replace(":3000", ":8000") : "ws://localhost:8000");
+      (typeof window !== "undefined"
+        ? window.location.origin.replace(/^http/, "ws").replace(":3000", ":8000")
+        : "ws://127.0.0.1:8000");
     const wsUrl = base.replace(/\/+$/, "") + "/api/v1/ws/live";
     let ws: WebSocket | null = null;
     if (typeof window !== "undefined" && "WebSocket" in window) {
-      ws = new WebSocket(wsUrl);
-      ws.onopen = () => setWsConnected(true);
-      ws.onclose = () => setWsConnected(false);
-      ws.onerror = () => setWsConnected(false);
-      ws.onmessage = () => {
-        loadMarkets();
-        loadHistory(selectedSymbol);
-      };
+      try {
+        ws = new WebSocket(wsUrl);
+        ws.onopen = () => setWsConnected(true);
+        ws.onclose = () => setWsConnected(false);
+        ws.onerror = () => setWsConnected(false);
+        ws.onmessage = () => {
+          loadOverview();
+        };
+      } catch {
+        setWsConnected(false);
+      }
     }
     return () => {
       ws?.close();
       setWsConnected(false);
     };
-  }, [loadMarkets, loadHistory, selectedSymbol]);
+  }, [loadOverview]);
 
-  // Mount & cleanly dispose Lightweight Charts instance using refs (no stale closure leak)
+  // Initialize Lightweight Charts v4 (Candlestick + EMA-20 + EMA-50 + Volume)
   useEffect(() => {
     const container = chartContainerRef.current;
     if (!container) return;
+
     const chart = createChart(container, {
-      layout: { background: { type: ColorType.Solid, color: "#0f172a" }, textColor: "#cbd5e1" },
-      grid: { vertLines: { color: "#1e293b" }, horzLines: { color: "#1e293b" } },
-      width: container.clientWidth || 640,
-      height: 360,
-      timeScale: { timeVisible: true, secondsVisible: false },
+      layout: {
+        background: { type: ColorType.Solid, color: "#070a0f" },
+        textColor: "#8b9bb4",
+        fontFamily: "var(--font-mono), ui-monospace, monospace",
+        fontSize: 11,
+      },
+      grid: {
+        vertLines: { color: "#131924" },
+        horzLines: { color: "#131924" },
+      },
+      crosshair: {
+        mode: CrosshairMode.Normal,
+        vertLine: { color: "#f59e0b", width: 1, style: 2, labelBackgroundColor: "#1a2230" },
+        horzLine: { color: "#f59e0b", width: 1, style: 2, labelBackgroundColor: "#1a2230" },
+      },
+      rightPriceScale: {
+        borderColor: "#1e2633",
+        scaleMargins: { top: 0.08, bottom: 0.24 },
+      },
+      timeScale: {
+        borderColor: "#1e2633",
+        timeVisible: true,
+        secondsVisible: false,
+      },
+      width: container.clientWidth || 720,
+      height: 410,
     });
-    const areaSeries = chart.addAreaSeries({
-      lineColor: "#38bdf8",
-      topColor: "rgba(56, 189, 248, 0.35)",
-      bottomColor: "rgba(56, 189, 248, 0.02)",
+
+    const candleSeries = chart.addCandlestickSeries({
+      upColor: "#10b981",
+      downColor: "#ef4444",
+      borderUpColor: "#10b981",
+      borderDownColor: "#ef4444",
+      wickUpColor: "#10b981",
+      wickDownColor: "#ef4444",
     });
+
+    const ema20Series = chart.addLineSeries({
+      color: "#f59e0b",
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+
+    const ema50Series = chart.addLineSeries({
+      color: "#22d3ee",
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+
+    const volumeSeries = chart.addHistogramSeries({
+      priceFormat: { type: "volume" },
+      priceScaleId: "volume",
+    });
+    chart.priceScale("volume").applyOptions({
+      scaleMargins: { top: 0.8, bottom: 0 },
+    });
+
     chartRef.current = chart;
-    seriesRef.current = areaSeries;
+    candleSeriesRef.current = candleSeries;
+    ema20SeriesRef.current = ema20Series;
+    ema50SeriesRef.current = ema50Series;
+    volumeSeriesRef.current = volumeSeries;
 
     const handleResize = () => {
       if (chartContainerRef.current && chartRef.current) {
-        chartRef.current.applyOptions({ width: chartContainerRef.current.clientWidth || 640 });
+        chartRef.current.applyOptions({ width: chartContainerRef.current.clientWidth || 720 });
       }
     };
     window.addEventListener("resize", handleResize);
+
     return () => {
       window.removeEventListener("resize", handleResize);
       chart.remove();
       chartRef.current = null;
-      seriesRef.current = null;
+      candleSeriesRef.current = null;
+      ema20SeriesRef.current = null;
+      ema50SeriesRef.current = null;
+      volumeSeriesRef.current = null;
     };
   }, []);
 
-  // Push real DB market history into chart (ZERO hardcoded candles)
+  // Push real Hyperliquid OHLCV + EMA-20/50 + Volume into series (ZERO synthetic candles)
   useEffect(() => {
-    if (!seriesRef.current) return;
-    const dedup = new Map<number, number>();
-    for (const pt of history) {
-      const sec = Math.floor(pt.timestamp_ms / 1000);
-      if (Number.isFinite(sec) && Number.isFinite(pt.mark_price)) {
-        dedup.set(sec, pt.mark_price);
+    if (!candleSeriesRef.current || !ema20SeriesRef.current || !ema50SeriesRef.current || !volumeSeriesRef.current) {
+      return;
+    }
+    const raw = candleData?.candles || [];
+    if (raw.length === 0) {
+      candleSeriesRef.current.setData([]);
+      ema20SeriesRef.current.setData([]);
+      ema50SeriesRef.current.setData([]);
+      volumeSeriesRef.current.setData([]);
+      return;
+    }
+
+    const sorted = [...raw].sort((a, b) => a.time - b.time);
+    const seen = new Set<number>();
+    const candlesOut: Array<{ time: UTCTimestamp; open: number; high: number; low: number; close: number }> = [];
+    const ema20Out: Array<{ time: UTCTimestamp; value: number }> = [];
+    const ema50Out: Array<{ time: UTCTimestamp; value: number }> = [];
+    const volOut: Array<{ time: UTCTimestamp; value: number; color: string }> = [];
+
+    for (const c of sorted) {
+      if (seen.has(c.time)) continue;
+      seen.add(c.time);
+      const t = c.time as UTCTimestamp;
+      candlesOut.push({ time: t, open: c.open, high: c.high, low: c.low, close: c.close });
+      if (c.ema_20 !== null && Number.isFinite(c.ema_20)) {
+        ema20Out.push({ time: t, value: c.ema_20 });
       }
+      if (c.ema_50 !== null && Number.isFinite(c.ema_50)) {
+        ema50Out.push({ time: t, value: c.ema_50 });
+      }
+      volOut.push({
+        time: t,
+        value: c.volume,
+        color: c.close >= c.open ? "rgba(16, 185, 129, 0.32)" : "rgba(239, 68, 68, 0.32)",
+      });
     }
-    const points = Array.from(dedup.entries())
-      .sort((a, b) => a[0] - b[0])
-      .map(([sec, val]) => ({ time: sec as UTCTimestamp, value: val }));
-    seriesRef.current.setData(points);
-    if (points.length > 0) {
-      chartRef.current?.timeScale().fitContent();
-    }
-  }, [history]);
+
+    candleSeriesRef.current.setData(candlesOut);
+    ema20SeriesRef.current.setData(ema20Out);
+    ema50SeriesRef.current.setData(ema50Out);
+    volumeSeriesRef.current.setData(volOut);
+    chartRef.current?.timeScale().fitContent();
+  }, [candleData]);
 
   const handleToggleKillSwitch = async () => {
     setStatusMessage("");
     try {
       const res = await apiSetKillSwitch(!killSwitch);
       setKillSwitch(res.kill_switch_active);
+      setStatusTone(res.kill_switch_active ? "err" : "ok");
       setStatusMessage(
         res.kill_switch_active
-          ? "Kill-Switch diaktifkan di server — tiket baru diblokir."
+          ? "KILL-SWITCH AKTIF — seluruh tiket order baru diblokir di server."
           : "Kill-Switch dinonaktifkan."
       );
     } catch (err: any) {
+      setStatusTone("err");
       setStatusMessage(err?.detail || "Gagal mengubah Kill-Switch (pastikan sudah login).");
+    }
+  };
+
+  const handlePrepareTicket = async () => {
+    setTicketBusy(true);
+    setStatusMessage("");
+    setTicket(null);
+    try {
+      const lev = Math.max(1, Math.min(10, parseFloat(orderLeverage) || 3));
+      const res = await apiCopilotPrepare({ symbol: selectedSymbol, side: orderSide, leverage: lev });
+      setTicket(res);
+      setStatusTone("info");
+      setStatusMessage(`Tiket ${res.ticket_id} disiapkan (TTL ${res.ttl_seconds}d, drift guard 30 bps).`);
+    } catch (err: any) {
+      setStatusTone("err");
+      setStatusMessage(err?.detail || "Gagal menyiapkan tiket Paper Copilot (pastikan login).");
+    } finally {
+      setTicketBusy(false);
+    }
+  };
+
+  const handleConfirmTicket = async () => {
+    if (!ticket) return;
+    setTicketBusy(true);
+    try {
+      const res = await apiCopilotConfirm({
+        ticket_id: ticket.ticket_id,
+        confirm_token: ticket.confirm_token,
+      });
+      setTicket(null);
+      setStatusTone("ok");
+      setStatusMessage(
+        `PAPER FILLED: ${res.side} ${res.symbol} @ ${fmtUsd(res.entry_price)} (drift ${res.drift_bps} bps).`
+      );
+      await loadPortfolio();
+    } catch (err: any) {
+      setStatusTone("err");
+      setStatusMessage(err?.detail || "Konfirmasi tiket ditolak server.");
+    } finally {
+      setTicketBusy(false);
+    }
+  };
+
+  const handleCancelTicket = async () => {
+    if (!ticket) return;
+    setTicketBusy(true);
+    try {
+      await apiCopilotCancel({ ticket_id: ticket.ticket_id, confirm_token: ticket.confirm_token });
+      setTicket(null);
+      setStatusTone("info");
+      setStatusMessage("Tiket dibatalkan.");
+    } catch (err: any) {
+      setStatusTone("err");
+      setStatusMessage(err?.detail || "Gagal membatalkan tiket.");
+    } finally {
+      setTicketBusy(false);
     }
   };
 
@@ -197,210 +393,558 @@ export default function TerminalPage() {
     setStatusMessage("");
     try {
       const res = await apiClosePosition(positionId);
+      setStatusTone("ok");
       setStatusMessage(
-        `Posisi ${res.symbol} ditutup (paper). Realized PnL: $${Number(res.realized_pnl_usd).toFixed(2)}.`
+        `Posisi ${res.symbol} ditutup (paper). Realized PnL: ${
+          Number(res.realized_pnl_usd) >= 0 ? "+" : ""
+        }${fmtUsd(Number(res.realized_pnl_usd))}.`
       );
       await loadPortfolio();
     } catch (err: any) {
+      setStatusTone("err");
       setStatusMessage(err?.detail || "Gagal menutup posisi paper.");
     }
   };
 
-  const regimeBadge = (regime: string | null | undefined) => {
-    const colors: Record<string, string> = {
-      trending: "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400",
-      ranging: "bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400",
-      volatile_chop: "bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-400",
-    };
-    return (
-      <span className={`text-xs font-medium px-2 py-1 rounded-full ${colors[regime || ""] || "bg-gray-100 text-gray-700"}`}>
-        {regime ? regime.replace("_", " ").toUpperCase() : "N/A"}
-      </span>
-    );
-  };
+  const activeMarket = overview?.markets?.[selectedSymbol];
+  const ob = activeMarket?.orderbook;
+  const ind = candleData?.indicators || activeMarket?.timeframes?.[interval];
+  const apr = activeMarket
+    ? activeMarket.funding_rate_annualized_pct ?? activeMarket.funding_rate_hourly * 24 * 365 * 100
+    : null;
+
+  const bidDepth = ob?.bid_depth_usd ?? 0;
+  const askDepth = ob?.ask_depth_usd ?? 0;
+  const totalDepth = bidDepth + askDepth;
+  const bidPct = totalDepth > 0 ? (bidDepth / totalDepth) * 100 : 50;
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900 text-gray-900 dark:text-gray-100">
+    <div className="min-h-screen flex flex-col bg-[#05070a] text-[#e6edf3]">
       <Navbar />
 
-      {/* Top Status Bar */}
-      <div className="border-b border-gray-200 dark:border-gray-700 bg-gray-900 dark:bg-gray-950 p-4 text-gray-100">
-        <div className="max-w-7xl mx-auto flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-6 text-sm">
-            <div className="flex items-center gap-2">
-              <span className={`w-2 h-2 rounded-full ${wsConnected ? "bg-green-500 animate-pulse" : "bg-gray-400"}`}></span>
-              <span className={wsConnected ? "text-green-400" : "text-gray-400"}>
-                Live WS: {wsConnected ? "Terhubung" : "Terputus"}
-              </span>
+      <main className="flex-1 p-3 space-y-3 max-w-[1680px] w-full mx-auto">
+        {/* Top Pair + Metrics + Account Strip */}
+        <div className="terminal-panel px-3 py-2 flex flex-wrap items-center justify-between gap-3 font-mono text-xs tabular-nums">
+          <div className="flex flex-wrap items-center gap-3">
+            {/* Symbol Switcher */}
+            <div className="flex items-center border border-[#243042] bg-[#06090e]">
+              {SYMBOLS.map((sym) => (
+                <button
+                  key={sym}
+                  type="button"
+                  onClick={() => setSelectedSymbol(sym)}
+                  className={`px-2.5 py-1 text-xs font-bold tracking-wider transition-colors ${
+                    selectedSymbol === sym
+                      ? "bg-amber-500 text-[#05070a]"
+                      : "text-[#9fb0c7] hover:bg-[#141c29] hover:text-[#e6edf3]"
+                  }`}
+                >
+                  {sym}-PERP
+                </button>
+              ))}
             </div>
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-900/30 text-red-400 border border-red-500/40 text-xs font-bold uppercase tracking-wider">
-              PAPER ONLY
-            </span>
-            <span className="flex items-center gap-2">
-              <span className="font-semibold">Ekuitas</span>
-              <span className="font-mono">{equity !== null ? `$${equity.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "—"}</span>
-            </span>
-            <span className={`flex items-center gap-2 ${(dailyPnL ?? 0) >= 0 ? "text-green-400" : "text-red-400"}`}>
-              <span className="font-semibold">PnL Net</span>
-              <span className="font-mono">
-                {dailyPnL !== null
-                  ? `${dailyPnL >= 0 ? "+" : ""}$${dailyPnL.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-                  : "—"}
-              </span>
-            </span>
-            {apiReady ? (
-              <Button variant={killSwitch ? "destructive" : "outline"} size="sm" onClick={handleToggleKillSwitch}>
-                {killSwitch ? "Kill-Switch AKTIF" : "Aktifkan Kill-Switch"}
-              </Button>
-            ) : (
-              <span className="text-xs text-gray-400">Menunggu backend...</span>
-            )}
+
+            {/* Interval Switcher */}
+            <div className="flex items-center border border-[#243042] bg-[#06090e]">
+              {INTERVALS.map((tf) => (
+                <button
+                  key={tf}
+                  type="button"
+                  onClick={() => setIntervalState(tf)}
+                  className={`px-2 py-1 text-[11px] font-bold uppercase transition-colors ${
+                    interval === tf
+                      ? "bg-cyan-500/20 text-cyan-300 border-b-2 border-cyan-400"
+                      : "text-[#7c8da6] hover:text-[#e6edf3]"
+                  }`}
+                >
+                  {tf}
+                </button>
+              ))}
+            </div>
+
+            {/* Live Stats */}
+            <div className="flex flex-wrap items-center gap-4 pl-1">
+              <div>
+                <div className="text-[9px] text-[#7c8da6]">MARK PRICE</div>
+                <div className="text-sm font-bold text-cyan-300">
+                  {fmtUsd(activeMarket?.mark_price, (activeMarket?.mark_price ?? 0) >= 1000 ? 2 : 3)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[9px] text-[#7c8da6]">FUNDING APR</div>
+                <div className={`font-bold ${(apr ?? 0) >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+                  {apr !== null ? `${apr >= 0 ? "+" : ""}${apr.toFixed(1)}%` : "—"}
+                </div>
+              </div>
+              <div className="hidden md:block">
+                <div className="text-[9px] text-[#7c8da6]">OPEN INTEREST</div>
+                <div className="text-[#e6edf3] font-semibold">
+                  {fmtCompactUsd(activeMarket?.open_interest_usd)}
+                </div>
+              </div>
+              <div className="hidden lg:block">
+                <div className="text-[9px] text-[#7c8da6]">ADX-14 / ER-20</div>
+                <div className="text-[#e6edf3]">
+                  {ind?.adx_14 !== null && ind?.adx_14 !== undefined ? ind.adx_14.toFixed(1) : "—"} /{" "}
+                  {ind?.efficiency_ratio_20 !== null && ind?.efficiency_ratio_20 !== undefined
+                    ? ind.efficiency_ratio_20.toFixed(2)
+                    : "—"}
+                </div>
+              </div>
+              <div className="hidden lg:block">
+                <div className="text-[9px] text-[#7c8da6]">REGIME ({interval.toUpperCase()})</div>
+                <div className="text-amber-400 font-bold uppercase">
+                  {(ind?.regime || activeMarket?.regime_1h || "N/A").replace("_", " ")}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Account Equity & High-Contrast Kill-Switch */}
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="text-right">
+              <div className="text-[9px] text-[#7c8da6]">PAPER EQUITY</div>
+              <div className="font-bold text-[#e6edf3]">{equity !== null ? fmtUsd(equity) : "—"}</div>
+            </div>
+            <div className="text-right">
+              <div className="text-[9px] text-[#7c8da6]">NET PNL</div>
+              <div className={`font-bold ${(netPnl ?? 0) >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+                {netPnl !== null ? `${netPnl >= 0 ? "+" : ""}${fmtUsd(netPnl)}` : "—"}
+              </div>
+            </div>
+            <Button
+              variant={killSwitch ? "destructive" : "outline"}
+              size="sm"
+              onClick={handleToggleKillSwitch}
+              className={
+                killSwitch
+                  ? "bg-red-600 text-white border-red-400"
+                  : "border-red-500/60 bg-[#1a0d10] text-red-300 hover:bg-red-950/80 hover:text-red-100"
+              }
+            >
+              {killSwitch ? "KILL-SWITCH AKTIF" : "AKTIFKAN KILL-SWITCH"}
+            </Button>
           </div>
         </div>
-      </div>
 
-      <div className="max-w-7xl mx-auto p-6 space-y-6">
         {statusMessage && (
-          <div className="p-3 rounded-md border border-blue-200 bg-blue-50 text-blue-900 text-sm">
+          <div
+            className={`px-3 py-2 font-mono text-xs border ${
+              statusTone === "err"
+                ? "border-red-500/50 bg-red-950/40 text-red-300"
+                : statusTone === "ok"
+                  ? "border-emerald-500/50 bg-emerald-950/40 text-emerald-300"
+                  : "border-cyan-500/50 bg-cyan-950/35 text-cyan-200"
+            }`}
+          >
             {statusMessage}
           </div>
         )}
 
-        {/* Chart + Positions */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2">
-            <Card>
-              <CardHeader>
-                <div className="flex items-center justify-between">
-                  <CardTitle>{selectedSymbol}/USD Perp — Riwayat Harga DB Nyata</CardTitle>
-                  <div className="flex gap-2">
-                    {SYMBOLS.map((sym) => (
-                      <Button
-                        key={sym}
-                        variant={selectedSymbol === sym ? "default" : "outline"}
-                        size="sm"
-                        onClick={() => setSelectedSymbol(sym)}
+        {/* Primary 12-Col Terminal Workspace */}
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
+          {/* Left 8 Columns: Real Hyperliquid OHLC Candlestick Chart */}
+          <section className="xl:col-span-8 terminal-panel flex flex-col">
+            <div className="terminal-panel-header px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-3">
+                <span>
+                  {selectedSymbol}/USD PERP — {interval.toUpperCase()} OHLCV
+                </span>
+                <span className="text-[10px] font-normal text-amber-300">
+                  ● EMA20:{" "}
+                  {ind?.ema_20 !== null && ind?.ema_20 !== undefined ? fmtUsd(ind.ema_20) : "—"}
+                </span>
+                <span className="text-[10px] font-normal text-cyan-300">
+                  ● EMA50:{" "}
+                  {ind?.ema_50 !== null && ind?.ema_50 !== undefined ? fmtUsd(ind.ema_50) : "—"}
+                </span>
+                <span className="hidden sm:inline text-[10px] font-normal text-[#8b9bb4]">
+                  ATR14%: {ind?.atr_pct !== null && ind?.atr_pct !== undefined ? `${ind.atr_pct.toFixed(2)}%` : "—"}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 text-[10px] font-normal text-[#8b9bb4]">
+                {candleData && (
+                  <span>
+                    {candleData.candles.length} BARS {candleData.cached ? "(30s CACHE)" : "(LIVE)"}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => loadCandles(selectedSymbol, interval)}
+                  className="px-1.5 py-0.5 border border-[#243042] hover:border-amber-500 text-[#cbd5e1]"
+                >
+                  RELOAD
+                </button>
+              </div>
+            </div>
+            <div className="relative p-2 bg-[#070a0f]">
+              <div ref={chartContainerRef} className="w-full h-[410px]" />
+              {candleLoading && !candleData && (
+                <div className="absolute inset-0 flex items-center justify-center bg-[#070a0f]/80 font-mono text-xs text-amber-400">
+                  Memuat candle live Hyperliquid ({selectedSymbol} {interval})…
+                </div>
+              )}
+              {candleError && (
+                <div className="mt-2 p-2 border border-red-500/40 bg-red-950/30 font-mono text-xs text-red-300">
+                  {candleError} (Zero synthetic candles ditampilkan.)
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Right 4 Columns: L2 Orderbook Depth + 1-Click Paper Copilot Ticket */}
+          <div className="xl:col-span-4 space-y-3">
+            {/* L2 Orderbook Microstructure */}
+            <section className="terminal-panel">
+              <div className="terminal-panel-header px-3 py-1.5 flex items-center justify-between">
+                <span>L2 ORDERBOOK MICROSTRUCTURE</span>
+                <span className="text-[10px] text-[#8b9bb4]">
+                  SPREAD {ob ? `${ob.spread_bps.toFixed(2)} BPS` : "—"}
+                </span>
+              </div>
+              <div className="p-3 font-mono text-xs tabular-nums space-y-2.5">
+                {ob ? (
+                  <>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="p-2 bg-emerald-950/25 border border-emerald-500/30">
+                        <div className="text-[10px] text-emerald-400/80">BEST BID</div>
+                        <div className="text-sm font-bold text-emerald-300">
+                          {fmtUsd(ob.best_bid, ob.best_bid >= 1000 ? 2 : 3)}
+                        </div>
+                        <div className="text-[10px] text-[#8b9bb4] mt-0.5">
+                          Depth: {fmtCompactUsd(ob.bid_depth_usd)}
+                        </div>
+                      </div>
+                      <div className="p-2 bg-red-950/25 border border-red-500/30">
+                        <div className="text-[10px] text-red-400/80">BEST ASK</div>
+                        <div className="text-sm font-bold text-red-300">
+                          {fmtUsd(ob.best_ask, ob.best_ask >= 1000 ? 2 : 3)}
+                        </div>
+                        <div className="text-[10px] text-[#8b9bb4] mt-0.5">
+                          Depth: {fmtCompactUsd(ob.ask_depth_usd)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Visual Bid/Ask Depth Imbalance Bar */}
+                    <div>
+                      <div className="flex justify-between text-[10px] mb-1">
+                        <span className="text-emerald-400">BID {bidPct.toFixed(1)}%</span>
+                        <span className="text-[#8b9bb4]">
+                          IMB {ob.imbalance_ratio >= 0 ? "+" : ""}
+                          {ob.imbalance_ratio.toFixed(3)}
+                        </span>
+                        <span className="text-red-400">ASK {(100 - bidPct).toFixed(1)}%</span>
+                      </div>
+                      <div className="h-2.5 w-full bg-red-500/40 overflow-hidden flex border border-[#1e2633]">
+                        <div
+                          className="h-full bg-emerald-500/80 transition-all"
+                          style={{ width: `${Math.max(4, Math.min(96, bidPct))}%` }}
+                        />
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div className="py-4 text-center text-[#697991]">
+                    Snapshot orderbook L2 {selectedSymbol} belum tersedia.
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* 1-Click Paper Copilot Order Ticket */}
+            <section className="terminal-panel">
+              <div className="terminal-panel-header px-3 py-1.5 flex items-center justify-between">
+                <span>1-CLICK PAPER COPILOT TICKET</span>
+                <span className="text-[10px] text-red-400">PAPER ONLY</span>
+              </div>
+              <div className="p-3 font-mono text-xs space-y-3 tabular-nums">
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setOrderSide("LONG")}
+                    className={`py-1.5 text-xs font-bold border transition-colors ${
+                      orderSide === "LONG"
+                        ? "bg-emerald-600 text-white border-emerald-400"
+                        : "bg-[#0d131c] text-[#8b9bb4] border-[#243042] hover:text-emerald-300"
+                    }`}
+                  >
+                    LONG {selectedSymbol}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOrderSide("SHORT")}
+                    className={`py-1.5 text-xs font-bold border transition-colors ${
+                      orderSide === "SHORT"
+                        ? "bg-red-600 text-white border-red-400"
+                        : "bg-[#0d131c] text-[#8b9bb4] border-[#243042] hover:text-red-300"
+                    }`}
+                  >
+                    SHORT {selectedSymbol}
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[10px] text-[#8b9bb4] uppercase">LEVERAGE (1X–10X)</label>
+                  <div className="flex items-center gap-1">
+                    {["2", "3", "5", "10"].map((lv) => (
+                      <button
+                        key={lv}
+                        type="button"
+                        onClick={() => setOrderLeverage(lv)}
+                        className={`px-2 py-0.5 text-[11px] border ${
+                          orderLeverage === lv
+                            ? "bg-amber-500 text-[#05070a] border-amber-400 font-bold"
+                            : "bg-[#0c1118] text-[#9fb0c7] border-[#243042]"
+                        }`}
                       >
-                        {sym}
-                      </Button>
+                        {lv}x
+                      </button>
                     ))}
                   </div>
                 </div>
-              </CardHeader>
-              <CardContent>
-                <div ref={chartContainerRef} className="h-[360px] w-full rounded overflow-hidden" />
-                {history.length === 0 && (
-                  <p className="mt-2 text-xs text-muted-foreground">
-                    Belum ada riwayat harga untuk {selectedSymbol} di database (jalur chart tidak memakai data sintetis; jalankan market ingestor).
-                  </p>
-                )}
-              </CardContent>
-            </Card>
-          </div>
 
-          <div className="lg:col-span-1">
-            <Card>
-              <CardHeader>
-                <CardTitle>Posisi Terbuka (Paper)</CardTitle>
-              </CardHeader>
-              <CardContent>
-                {portfolioError ? (
-                  <p className="text-sm text-muted-foreground text-center py-4">{portfolioError}</p>
-                ) : positions.length === 0 ? (
-                  <p className="text-sm text-muted-foreground text-center py-4">Tidak ada posisi terbuka</p>
-                ) : (
-                  <div className="space-y-3">
-                    {positions.map((pos) => (
-                      <div key={pos.id} className="p-3 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50">
-                        <div className="flex justify-between items-center mb-1">
-                          <span className="font-medium">{pos.symbol}</span>
-                          <span className={`text-xs font-bold ${pos.side === "LONG" ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}`}>
-                            {pos.side}
-                          </span>
-                        </div>
-                        <div className="text-xs text-muted-foreground space-y-1">
-                          <div className="flex justify-between">
-                            <span>Ukuran</span>
-                            <span className="font-mono">{pos.size_coins.toFixed(4)} {pos.symbol}</span>
-                          </div>
-                          <div className="flex justify-between">
-                            <span>Entry</span>
-                            <span className="font-mono">${pos.entry_price.toLocaleString()}</span>
-                          </div>
-                          <div className={`flex justify-between ${pos.unrealized_pnl_usd >= 0 ? "text-green-600" : "text-red-600"}`}>
-                            <span>Unrealized PnL</span>
-                            <span className="font-mono">${pos.unrealized_pnl_usd.toFixed(2)}</span>
-                          </div>
-                          <div className="flex justify-between">
-                            <span>Margin</span>
-                            <span className="font-mono">${pos.margin_locked_usd.toFixed(2)}</span>
-                          </div>
-                        </div>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="mt-3 w-full"
-                          onClick={() => handleClosePosition(pos.id)}
-                        >
-                          Tutup Posisi (Paper)
-                        </Button>
+                <Button
+                  onClick={handlePrepareTicket}
+                  disabled={ticketBusy || killSwitch}
+                  className="w-full"
+                >
+                  {ticketBusy ? "EVALUATING RISKGATE…" : `SIAPKAN TIKET ${orderSide} ${selectedSymbol}`}
+                </Button>
+
+                {ticket && (
+                  <div className="p-2.5 bg-[#0f131b] border border-amber-500/50 space-y-2 text-[11px]">
+                    <div className="flex items-center justify-between text-amber-400 font-bold">
+                      <span>TICKET {ticket.ticket_id.slice(0, 12)}</span>
+                      <span>TTL {ticket.ttl_seconds}s</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[#cbd5e1]">
+                      <div className="flex justify-between">
+                        <span className="text-[#7c8da6]">Mark</span>
+                        <span>{fmtUsd(ticket.prepared_mark_price)}</span>
                       </div>
-                    ))}
+                      <div className="flex justify-between">
+                        <span className="text-[#7c8da6]">Size</span>
+                        <span>
+                          {ticket.position_size_coins?.toFixed(4)} {ticket.symbol}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-red-400">Stop Loss</span>
+                        <span className="text-red-300">{fmtUsd(ticket.stop_loss)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-emerald-400">Take Profit</span>
+                        <span className="text-emerald-300">{fmtUsd(ticket.take_profit)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[#7c8da6]">Margin</span>
+                        <span>{fmtUsd(ticket.margin_required_usd)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[#7c8da6]">Max Risk</span>
+                        <span className="text-amber-300">{fmtUsd(ticket.max_loss_usd)}</span>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <Button size="sm" onClick={handleConfirmTicket} disabled={ticketBusy}>
+                        KONFIRMASI PAPER
+                      </Button>
+                      <Button variant="outline" size="sm" onClick={handleCancelTicket} disabled={ticketBusy}>
+                        BATALKAN
+                      </Button>
+                    </div>
                   </div>
                 )}
-              </CardContent>
-            </Card>
+
+                <p className="text-[10px] text-[#697991] leading-snug">
+                  SL/TP otomatis berbasis 2.2× ATR-14 &amp; R:R ≥ 2.8, dikunci RiskGate (risk ≤ 2%, drift ≤ 30 bps).
+                </p>
+              </div>
+            </section>
           </div>
         </div>
 
-        {/* Market Data Table */}
-        <Card>
-          <CardHeader>
-            <CardTitle>Data Pasar Langsung (Shared Ingestor)</CardTitle>
-          </CardHeader>
-          <CardContent>
-            {marketError && (
-              <div className="mb-3 p-3 rounded-md border border-orange-200 bg-orange-50 text-orange-800 text-sm">
-                {marketError}
-              </div>
+        {/* Bottom Tabbed Blotter: Open Positions | Whale Radar | Closed Trades */}
+        <section className="terminal-panel">
+          <div className="flex items-center justify-between border-b border-[#1e2633] bg-[#0f141c] font-mono">
+            <div className="flex items-center">
+              {(
+                [
+                  { id: "positions", label: `OPEN POSITIONS (${positions.length})` },
+                  { id: "whales", label: `WHALE RADAR (${overview?.whales?.length ?? 0})` },
+                  { id: "trades", label: `CLOSED TRADES (${closedTrades.length})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setBottomTab(tab.id)}
+                  className={`px-3.5 py-2 text-[11px] font-bold tracking-wider border-r border-[#18202c] ${
+                    bottomTab === tab.id
+                      ? "bg-[#0a0d12] text-amber-400 border-t-2 border-t-amber-500"
+                      : "text-[#8b9bb4] hover:text-[#e6edf3]"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            {portfolioError && (
+              <span className="px-3 text-[10px] text-amber-400 hidden sm:inline">{portfolioError}</span>
             )}
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
+          </div>
+
+          <div className="overflow-x-auto font-mono text-xs tabular-nums">
+            {bottomTab === "positions" && (
+              <table className="w-full">
                 <thead>
-                  <tr className="border-b border-gray-200 dark:border-gray-700">
-                    <th className="text-left pb-3 text-gray-500 dark:text-gray-400 font-medium">Simbol</th>
-                    <th className="text-right pb-3 text-gray-500 dark:text-gray-400 font-medium">Harga Mark</th>
-                    <th className="text-right pb-3 text-gray-500 dark:text-gray-400 font-medium">Funding/h</th>
-                    <th className="text-right pb-3 text-gray-500 dark:text-gray-400 font-medium">OI (USD)</th>
-                    <th className="text-right pb-3 text-gray-500 dark:text-gray-400 font-medium">Imbalance</th>
-                    <th className="text-left pb-3 text-gray-500 dark:text-gray-400 font-medium">Rezim 1h</th>
+                  <tr className="border-b border-[#18202c] text-[10px] text-[#7c8da6] bg-[#080b10]">
+                    <th className="text-left px-3 py-1.5">SYMBOL</th>
+                    <th className="text-left px-2 py-1.5">SIDE</th>
+                    <th className="text-right px-2 py-1.5">SIZE</th>
+                    <th className="text-right px-2 py-1.5">ENTRY</th>
+                    <th className="text-right px-2 py-1.5">STOP LOSS</th>
+                    <th className="text-right px-2 py-1.5">TAKE PROFIT</th>
+                    <th className="text-right px-2 py-1.5">MARGIN</th>
+                    <th className="text-right px-2 py-1.5">UNREALIZED PNL</th>
+                    <th className="text-right px-3 py-1.5">ACTION</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
-                  {markets.length === 0 ? (
+                <tbody className="divide-y divide-[#141a24]">
+                  {positions.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-4 text-center text-sm text-muted-foreground">
-                        Tidak ada snapshot pasar (tidak ada data dummy yang ditampilkan).
+                      <td colSpan={9} className="px-3 py-5 text-center text-[#697991]">
+                        {portfolioError || "Tidak ada posisi paper terbuka."}
                       </td>
                     </tr>
                   ) : (
-                    markets.map((m) => (
-                      <tr key={m.symbol} className="hover:bg-gray-50 dark:hover:bg-gray-800/50">
-                        <td className="py-3 font-medium">{m.symbol}</td>
-                        <td className="text-right py-3 font-mono">${m.mark_price.toLocaleString(undefined, { minimumFractionDigits: 2 })}</td>
-                        <td className="text-right py-3 font-mono">{m.funding_rate_hourly.toFixed(6)}</td>
-                        <td className="text-right py-3 font-mono">${m.open_interest_usd.toLocaleString()}</td>
-                        <td className="text-right py-3 font-mono">{m.imbalance_ratio?.toFixed(2) ?? "—"}</td>
-                        <td className="py-3">{regimeBadge(m.regime_1h)}</td>
+                    positions.map((pos) => (
+                      <tr key={pos.id} className="hover:bg-[#111722]">
+                        <td className="px-3 py-2 font-bold text-amber-400">{pos.symbol}-PERP</td>
+                        <td
+                          className={`px-2 py-2 font-bold ${
+                            pos.side === "LONG" ? "text-emerald-400" : "text-red-400"
+                          }`}
+                        >
+                          {pos.side}
+                        </td>
+                        <td className="px-2 py-2 text-right">
+                          {pos.size_coins.toFixed(4)} {pos.symbol}
+                        </td>
+                        <td className="px-2 py-2 text-right">{fmtUsd(pos.entry_price)}</td>
+                        <td className="px-2 py-2 text-right text-red-300">{fmtUsd(pos.stop_loss)}</td>
+                        <td className="px-2 py-2 text-right text-emerald-300">{fmtUsd(pos.take_profit)}</td>
+                        <td className="px-2 py-2 text-right">{fmtUsd(pos.margin_locked_usd)}</td>
+                        <td
+                          className={`px-2 py-2 text-right font-bold ${
+                            pos.unrealized_pnl_usd >= 0 ? "text-emerald-400" : "text-red-400"
+                          }`}
+                        >
+                          {pos.unrealized_pnl_usd >= 0 ? "+" : ""}
+                          {fmtUsd(pos.unrealized_pnl_usd)}
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <Button variant="outline" size="sm" onClick={() => handleClosePosition(pos.id)}>
+                            CLOSE
+                          </Button>
+                        </td>
                       </tr>
                     ))
                   )}
                 </tbody>
               </table>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
+            )}
+
+            {bottomTab === "whales" && (
+              <table className="w-full">
+                <thead>
+                  <tr className="border-b border-[#18202c] text-[10px] text-[#7c8da6] bg-[#080b10]">
+                    <th className="text-left px-3 py-1.5">LABEL</th>
+                    <th className="text-left px-2 py-1.5">TYPE</th>
+                    <th className="text-right px-2 py-1.5">ACCOUNT VALUE</th>
+                    <th className="text-right px-2 py-1.5">NOTIONAL</th>
+                    <th className="text-right px-2 py-1.5">UW LONG</th>
+                    <th className="text-right px-2 py-1.5">UW SHORT</th>
+                    <th className="text-center px-3 py-1.5">SIGNAL QUALITY</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#141a24]">
+                  {(overview?.whales || []).length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-3 py-5 text-center text-[#697991]">
+                        Belum ada snapshot whale di database.
+                      </td>
+                    </tr>
+                  ) : (
+                    (overview?.whales || []).map((w) => (
+                      <tr key={w.address} className="hover:bg-[#111722]">
+                        <td className="px-3 py-2 font-semibold">{w.label}</td>
+                        <td className="px-2 py-2 text-[11px] text-[#9fb0c7] uppercase">
+                          {w.wallet_type.replace("_", " ")}
+                        </td>
+                        <td className="px-2 py-2 text-right text-cyan-300">
+                          {fmtCompactUsd(w.account_value_usd)}
+                        </td>
+                        <td className="px-2 py-2 text-right">{fmtCompactUsd(w.total_notional_usd)}</td>
+                        <td className="px-2 py-2 text-right">{w.underwater_long_pct.toFixed(0)}%</td>
+                        <td className="px-2 py-2 text-right">{w.underwater_short_pct.toFixed(0)}%</td>
+                        <td className="px-3 py-2 text-center uppercase text-amber-300">{w.signal_quality}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            )}
+
+            {bottomTab === "trades" && (
+              <table className="w-full">
+                <thead>
+                  <tr className="border-b border-[#18202c] text-[10px] text-[#7c8da6] bg-[#080b10]">
+                    <th className="text-left px-3 py-1.5">SYMBOL</th>
+                    <th className="text-left px-2 py-1.5">SIDE</th>
+                    <th className="text-right px-2 py-1.5">REALIZED PNL</th>
+                    <th className="text-right px-2 py-1.5">FEE</th>
+                    <th className="text-left px-2 py-1.5">REASON</th>
+                    <th className="text-right px-3 py-1.5">CLOSED UTC</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#141a24]">
+                  {closedTrades.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-3 py-5 text-center text-[#697991]">
+                        Belum ada riwayat trade paper tertutup.
+                      </td>
+                    </tr>
+                  ) : (
+                    closedTrades.map((t, idx) => (
+                      <tr key={`${t.symbol}-${t.closed_at_utc}-${idx}`} className="hover:bg-[#111722]">
+                        <td className="px-3 py-2 font-bold text-amber-400">{t.symbol}-PERP</td>
+                        <td className={t.side === "LONG" ? "px-2 py-2 text-emerald-400" : "px-2 py-2 text-red-400"}>
+                          {t.side}
+                        </td>
+                        <td
+                          className={`px-2 py-2 text-right font-bold ${
+                            t.realized_pnl_usd >= 0 ? "text-emerald-400" : "text-red-400"
+                          }`}
+                        >
+                          {t.realized_pnl_usd >= 0 ? "+" : ""}
+                          {fmtUsd(t.realized_pnl_usd)}
+                        </td>
+                        <td className="px-2 py-2 text-right text-[#9fb0c7]">-{fmtUsd(t.total_fee_usd)}</td>
+                        <td className="px-2 py-2 text-[#a7b7ce]">{t.close_reason}</td>
+                        <td className="px-3 py-2 text-right text-[#7c8da6]">{t.closed_at_utc}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </section>
+      </main>
+
+      <StatusBar wsConnected={wsConnected} />
     </div>
   );
 }

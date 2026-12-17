@@ -1,11 +1,12 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { Navbar } from "@/components/navbar";
+import { StatusBar } from "@/components/status-bar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import Link from "next/link";
+import { apiRegister } from "@/lib/api";
 
 export default function RegisterPage() {
   const [email, setEmail] = useState("");
@@ -13,65 +14,70 @@ export default function RegisterPage() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [loading, setLoading] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
     setSuccess("");
     if (password !== confirmPassword) {
-      setError("Konfirmasi kata sandi tidak cocok");
+      setError("Konfirmasi kata sandi tidak cocok.");
       return;
     }
+    setLoading(true);
     try {
-      const res = await fetch("http://localhost:8000/api/v1/auth/register", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        setError(data.detail || "Pendaftaran gagal");
-        return;
-      }
-      setSuccess("Akun berhasil dibuat. Silakan masuk.");
-    } catch {
-      setError("Tidak dapat menghubungi server");
+      await apiRegister(email, password);
+      setSuccess("Akun paper trading ($10,000 simulasi) berhasil dibuat. Silakan login.");
+      setEmail("");
+      setPassword("");
+      setConfirmPassword("");
+    } catch (err: any) {
+      setError(err?.detail || "Pendaftaran gagal.");
+    } finally {
+      setLoading(false);
     }
   };
 
   return (
-    <div className="min-h-screen flex flex-col">
+    <div className="min-h-screen flex flex-col bg-[#05070a] text-[#e6edf3]">
       <Navbar />
-      <main className="flex-1 flex items-center justify-center px-6 py-12">
-        <Card className="w-full max-w-md">
-          <CardHeader className="text-center">
-            <CardTitle className="text-2xl">Daftar Akun Paper Trading</CardTitle>
-            <CardDescription>
-              Buat akun baru dan dapatkan simulator paper trading $10,000.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
+
+      <main className="flex-1 flex items-center justify-center p-4">
+        <div className="w-full max-w-md terminal-panel">
+          <div className="terminal-panel-header px-4 py-2 flex items-center justify-between">
+            <span>REGISTER PAPER TRADING ACCOUNT</span>
+            <span className="text-[10px] text-emerald-400">$10,000 SIM</span>
+          </div>
+          <div className="p-5 space-y-4">
+            <div className="font-mono text-xs text-[#8b9bb4]">
+              Buat akun baru untuk simulasi paper perpetual futures dengan Python deterministic RiskGate.
+            </div>
+
             {error && (
-              <div className="mb-4 p-3 rounded-md border border-destructive/50 bg-destructive/10 text-destructive text-sm">
+              <div className="p-2.5 border border-red-500/50 bg-red-950/40 text-red-300 font-mono text-xs">
                 {error}
               </div>
             )}
             {success && (
-              <div className="mb-4 p-3 rounded-md border border-green-200 bg-green-50 text-green-800 text-sm">
-                {success}
+              <div className="p-2.5 border border-emerald-500/50 bg-emerald-950/40 text-emerald-300 font-mono text-xs">
+                {success}{" "}
+                <Link href="/login" className="underline font-bold text-amber-300">
+                  Masuk sekarang →
+                </Link>
               </div>
             )}
-            <form onSubmit={handleSubmit} className="space-y-4">
+
+            <form onSubmit={handleSubmit} className="space-y-3">
               <Input
                 label="Email"
                 type="email"
-                placeholder="anda@example.com"
+                placeholder="operator@asteria.local"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required
               />
               <Input
-                label="Kata sandi"
+                label="Password (min. 8 karakter)"
                 type="password"
                 placeholder="••••••••"
                 value={password}
@@ -79,26 +85,29 @@ export default function RegisterPage() {
                 required
               />
               <Input
-                label="Konfirmasi kata sandi"
+                label="Confirm Password"
                 type="password"
                 placeholder="••••••••"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 required
               />
-              <Button type="submit" className="w-full">
-                Daftar
+              <Button type="submit" disabled={loading} className="w-full">
+                {loading ? "CREATING ACCOUNT…" : "CREATE PAPER ACCOUNT"}
               </Button>
             </form>
-            <p className="mt-6 text-center text-sm text-muted-foreground">
+
+            <div className="pt-3 border-t border-[#18202c] font-mono text-xs text-center text-[#8b9bb4]">
               Sudah punya akun?{" "}
-              <Link href="/login" className="text-primary hover:underline">
-                Masuk di sini
+              <Link href="/login" className="text-amber-400 hover:underline font-semibold">
+                SIGN IN
               </Link>
-            </p>
-          </CardContent>
-        </Card>
+            </div>
+          </div>
+        </div>
       </main>
+
+      <StatusBar />
     </div>
   );
 }

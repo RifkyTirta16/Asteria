@@ -11,9 +11,11 @@ const Card = React.forwardRef<HTMLDivElement, CardProps>(
     <div
       ref={ref}
       className={[
-        "rounded-xl border border-input bg-card text-card-foreground shadow-sm",
+        "rounded-[2px] border border-[#1e2633] bg-[#0a0d12] text-[#e6edf3]",
         className,
-      ].filter(Boolean).join(" ")}
+      ]
+        .filter(Boolean)
+        .join(" ")}
       {...props}
     >
       {children}
@@ -22,15 +24,16 @@ const Card = React.forwardRef<HTMLDivElement, CardProps>(
 );
 Card.displayName = "Card";
 
-interface CardHeaderProps extends React.HTMLAttributes<HTMLDivElement> {
-  children?: React.ReactNode;
-}
-
-const CardHeader = React.forwardRef<HTMLDivElement, CardHeaderProps>(
+const CardHeader = React.forwardRef<HTMLDivElement, CardProps>(
   ({ className, children, ...props }, ref) => (
     <div
       ref={ref}
-      className={["flex flex-col space-y-1.5 p-6", className].filter(Boolean).join(" ")}
+      className={[
+        "flex flex-col space-y-1 px-3 py-2 border-b border-[#1e2633] bg-[#0f141c]",
+        className,
+      ]
+        .filter(Boolean)
+        .join(" ")}
       {...props}
     >
       {children}
@@ -39,15 +42,16 @@ const CardHeader = React.forwardRef<HTMLDivElement, CardHeaderProps>(
 );
 CardHeader.displayName = "CardHeader";
 
-interface CardTitleProps extends React.HTMLAttributes<HTMLHeadingElement> {
-  children?: React.ReactNode;
-}
-
-const CardTitle = React.forwardRef<HTMLHeadingElement, CardTitleProps>(
+const CardTitle = React.forwardRef<HTMLHeadingElement, React.HTMLAttributes<HTMLHeadingElement>>(
   ({ className, children, ...props }, ref) => (
     <h3
       ref={ref}
-      className={["text-2xl font-semibold leading-none tracking-tight", className].filter(Boolean).join(" ")}
+      className={[
+        "font-mono text-xs font-bold uppercase tracking-wider text-amber-400",
+        className,
+      ]
+        .filter(Boolean)
+        .join(" ")}
       {...props}
     >
       {children}
@@ -56,15 +60,11 @@ const CardTitle = React.forwardRef<HTMLHeadingElement, CardTitleProps>(
 );
 CardTitle.displayName = "CardTitle";
 
-interface CardDescriptionProps extends React.HTMLAttributes<HTMLParagraphElement> {
-  children?: React.ReactNode;
-}
-
-const CardDescription = React.forwardRef<HTMLParagraphElement, CardDescriptionProps>(
+const CardDescription = React.forwardRef<HTMLParagraphElement, React.HTMLAttributes<HTMLParagraphElement>>(
   ({ className, children, ...props }, ref) => (
     <p
       ref={ref}
-      className={["text-sm text-muted-foreground", className].filter(Boolean).join(" ")}
+      className={["text-[11px] text-[#8b9bb4]", className].filter(Boolean).join(" ")}
       {...props}
     >
       {children}
@@ -73,32 +73,22 @@ const CardDescription = React.forwardRef<HTMLParagraphElement, CardDescriptionPr
 );
 CardDescription.displayName = "CardDescription";
 
-interface CardContentProps extends React.HTMLAttributes<HTMLDivElement> {
-  children?: React.ReactNode;
-}
-
-const CardContent = React.forwardRef<HTMLDivElement, CardContentProps>(
+const CardContent = React.forwardRef<HTMLDivElement, CardProps>(
   ({ className, children, ...props }, ref) => (
-    <div
-      ref={ref}
-      className={["p-6 pt-0", className].filter(Boolean).join(" ")}
-      {...props}
-    >
+    <div ref={ref} className={["p-3", className].filter(Boolean).join(" ")} {...props}>
       {children}
     </div>
   )
 );
 CardContent.displayName = "CardContent";
 
-interface CardFooterProps extends React.HTMLAttributes<HTMLDivElement> {
-  children?: React.ReactNode;
-}
-
-const CardFooter = React.forwardRef<HTMLDivElement, CardFooterProps>(
+const CardFooter = React.forwardRef<HTMLDivElement, CardProps>(
   ({ className, children, ...props }, ref) => (
     <div
       ref={ref}
-      className={["flex items-center p-6 pt-0", className].filter(Boolean).join(" ")}
+      className={["flex items-center px-3 py-2 border-t border-[#1e2633]", className]
+        .filter(Boolean)
+        .join(" ")}
       {...props}
     >
       {children}

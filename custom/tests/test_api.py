@@ -480,6 +480,55 @@ def test_backtest_job_user_isolation():
     assert r.status_code == 403, r.text
 
 
+def test_markets_overview_and_candles_with_cache(monkeypatch):
+    r_ov = client.get("/api/v1/markets/overview")
+    assert r_ov.status_code == 200, r_ov.text
+    ov = r_ov.json()
+    assert "BTC" in ov["markets"]
+    assert ov["markets"]["BTC"]["orderbook"]["best_bid"] > 0
+    assert ov["whale_totals"]["tracked_wallets"] >= 1
+    assert 0 <= ov["pulse"]["trend_score"] <= 100
+
+    # Invalid interval returns 400
+    r_bad = client.get("/api/v1/markets/BTC/candles?interval=3m")
+    assert r_bad.status_code == 400
+
+    # Mock Hyperliquid fetch_candles offline to test EMA-20/50 & TTL caching
+    from custom.api import main as api_main
+    api_main._candle_cache.clear()
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    calls = {"n": 0}
+
+    def _fake_fetch(symbol, timeframe, lookback_candles=100, **kwargs):
+        calls["n"] += 1
+        return [
+            Candle(
+                timestamp_ms=now_ms - (59 - i) * 3_600_000,
+                open=90_000.0 + i * 50.0,
+                high=90_000.0 + i * 50.0 + 120.0,
+                low=90_000.0 + i * 50.0 - 90.0,
+                close=90_000.0 + i * 50.0 + 30.0,
+                volume=500.0,
+            )
+            for i in range(60)
+        ]
+
+    monkeypatch.setattr(api_main, "fetch_candles", _fake_fetch)
+    r1 = client.get("/api/v1/markets/BTC/candles?interval=1h&limit=60")
+    assert r1.status_code == 200, r1.text
+    b1 = r1.json()
+    assert b1["cached"] is False
+    assert len(b1["candles"]) == 60
+    assert b1["candles"][-1]["ema_20"] is not None
+    assert b1["candles"][-1]["ema_50"] is not None
+    assert b1["indicators"]["regime"] in ("trending", "ranging", "volatile_chop", "unknown")
+
+    r2 = client.get("/api/v1/markets/BTC/candles?interval=1h&limit=60")
+    assert r2.status_code == 200
+    assert r2.json()["cached"] is True
+    assert calls["n"] == 1
+
+
 def test_rate_limiting_on_login():
     hit_429 = False
     for _ in range(25):

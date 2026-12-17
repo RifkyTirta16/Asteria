@@ -136,6 +136,123 @@ export interface MarketHistoryPoint {
   regime_1h?: string | null;
 }
 
+export interface CandlePoint {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  ema_20: number | null;
+  ema_50: number | null;
+}
+
+export interface TimeframeSummary {
+  timeframe?: string;
+  candle_count?: number;
+  last_close?: number;
+  atr_14?: number | null;
+  atr_pct?: number | null;
+  atr_expansion_ratio?: number | null;
+  ema_20?: number | null;
+  ema_50?: number | null;
+  adx_14?: number | null;
+  plus_di_14?: number | null;
+  minus_di_14?: number | null;
+  efficiency_ratio_20?: number | null;
+  regime?: string | null;
+  trend_bias?: string | null;
+  recent_swing_high?: number | null;
+  recent_swing_low?: number | null;
+}
+
+export interface CandlesResponse {
+  symbol: string;
+  interval: string;
+  cached: boolean;
+  indicators: TimeframeSummary;
+  candles: CandlePoint[];
+}
+
+export interface OverviewMarketItem extends MarketQuote {
+  oracle_price?: number;
+  change_24h_pct?: number | null;
+  funding_rate_annualized_pct?: number;
+  orderbook?: {
+    best_bid: number;
+    best_ask: number;
+    spread_bps: number;
+    imbalance_ratio: number;
+    bid_depth_usd: number;
+    ask_depth_usd: number;
+  } | null;
+  timeframes?: Record<string, TimeframeSummary>;
+}
+
+export interface OverviewResponse {
+  markets: Record<string, OverviewMarketItem>;
+  whales: Array<{
+    address: string;
+    label: string;
+    wallet_type: string;
+    account_value_usd: number;
+    total_notional_usd: number;
+    positions_count: number;
+    underwater_long_pct: number;
+    underwater_short_pct: number;
+    signal_quality: string;
+    recorded_at_utc: string;
+  }>;
+  whale_totals: {
+    total_tvl_usd: number;
+    tracked_wallets: number;
+    bagholder_alerts: number;
+  };
+  deltas: Array<{
+    address: string;
+    label: string;
+    wallet_type: string;
+    symbol: string;
+    event_type: string;
+    side: string;
+    delta_notional_usd: number;
+    new_notional_usd: number;
+    recorded_at_utc: string;
+  }>;
+  exchange_flow: {
+    status: string;
+    net_inflow_eth: number | null;
+    net_inflow_usd_stablecoins: number | null;
+    recorded_at_utc?: string;
+  };
+  pulse: {
+    trend_score: number;
+    regime_label: string;
+    trending_symbols: number;
+    total_symbols: number;
+    avg_adx_1h: number;
+    avg_er_1h: number;
+    avg_imbalance: number;
+    avg_funding_apr_pct: number;
+  };
+  paper_trading_only: boolean;
+  live_execution_hard_disabled: boolean;
+}
+
+export async function apiMarketsOverview(): Promise<OverviewResponse> {
+  return apiRequest("/api/v1/markets/overview");
+}
+
+export async function apiMarketCandles(
+  symbol: string,
+  interval: "15m" | "1h" | "4h" = "1h",
+  limit = 120
+): Promise<CandlesResponse> {
+  return apiRequest(
+    `/api/v1/markets/${encodeURIComponent(symbol)}/candles?interval=${encodeURIComponent(interval)}&limit=${limit}`
+  );
+}
+
 export async function apiMarketsLatest(): Promise<Record<string, MarketQuote>> {
   const data = await apiRequest("/api/v1/markets/latest");
   return data.markets || {};
@@ -275,6 +392,14 @@ export interface CopilotTicket {
   symbol: string;
   side: string;
   status: string;
+  prepared_mark_price?: number;
+  stop_loss?: number;
+  take_profit?: number;
+  approved_leverage?: number;
+  position_size_coins?: number;
+  margin_required_usd?: number;
+  estimated_liquidation_price?: number | null;
+  max_loss_usd?: number;
   expires_at: string;
   ttl_seconds: number;
   paper_only: boolean;
@@ -380,6 +505,9 @@ export interface ResearchReport {
     evaluation_bars_1h?: number | null;
     evaluation_days?: number | null;
     ranging_share_pct?: number | null;
+    trending_share_pct?: number | null;
+    volatile_chop_share_pct?: number | null;
+    regime_filtered_is?: any;
     regime_filtered_oos?: {
       net_return_pct?: number | null;
       profit_factor?: number | null;
@@ -388,13 +516,18 @@ export interface ResearchReport {
       total_trades?: number | null;
       buy_and_hold_return_pct?: number | null;
     };
+    regime_filtered_overall?: any;
+    baseline_legacy_is?: any;
     baseline_legacy_oos?: {
       net_return_pct?: number | null;
       profit_factor?: number | null;
       max_drawdown_pct?: number | null;
       total_trades?: number | null;
     };
+    baseline_legacy_overall?: any;
   } | null;
+  trade_regime_breakdown?: any;
+  multi_fold?: any;
 }
 
 export async function apiResearchReports(): Promise<ResearchReport> {

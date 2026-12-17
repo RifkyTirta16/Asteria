@@ -10,8 +10,22 @@ Follows MCP 2024-11-05 newline-delimited JSON-RPC over stdin/stdout:
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import sys
 from typing import Any, Optional
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _resolve_db_path(raw: Optional[Any]) -> str:
+    """Resolve relative DB paths against the Asteria workspace root so MCP works from any cwd."""
+    text = str(raw or "custom/paper_trading.db").strip()
+    if text == ":memory:":
+        return text
+    path = Path(text)
+    if path.is_absolute():
+        return str(path)
+    return str(_PROJECT_ROOT / path)
 
 from custom.data.collector import DEFAULT_SYMBOLS, collect_market_whale_snapshot
 from custom.data.historical import fetch_backtest_dataset
@@ -195,7 +209,7 @@ def _execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         mode = str(arguments.get("mode") or "deterministic").strip().lower()
         strategy_profile = str(arguments.get("strategy_profile") or "regime_filtered").strip().lower()
         leverage = float(arguments.get("leverage") or 3.0)
-        db_path = str(arguments.get("db_path") or "custom/paper_trading.db")
+        db_path = _resolve_db_path(arguments.get("db_path"))
 
         snapshot = collect_market_whale_snapshot(symbols=symbols)
         risk_cfg = RiskConfig.from_env()
@@ -252,7 +266,7 @@ def _execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return report.model_dump(mode="json")
 
     if name == "futures_paper_portfolio":
-        db_path = str(arguments.get("db_path") or "custom/paper_trading.db")
+        db_path = _resolve_db_path(arguments.get("db_path"))
         with PaperTrader(db_path=db_path) as trader:
             state = trader.get_account_state()
             stats = trader.get_stats()
@@ -271,7 +285,7 @@ def _execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(
                 f"Invalid operation={operation!r}; expected one of prepare, confirm, cancel, list."
             )
-        db_path = str(arguments.get("db_path") or "custom/paper_trading.db")
+        db_path = _resolve_db_path(arguments.get("db_path"))
         mode = str(arguments.get("mode") or "deterministic").strip().lower()
         strategy_profile = str(arguments.get("strategy_profile") or "regime_filtered").strip().lower()
         leverage = float(arguments.get("leverage") or 3.0)

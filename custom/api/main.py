@@ -14,6 +14,7 @@ import math
 import os
 from pathlib import Path
 import secrets
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Optional
 
@@ -37,6 +38,11 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 
+from custom.data.hyperliquid import (
+    TIMEFRAME_INTERVAL_MS,
+    compute_timeframe_indicators,
+    fetch_candles,
+)
 from custom.data.schemas import (
     MarketWhaleSnapshot,
     OnChainFlowSummary,
@@ -678,6 +684,234 @@ async def auth_me(current_user: CurrentUser):
 # ---------------------------------------------------------------------------
 # Market & Whale (shared market plane, baca dari DB — nol harga palsu)
 # ---------------------------------------------------------------------------
+
+
+_CANDLE_CACHE_TTL_SECONDS = 30.0
+_candle_cache: dict[tuple[str, str, int], tuple[float, dict[str, Any]]] = {}
+
+
+def _running_ema_series(values: list[float], period: int) -> list[Optional[float]]:
+    out: list[Optional[float]] = [None] * len(values)
+    if len(values) < period or period <= 0:
+        return out
+    ema = sum(values[:period]) / float(period)
+    out[period - 1] = round(ema, 6)
+    alpha = 2.0 / (period + 1.0)
+    for idx in range(period, len(values)):
+        ema = alpha * values[idx] + (1.0 - alpha) * ema
+        out[idx] = round(ema, 6)
+    return out
+
+
+@app.get("/api/v1/markets/overview")
+async def markets_overview(session: DBSession, symbols: Optional[str] = None):
+    """Unified read-only terminal overview from shared DB (0 direct Hyperliquid calls)."""
+    repo = SnapshotRepository(session)
+    sym_list = (
+        tuple(s.strip().upper() for s in symbols.split(",") if s.strip())
+        if symbols
+        else _DEFAULT_SYMBOLS
+    )
+    markets_out: dict[str, Any] = {}
+    adx_vals: list[float] = []
+    er_vals: list[float] = []
+    imbalance_vals: list[float] = []
+    funding_vals: list[float] = []
+    trending_count = 0
+
+    for sym in sym_list:
+        row = await repo.latest_market(sym)
+        if row is None:
+            continue
+        ob_row = await repo.latest_orderbook(sym)
+        raw = row.raw_json if isinstance(row.raw_json, dict) else {}
+        tfs = raw.get("timeframes") if isinstance(raw.get("timeframes"), dict) else {}
+        tf_1h = tfs.get("1h") if isinstance(tfs.get("1h"), dict) else {}
+        adx_1h = tf_1h.get("adx_14")
+        er_1h = tf_1h.get("efficiency_ratio_20")
+        regime_1h = row.regime_1h or tf_1h.get("regime")
+        if isinstance(adx_1h, (int, float)) and math.isfinite(adx_1h):
+            adx_vals.append(float(adx_1h))
+        if isinstance(er_1h, (int, float)) and math.isfinite(er_1h):
+            er_vals.append(float(er_1h))
+        if regime_1h == "trending":
+            trending_count += 1
+        imbalance_vals.append(float(row.imbalance_ratio))
+        funding_vals.append(float(row.funding_rate_hourly))
+
+        markets_out[sym] = {
+            "symbol": sym,
+            "mark_price": row.mark_price,
+            "oracle_price": raw.get("oracle_price", row.mark_price),
+            "change_24h_pct": raw.get("change_24h_pct"),
+            "funding_rate_hourly": row.funding_rate_hourly,
+            "funding_rate_annualized_pct": raw.get(
+                "funding_rate_annualized_pct", row.funding_rate_hourly * 24.0 * 365.0 * 100.0
+            ),
+            "open_interest_usd": row.open_interest_usd,
+            "volume_24h_usd": row.volume_24h_usd,
+            "spread_bps": row.spread_bps,
+            "imbalance_ratio": row.imbalance_ratio,
+            "regime_1h": regime_1h,
+            "recorded_at_utc": _ensure_utc(row.recorded_at_utc).isoformat(),
+            "orderbook": (
+                {
+                    "best_bid": ob_row.best_bid,
+                    "best_ask": ob_row.best_ask,
+                    "spread_bps": ob_row.spread_bps,
+                    "imbalance_ratio": ob_row.imbalance_ratio,
+                    "bid_depth_usd": ob_row.bid_depth_usd,
+                    "ask_depth_usd": ob_row.ask_depth_usd,
+                }
+                if ob_row is not None
+                else None
+            ),
+            "timeframes": tfs,
+        }
+
+    whale_rows = await repo.latest_whales(limit=25)
+    whales_out = []
+    total_tvl = 0.0
+    bagholder_count = 0
+    for w in whale_rows:
+        health = _compute_whale_health_metrics(w.positions_json or [])
+        total_tvl += float(w.account_value_usd or 0.0)
+        if health["underwater_long_pct"] > 50.0 or health["underwater_short_pct"] > 50.0:
+            bagholder_count += 1
+        whales_out.append(
+            {
+                "address": w.address,
+                "label": w.label,
+                "wallet_type": w.wallet_type,
+                "account_value_usd": w.account_value_usd,
+                "total_notional_usd": w.total_notional_usd,
+                "positions_count": len(w.positions_json or []),
+                "underwater_long_pct": health["underwater_long_pct"],
+                "underwater_short_pct": health["underwater_short_pct"],
+                "signal_quality": health["signal_quality"],
+                "recorded_at_utc": _ensure_utc(w.recorded_at_utc).isoformat(),
+            }
+        )
+
+    delta_rows = await repo.list_whale_deltas(limit=20)
+    flow_row = await repo.latest_exchange_flow()
+
+    # Composite trend/regime pulse score (0-100) derived strictly from live indicators.
+    avg_adx = sum(adx_vals) / len(adx_vals) if adx_vals else 0.0
+    avg_er = sum(er_vals) / len(er_vals) if er_vals else 0.0
+    avg_imb = sum(imbalance_vals) / len(imbalance_vals) if imbalance_vals else 0.0
+    avg_fund_apr = (sum(funding_vals) / len(funding_vals) * 24.0 * 365.0 * 100.0) if funding_vals else 0.0
+    trend_score = int(round(max(0.0, min(100.0, (min(avg_adx, 45.0) / 45.0) * 60.0 + min(avg_er, 0.5) / 0.5 * 40.0))))
+    regime_label = "TRENDING" if trend_score >= 55 else ("TRANSITION" if trend_score >= 35 else "RANGING / CHOP")
+
+    return {
+        "markets": markets_out,
+        "whales": whales_out,
+        "whale_totals": {
+            "total_tvl_usd": round(total_tvl, 2),
+            "tracked_wallets": len(whales_out),
+            "bagholder_alerts": bagholder_count,
+        },
+        "deltas": [
+            {
+                "address": d.address,
+                "label": d.label,
+                "wallet_type": d.wallet_type,
+                "symbol": d.symbol,
+                "event_type": d.event_type,
+                "side": d.side,
+                "delta_notional_usd": d.delta_notional_usd,
+                "new_notional_usd": d.new_notional_usd,
+                "recorded_at_utc": _ensure_utc(d.recorded_at_utc).isoformat(),
+            }
+            for d in delta_rows
+        ],
+        "exchange_flow": (
+            {
+                "status": flow_row.status,
+                "net_inflow_eth": flow_row.net_inflow_eth,
+                "net_inflow_usd_stablecoins": flow_row.net_inflow_usd_stablecoins,
+                "recorded_at_utc": _ensure_utc(flow_row.recorded_at_utc).isoformat(),
+            }
+            if flow_row is not None
+            else {"status": "disabled_no_api_key", "net_inflow_eth": None, "net_inflow_usd_stablecoins": None}
+        ),
+        "pulse": {
+            "trend_score": trend_score,
+            "regime_label": regime_label,
+            "trending_symbols": trending_count,
+            "total_symbols": len(markets_out),
+            "avg_adx_1h": round(avg_adx, 2),
+            "avg_er_1h": round(avg_er, 3),
+            "avg_imbalance": round(avg_imb, 3),
+            "avg_funding_apr_pct": round(avg_fund_apr, 2),
+        },
+        "paper_trading_only": PAPER_TRADING_ONLY,
+        "live_execution_hard_disabled": LIVE_EXECUTION_HARD_DISABLED,
+    }
+
+
+@app.get("/api/v1/markets/{symbol}/candles")
+async def markets_candles(
+    symbol: str,
+    interval: str = "1h",
+    limit: int = 120,
+):
+    """Fetch real Hyperliquid OHLCV candles with 30s shared TTL cache + EMA-20/50 overlays."""
+    sym = symbol.strip().upper()
+    tf = interval.strip().lower()
+    if tf not in TIMEFRAME_INTERVAL_MS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported interval '{interval}'. Expected one of {tuple(TIMEFRAME_INTERVAL_MS)}",
+        )
+    safe_limit = max(20, min(int(limit), 500))
+    cache_key = (sym, tf, safe_limit)
+    now_mono = time.monotonic()
+    cached_entry = _candle_cache.get(cache_key)
+    if cached_entry is not None and (now_mono - cached_entry[0]) < _CANDLE_CACHE_TTL_SECONDS:
+        return {**cached_entry[1], "cached": True}
+
+    try:
+        candles = await asyncio.to_thread(
+            fetch_candles,
+            sym,
+            tf,  # type: ignore[arg-type]
+            lookback_candles=safe_limit,
+        )
+    except Exception as exc:
+        logger.warning("Failed to fetch live candles for %s (%s): %r", sym, tf, exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Gagal memuat candle live Hyperliquid untuk {sym} ({tf}): {exc}",
+        )
+
+    closes = [c.close for c in candles]
+    ema20 = _running_ema_series(closes, 20)
+    ema50 = _running_ema_series(closes, 50)
+    indicators = compute_timeframe_indicators(tf, candles)  # type: ignore[arg-type]
+
+    payload = {
+        "symbol": sym,
+        "interval": tf,
+        "cached": False,
+        "indicators": indicators.model_dump(mode="json"),
+        "candles": [
+            {
+                "time": int(c.timestamp_ms // 1000),
+                "open": c.open,
+                "high": c.high,
+                "low": c.low,
+                "close": c.close,
+                "volume": c.volume,
+                "ema_20": ema20[idx],
+                "ema_50": ema50[idx],
+            }
+            for idx, c in enumerate(candles)
+        ],
+    }
+    _candle_cache[cache_key] = (now_mono, payload)
+    return payload
 
 
 @app.get("/api/v1/markets/latest")
@@ -1514,6 +1748,13 @@ def _load_real_research_report() -> dict[str, Any]:
         ((raw.get("regime_exposure_and_blocks") or {}).get("portfolio_overall") or {}).get("bar_regime_pct") or {}
     )
 
+    rf_is_raw = rf.get("in_sample") or {}
+    rf_all_raw = rf.get("overall") or {}
+    bl_is_raw = bl.get("in_sample") or {}
+    bl_all_raw = bl.get("overall") or {}
+    trade_breakdown = raw.get("trade_regime_breakdown") or {}
+    multi_fold = raw.get("multi_fold_walk_forward") or {}
+
     return {
         "report_id": "walk_forward_ranging_180d",
         "available": True,
@@ -1535,6 +1776,16 @@ def _load_real_research_report() -> dict[str, Any]:
             "evaluation_bars_1h": prov.get("eval_bars_common_aligned"),
             "evaluation_days": prov.get("eval_days_span"),
             "ranging_share_pct": regime_pct.get("ranging"),
+            "trending_share_pct": regime_pct.get("trending"),
+            "volatile_chop_share_pct": regime_pct.get("volatile_chop"),
+            "regime_filtered_is": {
+                "net_return_pct": rf_is_raw.get("net_return_pct"),
+                "profit_factor": rf_is_raw.get("profit_factor"),
+                "expectancy_usd": rf_is_raw.get("expectancy_usd"),
+                "max_drawdown_pct": rf_is_raw.get("max_drawdown_pct"),
+                "total_trades": rf_is_raw.get("total_trades"),
+                "buy_and_hold_return_pct": rf_is_raw.get("buy_and_hold_return_pct"),
+            },
             "regime_filtered_oos": {
                 "net_return_pct": rf_oos_raw.get("net_return_pct"),
                 "profit_factor": rf_oos_raw.get("profit_factor"),
@@ -1543,18 +1794,39 @@ def _load_real_research_report() -> dict[str, Any]:
                 "total_trades": rf_oos_raw.get("total_trades"),
                 "buy_and_hold_return_pct": rf_oos_raw.get("buy_and_hold_return_pct"),
             },
+            "regime_filtered_overall": {
+                "net_return_pct": rf_all_raw.get("net_return_pct"),
+                "profit_factor": rf_all_raw.get("profit_factor"),
+                "max_drawdown_pct": rf_all_raw.get("max_drawdown_pct"),
+                "total_trades": rf_all_raw.get("total_trades"),
+                "buy_and_hold_return_pct": rf_all_raw.get("buy_and_hold_return_pct"),
+            },
+            "baseline_legacy_is": {
+                "net_return_pct": bl_is_raw.get("net_return_pct"),
+                "profit_factor": bl_is_raw.get("profit_factor"),
+                "max_drawdown_pct": bl_is_raw.get("max_drawdown_pct"),
+                "total_trades": bl_is_raw.get("total_trades"),
+            },
             "baseline_legacy_oos": {
                 "net_return_pct": bl_oos_raw.get("net_return_pct"),
                 "profit_factor": bl_oos_raw.get("profit_factor"),
                 "max_drawdown_pct": bl_oos_raw.get("max_drawdown_pct"),
                 "total_trades": bl_oos_raw.get("total_trades"),
             },
+            "baseline_legacy_overall": {
+                "net_return_pct": bl_all_raw.get("net_return_pct"),
+                "profit_factor": bl_all_raw.get("profit_factor"),
+                "max_drawdown_pct": bl_all_raw.get("max_drawdown_pct"),
+                "total_trades": bl_all_raw.get("total_trades"),
+            },
         },
+        "trade_regime_breakdown": trade_breakdown,
+        "multi_fold": multi_fold,
     }
 
 
 @app.get("/api/v1/research/reports")
-async def research_reports(current_user: CurrentUser):
+async def research_reports():
     return _load_real_research_report()
 
 
