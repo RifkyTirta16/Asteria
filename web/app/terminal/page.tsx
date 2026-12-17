@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Navbar } from "@/components/navbar";
 import { StatusBar } from "@/components/status-bar";
+import { MiniCandleChart } from "@/components/mini-candle-chart";
 import { Button } from "@/components/ui/button";
 import {
   createChart,
@@ -14,7 +15,9 @@ import {
 } from "lightweight-charts";
 import {
   apiMarketsOverview,
+  apiMarketsScreener,
   apiMarketCandles,
+  apiMarketOrderbook,
   apiPortfolio,
   apiSetKillSwitch,
   apiClosePosition,
@@ -22,17 +25,24 @@ import {
   apiCopilotConfirm,
   apiCopilotCancel,
   type OverviewResponse,
+  type ScreenerItem,
   type CandlesResponse,
+  type OrderbookResponse,
   type PaperPosition,
   type ClosedTrade,
   type CopilotTicket,
 } from "@/lib/api";
 
-const SYMBOLS = ["BTC", "ETH", "SOL"] as const;
+const QUICK_SYMBOLS = ["BTC", "ETH", "SOL", "HYPE", "DOGE", "SUI", "XRP"] as const;
 const INTERVALS = ["15m", "1h", "4h"] as const;
-
-type SymbolKey = (typeof SYMBOLS)[number];
 type IntervalKey = (typeof INTERVALS)[number];
+
+function fmtPrice(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
+  if (val >= 1000) return "$" + val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (val >= 1) return "$" + val.toLocaleString(undefined, { minimumFractionDigits: 3, maximumFractionDigits: 4 });
+  return "$" + val.toFixed(5);
+}
 
 function fmtUsd(val: number | null | undefined, digits = 2): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return "—";
@@ -50,12 +60,20 @@ function fmtCompactUsd(val: number | null | undefined): string {
 }
 
 export default function TerminalPage() {
-  const [selectedSymbol, setSelectedSymbol] = useState<SymbolKey>("BTC");
+  const [selectedSymbol, setSelectedSymbol] = useState<string>("BTC");
+  const [symbolInitialized, setSymbolInitialized] = useState(false);
+  const activeSymbolRef = useRef<string>("BTC");
+  const [customTicker, setCustomTicker] = useState("");
   const [interval, setIntervalState] = useState<IntervalKey>("1h");
+  const [chartLayout, setChartLayout] = useState<"single" | "quad">("single");
+
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
+  const [screenerMap, setScreenerMap] = useState<Record<string, ScreenerItem>>({});
   const [candleData, setCandleData] = useState<CandlesResponse | null>(null);
   const [candleError, setCandleError] = useState("");
   const [candleLoading, setCandleLoading] = useState(true);
+  const [liveOb, setLiveOb] = useState<OrderbookResponse["orderbook"]>(null);
+  const [obSource, setObSource] = useState("");
 
   const [equity, setEquity] = useState<number | null>(null);
   const [netPnl, setNetPnl] = useState<number | null>(null);
@@ -76,7 +94,7 @@ export default function TerminalPage() {
   // Bottom desk tab
   const [bottomTab, setBottomTab] = useState<"positions" | "whales" | "trades">("positions");
 
-  // Chart refs (cleaned up strictly on unmount)
+  // Chart refs (cleaned up strictly on unmount / layout toggle)
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
@@ -84,36 +102,76 @@ export default function TerminalPage() {
   const ema50SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
 
-  // Read optional ?symbol=BTC|ETH|SOL without useSearchParams prerender trap
+  // Read optional ?symbol=ANY_HYPERLIQUID_TICKER before firing initial symbol-specific fetches
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
-    const sym = (params.get("symbol") || "").toUpperCase();
-    if (sym === "BTC" || sym === "ETH" || sym === "SOL") {
+    const sym = (params.get("symbol") || "").trim().toUpperCase();
+    if (/^[A-Z0-9]{2,12}$/.test(sym)) {
+      activeSymbolRef.current = sym;
       setSelectedSymbol(sym);
     }
+    setSymbolInitialized(true);
   }, []);
 
-  const loadOverview = useCallback(async () => {
+  useEffect(() => {
+    activeSymbolRef.current = selectedSymbol;
+  }, [selectedSymbol]);
+
+  const loadOverviewAndScreener = useCallback(async () => {
     try {
-      const data = await apiMarketsOverview();
-      setOverview(data);
+      const [ovRes, scrRes] = await Promise.allSettled([
+        apiMarketsOverview(),
+        apiMarketsScreener({ limit: 250 }),
+      ]);
+      if (ovRes.status === "fulfilled") {
+        setOverview(ovRes.value);
+      }
+      if (scrRes.status === "fulfilled") {
+        const map: Record<string, ScreenerItem> = {};
+        for (const it of scrRes.value.items || []) {
+          map[it.symbol.toUpperCase()] = it;
+        }
+        setScreenerMap(map);
+      }
     } catch {
-      // preserve last valid snapshot
+      // preserve previous snapshot
     }
   }, []);
 
-  const loadCandles = useCallback(async (sym: SymbolKey, tf: IntervalKey) => {
+  const loadCandles = useCallback(async (sym: string, tf: IntervalKey) => {
     setCandleLoading(true);
     try {
       const res = await apiMarketCandles(sym, tf, 120);
+      if (activeSymbolRef.current !== sym) return;
       setCandleData(res);
       setCandleError("");
     } catch (err: any) {
+      if (activeSymbolRef.current !== sym) return;
       setCandleData(null);
       setCandleError(err?.detail || `Gagal memuat candle live untuk ${sym} (${tf}).`);
     } finally {
-      setCandleLoading(false);
+      if (activeSymbolRef.current === sym) {
+        setCandleLoading(false);
+      }
+    }
+  }, []);
+
+  const loadOrderbook = useCallback(async (sym: string) => {
+    try {
+      const res = await apiMarketOrderbook(sym, true, 5);
+      if (activeSymbolRef.current !== sym) return;
+      if (res.available && res.orderbook) {
+        setLiveOb(res.orderbook);
+        setObSource(res.source || "");
+      } else {
+        setLiveOb(null);
+        setObSource("");
+      }
+    } catch {
+      if (activeSymbolRef.current === sym) {
+        setLiveOb(null);
+      }
     }
   }, []);
 
@@ -139,19 +197,25 @@ export default function TerminalPage() {
   }, []);
 
   useEffect(() => {
-    loadOverview();
+    loadOverviewAndScreener();
     loadPortfolio();
     const id = setInterval(() => {
-      loadOverview();
+      loadOverviewAndScreener();
       loadPortfolio();
     }, 15000);
     return () => clearInterval(id);
-  }, [loadOverview, loadPortfolio]);
+  }, [loadOverviewAndScreener, loadPortfolio]);
 
   useEffect(() => {
+    if (!symbolInitialized) return;
+    setLiveOb(null);
+    setCandleData(null);
     loadCandles(selectedSymbol, interval);
+    loadOrderbook(selectedSymbol);
     setTicket(null);
-  }, [selectedSymbol, interval, loadCandles]);
+    const obTimer = setInterval(() => loadOrderbook(selectedSymbol), 10000);
+    return () => clearInterval(obTimer);
+  }, [symbolInitialized, selectedSymbol, interval, loadCandles, loadOrderbook]);
 
   // WebSocket live fan-out
   useEffect(() => {
@@ -169,7 +233,7 @@ export default function TerminalPage() {
         ws.onclose = () => setWsConnected(false);
         ws.onerror = () => setWsConnected(false);
         ws.onmessage = () => {
-          loadOverview();
+          loadOverviewAndScreener();
         };
       } catch {
         setWsConnected(false);
@@ -179,10 +243,11 @@ export default function TerminalPage() {
       ws?.close();
       setWsConnected(false);
     };
-  }, [loadOverview]);
+  }, [loadOverviewAndScreener]);
 
-  // Initialize Lightweight Charts v4 (Candlestick + EMA-20 + EMA-50 + Volume)
+  // Initialize Lightweight Charts v4 when in SINGLE layout mode
   useEffect(() => {
+    if (chartLayout !== "single") return;
     const container = chartContainerRef.current;
     if (!container) return;
 
@@ -268,11 +333,17 @@ export default function TerminalPage() {
       ema50SeriesRef.current = null;
       volumeSeriesRef.current = null;
     };
-  }, []);
+  }, [chartLayout]);
 
   // Push real Hyperliquid OHLCV + EMA-20/50 + Volume into series (ZERO synthetic candles)
   useEffect(() => {
-    if (!candleSeriesRef.current || !ema20SeriesRef.current || !ema50SeriesRef.current || !volumeSeriesRef.current) {
+    if (
+      chartLayout !== "single" ||
+      !candleSeriesRef.current ||
+      !ema20SeriesRef.current ||
+      !ema50SeriesRef.current ||
+      !volumeSeriesRef.current
+    ) {
       return;
     }
     const raw = candleData?.candles || [];
@@ -314,7 +385,16 @@ export default function TerminalPage() {
     ema50SeriesRef.current.setData(ema50Out);
     volumeSeriesRef.current.setData(volOut);
     chartRef.current?.timeScale().fitContent();
-  }, [candleData]);
+  }, [candleData, chartLayout]);
+
+  const handleCustomTickerSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = customTicker.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (cleaned.length >= 2) {
+      setSelectedSymbol(cleaned);
+      setCustomTicker("");
+    }
+  };
 
   const handleToggleKillSwitch = async () => {
     setStatusMessage("");
@@ -345,7 +425,7 @@ export default function TerminalPage() {
       setStatusMessage(`Tiket ${res.ticket_id} disiapkan (TTL ${res.ttl_seconds}d, drift guard 30 bps).`);
     } catch (err: any) {
       setStatusTone("err");
-      setStatusMessage(err?.detail || "Gagal menyiapkan tiket Paper Copilot (pastikan login).");
+      setStatusMessage(err?.detail || "Gagal menyiapkan tiket Paper Copilot (pastikan login & simbol aktif di ingestor).");
     } finally {
       setTicketBusy(false);
     }
@@ -362,7 +442,7 @@ export default function TerminalPage() {
       setTicket(null);
       setStatusTone("ok");
       setStatusMessage(
-        `PAPER FILLED: ${res.side} ${res.symbol} @ ${fmtUsd(res.entry_price)} (drift ${res.drift_bps} bps).`
+        `PAPER FILLED: ${res.side} ${res.symbol} @ ${fmtPrice(res.entry_price)} (drift ${res.drift_bps} bps).`
       );
       await loadPortfolio();
     } catch (err: any) {
@@ -406,43 +486,82 @@ export default function TerminalPage() {
     }
   };
 
-  const activeMarket = overview?.markets?.[selectedSymbol];
-  const ob = activeMarket?.orderbook;
-  const ind = candleData?.indicators || activeMarket?.timeframes?.[interval];
-  const apr = activeMarket
-    ? activeMarket.funding_rate_annualized_pct ?? activeMarket.funding_rate_hourly * 24 * 365 * 100
-    : null;
+  const dbMarket = overview?.markets?.[selectedSymbol];
+  const scrMarket = screenerMap[selectedSymbol];
+  const markPrice = dbMarket?.mark_price ?? scrMarket?.mark_price ?? candleData?.indicators?.last_close;
+  const apr =
+    dbMarket?.funding_rate_annualized_pct ??
+    scrMarket?.funding_rate_annualized_pct ??
+    (dbMarket ? dbMarket.funding_rate_hourly * 24 * 365 * 100 : null);
+  const openInterest = dbMarket?.open_interest_usd ?? scrMarket?.open_interest_usd;
+  const ob = liveOb || dbMarket?.orderbook;
+  const ind = candleData?.indicators || dbMarket?.timeframes?.[interval];
 
   const bidDepth = ob?.bid_depth_usd ?? 0;
   const askDepth = ob?.ask_depth_usd ?? 0;
   const totalDepth = bidDepth + askDepth;
   const bidPct = totalDepth > 0 ? (bidDepth / totalDepth) * 100 : 50;
 
+  const asksLadder = [...(liveOb?.asks || [])].slice(0, 5).reverse();
+  const bidsLadder = (liveOb?.bids || []).slice(0, 5);
+  const maxLevelNotional = Math.max(
+    1,
+    ...asksLadder.map((l) => l.notional_usd),
+    ...bidsLadder.map((l) => l.notional_usd)
+  );
+
+  const quadSymbols: string[] = ["BTC", "ETH", "SOL"].includes(selectedSymbol)
+    ? ["BTC", "ETH", "SOL", "HYPE"]
+    : ["BTC", "ETH", "SOL", selectedSymbol];
+
+  const isCopilotSupported = Boolean(dbMarket);
+
   return (
     <div className="min-h-screen flex flex-col bg-[#05070a] text-[#e6edf3]">
       <Navbar />
 
       <main className="flex-1 p-3 space-y-3 max-w-[1680px] w-full mx-auto">
-        {/* Top Pair + Metrics + Account Strip */}
-        <div className="terminal-panel px-3 py-2 flex flex-wrap items-center justify-between gap-3 font-mono text-xs tabular-nums">
-          <div className="flex flex-wrap items-center gap-3">
-            {/* Symbol Switcher */}
-            <div className="flex items-center border border-[#243042] bg-[#06090e]">
-              {SYMBOLS.map((sym) => (
+        {/* Top Pair + Controls + Account Strip */}
+        <div className="terminal-panel px-3 py-2 flex flex-wrap items-center justify-between gap-2.5 font-mono text-xs tabular-nums">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Quick Symbol Switcher */}
+            <div className="flex items-center border border-[#243042] bg-[#06090e] overflow-x-auto">
+              {QUICK_SYMBOLS.map((sym) => (
                 <button
                   key={sym}
                   type="button"
                   onClick={() => setSelectedSymbol(sym)}
-                  className={`px-2.5 py-1 text-xs font-bold tracking-wider transition-colors ${
+                  className={`px-2 py-1 text-[11px] font-bold tracking-wider transition-colors ${
                     selectedSymbol === sym
                       ? "bg-amber-500 text-[#05070a]"
                       : "text-[#9fb0c7] hover:bg-[#141c29] hover:text-[#e6edf3]"
                   }`}
                 >
-                  {sym}-PERP
+                  {sym}
                 </button>
               ))}
+              {!QUICK_SYMBOLS.includes(selectedSymbol as any) && (
+                <span className="px-2 py-1 text-[11px] font-bold bg-amber-500 text-[#05070a]">
+                  {selectedSymbol}
+                </span>
+              )}
             </div>
+
+            {/* Any Hyperliquid Ticker Jump */}
+            <form onSubmit={handleCustomTickerSubmit} className="flex items-center">
+              <input
+                value={customTicker}
+                onChange={(e) => setCustomTicker(e.target.value)}
+                placeholder="Ticker…"
+                className="h-7 w-20 px-2 bg-[#06090e] border border-[#243042] text-[11px] uppercase text-[#e6edf3] placeholder:text-[#55647a] focus:outline-none focus:border-amber-500"
+              />
+              <button
+                type="submit"
+                className="h-7 px-2 bg-[#141b26] border border-l-0 border-[#243042] hover:border-amber-500 text-[10px] font-bold text-amber-400"
+              >
+                GO
+              </button>
+            </form>
 
             {/* Interval Switcher */}
             <div className="flex items-center border border-[#243042] bg-[#06090e]">
@@ -462,28 +581,46 @@ export default function TerminalPage() {
               ))}
             </div>
 
+            {/* Layout Mode: SINGLE vs QUAD 2x2 */}
+            <div className="flex items-center border border-[#243042] bg-[#06090e]">
+              <button
+                type="button"
+                onClick={() => setChartLayout("single")}
+                className={`px-2 py-1 text-[10px] font-bold ${
+                  chartLayout === "single" ? "bg-amber-500 text-[#05070a]" : "text-[#8b9bb4] hover:text-[#e6edf3]"
+                }`}
+              >
+                1× SINGLE
+              </button>
+              <button
+                type="button"
+                onClick={() => setChartLayout("quad")}
+                className={`px-2 py-1 text-[10px] font-bold ${
+                  chartLayout === "quad" ? "bg-amber-500 text-[#05070a]" : "text-[#8b9bb4] hover:text-[#e6edf3]"
+                }`}
+              >
+                2×2 QUAD
+              </button>
+            </div>
+
             {/* Live Stats */}
-            <div className="flex flex-wrap items-center gap-4 pl-1">
+            <div className="flex flex-wrap items-center gap-3.5 pl-1">
               <div>
-                <div className="text-[9px] text-[#7c8da6]">MARK PRICE</div>
-                <div className="text-sm font-bold text-cyan-300">
-                  {fmtUsd(activeMarket?.mark_price, (activeMarket?.mark_price ?? 0) >= 1000 ? 2 : 3)}
-                </div>
+                <div className="text-[9px] text-[#7c8da6]">MARK ({selectedSymbol})</div>
+                <div className="text-sm font-bold text-cyan-300">{fmtPrice(markPrice)}</div>
               </div>
               <div>
-                <div className="text-[9px] text-[#7c8da6]">FUNDING APR</div>
+                <div className="text-[9px] text-[#7c8da6]">FUND APR</div>
                 <div className={`font-bold ${(apr ?? 0) >= 0 ? "text-emerald-400" : "text-red-400"}`}>
-                  {apr !== null ? `${apr >= 0 ? "+" : ""}${apr.toFixed(1)}%` : "—"}
+                  {apr !== null && apr !== undefined ? `${apr >= 0 ? "+" : ""}${apr.toFixed(1)}%` : "—"}
                 </div>
               </div>
               <div className="hidden md:block">
-                <div className="text-[9px] text-[#7c8da6]">OPEN INTEREST</div>
-                <div className="text-[#e6edf3] font-semibold">
-                  {fmtCompactUsd(activeMarket?.open_interest_usd)}
-                </div>
+                <div className="text-[9px] text-[#7c8da6]">OPEN INT</div>
+                <div className="text-[#e6edf3] font-semibold">{fmtCompactUsd(openInterest)}</div>
               </div>
-              <div className="hidden lg:block">
-                <div className="text-[9px] text-[#7c8da6]">ADX-14 / ER-20</div>
+              <div className="hidden xl:block">
+                <div className="text-[9px] text-[#7c8da6]">ADX / ER</div>
                 <div className="text-[#e6edf3]">
                   {ind?.adx_14 !== null && ind?.adx_14 !== undefined ? ind.adx_14.toFixed(1) : "—"} /{" "}
                   {ind?.efficiency_ratio_20 !== null && ind?.efficiency_ratio_20 !== undefined
@@ -491,10 +628,10 @@ export default function TerminalPage() {
                     : "—"}
                 </div>
               </div>
-              <div className="hidden lg:block">
-                <div className="text-[9px] text-[#7c8da6]">REGIME ({interval.toUpperCase()})</div>
+              <div className="hidden xl:block">
+                <div className="text-[9px] text-[#7c8da6]">REGIME</div>
                 <div className="text-amber-400 font-bold uppercase">
-                  {(ind?.regime || activeMarket?.regime_1h || "N/A").replace("_", " ")}
+                  {(ind?.regime || dbMarket?.regime_1h || "N/A").replace("_", " ")}
                 </div>
               </div>
             </div>
@@ -543,100 +680,163 @@ export default function TerminalPage() {
 
         {/* Primary 12-Col Terminal Workspace */}
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
-          {/* Left 8 Columns: Real Hyperliquid OHLC Candlestick Chart */}
+          {/* Left 8 Columns: Single OHLCV Chart OR 2x2 Quad Multi-Chart Split */}
           <section className="xl:col-span-8 terminal-panel flex flex-col">
             <div className="terminal-panel-header px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-3">
-                <span>
-                  {selectedSymbol}/USD PERP — {interval.toUpperCase()} OHLCV
-                </span>
-                <span className="text-[10px] font-normal text-amber-300">
-                  ● EMA20:{" "}
-                  {ind?.ema_20 !== null && ind?.ema_20 !== undefined ? fmtUsd(ind.ema_20) : "—"}
-                </span>
-                <span className="text-[10px] font-normal text-cyan-300">
-                  ● EMA50:{" "}
-                  {ind?.ema_50 !== null && ind?.ema_50 !== undefined ? fmtUsd(ind.ema_50) : "—"}
-                </span>
-                <span className="hidden sm:inline text-[10px] font-normal text-[#8b9bb4]">
-                  ATR14%: {ind?.atr_pct !== null && ind?.atr_pct !== undefined ? `${ind.atr_pct.toFixed(2)}%` : "—"}
-                </span>
-              </div>
-              <div className="flex items-center gap-2 text-[10px] font-normal text-[#8b9bb4]">
-                {candleData && (
-                  <span>
-                    {candleData.candles.length} BARS {candleData.cached ? "(30s CACHE)" : "(LIVE)"}
-                  </span>
+              {chartLayout === "single" ? (
+                <>
+                  <div className="flex items-center gap-3">
+                    <span>
+                      {selectedSymbol}/USD PERP — {interval.toUpperCase()} OHLCV
+                    </span>
+                    <span className="text-[10px] font-normal text-amber-300">
+                      ● EMA20: {ind?.ema_20 !== null && ind?.ema_20 !== undefined ? fmtPrice(ind.ema_20) : "—"}
+                    </span>
+                    <span className="text-[10px] font-normal text-cyan-300">
+                      ● EMA50: {ind?.ema_50 !== null && ind?.ema_50 !== undefined ? fmtPrice(ind.ema_50) : "—"}
+                    </span>
+                    <span className="hidden sm:inline text-[10px] font-normal text-[#8b9bb4]">
+                      ATR14%: {ind?.atr_pct !== null && ind?.atr_pct !== undefined ? `${ind.atr_pct.toFixed(2)}%` : "—"}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 text-[10px] font-normal text-[#8b9bb4]">
+                    {candleData && (
+                      <span>
+                        {candleData.candles.length} BARS {candleData.cached ? "(30s CACHE)" : "(LIVE)"}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => loadCandles(selectedSymbol, interval)}
+                      className="px-1.5 py-0.5 border border-[#243042] hover:border-amber-500 text-[#cbd5e1]"
+                    >
+                      RELOAD
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <span>MULTI-CHART 2×2 SPLIT VIEW ({quadSymbols.join(" · ")}) — {interval.toUpperCase()}</span>
+                  <span className="text-[10px] font-normal text-[#8b9bb4]">Klik simbol pane untuk fokus &amp; L2 orderbook</span>
+                </>
+              )}
+            </div>
+
+            {chartLayout === "single" ? (
+              <div className="relative p-2 bg-[#070a0f]">
+                <div ref={chartContainerRef} className="w-full h-[410px]" />
+                {candleLoading && !candleData && (
+                  <div className="absolute inset-0 flex items-center justify-center bg-[#070a0f]/80 font-mono text-xs text-amber-400">
+                    Memuat candle live Hyperliquid ({selectedSymbol} {interval})…
+                  </div>
                 )}
-                <button
-                  type="button"
-                  onClick={() => loadCandles(selectedSymbol, interval)}
-                  className="px-1.5 py-0.5 border border-[#243042] hover:border-amber-500 text-[#cbd5e1]"
-                >
-                  RELOAD
-                </button>
+                {candleError && (
+                  <div className="mt-2 p-2 border border-red-500/40 bg-red-950/30 font-mono text-xs text-red-300">
+                    {candleError} (Zero synthetic candles ditampilkan.)
+                  </div>
+                )}
               </div>
-            </div>
-            <div className="relative p-2 bg-[#070a0f]">
-              <div ref={chartContainerRef} className="w-full h-[410px]" />
-              {candleLoading && !candleData && (
-                <div className="absolute inset-0 flex items-center justify-center bg-[#070a0f]/80 font-mono text-xs text-amber-400">
-                  Memuat candle live Hyperliquid ({selectedSymbol} {interval})…
-                </div>
-              )}
-              {candleError && (
-                <div className="mt-2 p-2 border border-red-500/40 bg-red-950/30 font-mono text-xs text-red-300">
-                  {candleError} (Zero synthetic candles ditampilkan.)
-                </div>
-              )}
-            </div>
+            ) : (
+              <div className="p-2 grid grid-cols-1 md:grid-cols-2 gap-2 bg-[#05070a]">
+                {quadSymbols.map((sym) => (
+                  <MiniCandleChart
+                    key={`${sym}-${interval}`}
+                    symbol={sym}
+                    interval={interval}
+                    active={selectedSymbol === sym}
+                    onSelect={(s) => setSelectedSymbol(s)}
+                  />
+                ))}
+              </div>
+            )}
           </section>
 
-          {/* Right 4 Columns: L2 Orderbook Depth + 1-Click Paper Copilot Ticket */}
+          {/* Right 4 Columns: Live L2 Depth Ladder + 1-Click Paper Copilot Ticket */}
           <div className="xl:col-span-4 space-y-3">
-            {/* L2 Orderbook Microstructure */}
+            {/* Live L2 Orderbook Depth Ladder */}
             <section className="terminal-panel">
               <div className="terminal-panel-header px-3 py-1.5 flex items-center justify-between">
-                <span>L2 ORDERBOOK MICROSTRUCTURE</span>
+                <span>L2 ORDERBOOK LADDER ({selectedSymbol})</span>
                 <span className="text-[10px] text-[#8b9bb4]">
-                  SPREAD {ob ? `${ob.spread_bps.toFixed(2)} BPS` : "—"}
+                  {ob ? `${ob.spread_bps.toFixed(2)} BPS` : "—"} {obSource === "hyperliquid_live" ? "· LIVE" : ""}
                 </span>
               </div>
-              <div className="p-3 font-mono text-xs tabular-nums space-y-2.5">
+              <div className="p-2.5 font-mono text-[11px] tabular-nums space-y-2">
                 {ob ? (
                   <>
-                    <div className="grid grid-cols-2 gap-2">
-                      <div className="p-2 bg-emerald-950/25 border border-emerald-500/30">
-                        <div className="text-[10px] text-emerald-400/80">BEST BID</div>
-                        <div className="text-sm font-bold text-emerald-300">
-                          {fmtUsd(ob.best_bid, ob.best_bid >= 1000 ? 2 : 3)}
+                    {/* Top 5 Asks Ladder */}
+                    {asksLadder.length > 0 && (
+                      <div className="space-y-0.5">
+                        <div className="grid grid-cols-3 text-[9px] text-[#7c8da6] px-1">
+                          <span>PRICE (USD)</span>
+                          <span className="text-right">SIZE</span>
+                          <span className="text-right">NOTIONAL</span>
                         </div>
-                        <div className="text-[10px] text-[#8b9bb4] mt-0.5">
-                          Depth: {fmtCompactUsd(ob.bid_depth_usd)}
-                        </div>
+                        {asksLadder.map((lv, idx) => {
+                          const w = Math.max(4, Math.min(100, (lv.notional_usd / maxLevelNotional) * 100));
+                          return (
+                            <div
+                              key={`ask-${idx}`}
+                              className="relative grid grid-cols-3 px-1 py-0.5 overflow-hidden"
+                            >
+                              <div
+                                className="absolute right-0 top-0 bottom-0 bg-red-500/18 pointer-events-none"
+                                style={{ width: `${w}%` }}
+                              />
+                              <span className="relative text-red-300 font-semibold">{fmtPrice(lv.price)}</span>
+                              <span className="relative text-right text-[#cbd5e1]">{lv.size.toFixed(3)}</span>
+                              <span className="relative text-right text-[#9fb0c7]">
+                                {fmtCompactUsd(lv.notional_usd)}
+                              </span>
+                            </div>
+                          );
+                        })}
                       </div>
-                      <div className="p-2 bg-red-950/25 border border-red-500/30">
-                        <div className="text-[10px] text-red-400/80">BEST ASK</div>
-                        <div className="text-sm font-bold text-red-300">
-                          {fmtUsd(ob.best_ask, ob.best_ask >= 1000 ? 2 : 3)}
-                        </div>
-                        <div className="text-[10px] text-[#8b9bb4] mt-0.5">
-                          Depth: {fmtCompactUsd(ob.ask_depth_usd)}
-                        </div>
-                      </div>
+                    )}
+
+                    {/* Spread / Best Bid-Ask Separator */}
+                    <div className="flex items-center justify-between px-2 py-1 bg-[#0d121b] border-y border-[#1e2633] text-[10px]">
+                      <span className="text-emerald-300 font-bold">BID {fmtPrice(ob.best_bid)}</span>
+                      <span className="text-amber-400">SPREAD {ob.spread_bps.toFixed(2)} BPS</span>
+                      <span className="text-red-300 font-bold">ASK {fmtPrice(ob.best_ask)}</span>
                     </div>
 
-                    {/* Visual Bid/Ask Depth Imbalance Bar */}
-                    <div>
-                      <div className="flex justify-between text-[10px] mb-1">
-                        <span className="text-emerald-400">BID {bidPct.toFixed(1)}%</span>
-                        <span className="text-[#8b9bb4]">
-                          IMB {ob.imbalance_ratio >= 0 ? "+" : ""}
-                          {ob.imbalance_ratio.toFixed(3)}
-                        </span>
-                        <span className="text-red-400">ASK {(100 - bidPct).toFixed(1)}%</span>
+                    {/* Top 5 Bids Ladder */}
+                    {bidsLadder.length > 0 && (
+                      <div className="space-y-0.5">
+                        {bidsLadder.map((lv, idx) => {
+                          const w = Math.max(4, Math.min(100, (lv.notional_usd / maxLevelNotional) * 100));
+                          return (
+                            <div
+                              key={`bid-${idx}`}
+                              className="relative grid grid-cols-3 px-1 py-0.5 overflow-hidden"
+                            >
+                              <div
+                                className="absolute right-0 top-0 bottom-0 bg-emerald-500/18 pointer-events-none"
+                                style={{ width: `${w}%` }}
+                              />
+                              <span className="relative text-emerald-300 font-semibold">{fmtPrice(lv.price)}</span>
+                              <span className="relative text-right text-[#cbd5e1]">{lv.size.toFixed(3)}</span>
+                              <span className="relative text-right text-[#9fb0c7]">
+                                {fmtCompactUsd(lv.notional_usd)}
+                              </span>
+                            </div>
+                          );
+                        })}
                       </div>
-                      <div className="h-2.5 w-full bg-red-500/40 overflow-hidden flex border border-[#1e2633]">
+                    )}
+
+                    {/* Visual Bid/Ask Depth Imbalance Bar */}
+                    <div className="pt-1">
+                      <div className="flex justify-between text-[10px] mb-1">
+                        <span className="text-emerald-400">
+                          BID {bidPct.toFixed(1)}% ({fmtCompactUsd(bidDepth)})
+                        </span>
+                        <span className="text-red-400">
+                          ASK {(100 - bidPct).toFixed(1)}% ({fmtCompactUsd(askDepth)})
+                        </span>
+                      </div>
+                      <div className="h-2 w-full bg-red-500/40 overflow-hidden flex border border-[#1e2633]">
                         <div
                           className="h-full bg-emerald-500/80 transition-all"
                           style={{ width: `${Math.max(4, Math.min(96, bidPct))}%` }}
@@ -646,7 +846,7 @@ export default function TerminalPage() {
                   </>
                 ) : (
                   <div className="py-4 text-center text-[#697991]">
-                    Snapshot orderbook L2 {selectedSymbol} belum tersedia.
+                    Memuat orderbook L2 {selectedSymbol}…
                   </div>
                 )}
               </div>
@@ -658,7 +858,7 @@ export default function TerminalPage() {
                 <span>1-CLICK PAPER COPILOT TICKET</span>
                 <span className="text-[10px] text-red-400">PAPER ONLY</span>
               </div>
-              <div className="p-3 font-mono text-xs space-y-3 tabular-nums">
+              <div className="p-3 font-mono text-xs space-y-2.5 tabular-nums">
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
@@ -704,9 +904,15 @@ export default function TerminalPage() {
                   </div>
                 </div>
 
+                {!isCopilotSupported && (
+                  <div className="p-2 bg-[#121620] border border-[#283447] text-[10px] text-amber-300">
+                    {selectedSymbol} aktif dalam mode analisis chart/L2 live. Paper Copilot saat ini mendukung pasangan ingestor utama (BTC, ETH, SOL).
+                  </div>
+                )}
+
                 <Button
                   onClick={handlePrepareTicket}
-                  disabled={ticketBusy || killSwitch}
+                  disabled={ticketBusy || killSwitch || !isCopilotSupported}
                   className="w-full"
                 >
                   {ticketBusy ? "EVALUATING RISKGATE…" : `SIAPKAN TIKET ${orderSide} ${selectedSymbol}`}
@@ -721,7 +927,7 @@ export default function TerminalPage() {
                     <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[#cbd5e1]">
                       <div className="flex justify-between">
                         <span className="text-[#7c8da6]">Mark</span>
-                        <span>{fmtUsd(ticket.prepared_mark_price)}</span>
+                        <span>{fmtPrice(ticket.prepared_mark_price)}</span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-[#7c8da6]">Size</span>
@@ -731,11 +937,11 @@ export default function TerminalPage() {
                       </div>
                       <div className="flex justify-between">
                         <span className="text-red-400">Stop Loss</span>
-                        <span className="text-red-300">{fmtUsd(ticket.stop_loss)}</span>
+                        <span className="text-red-300">{fmtPrice(ticket.stop_loss)}</span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-emerald-400">Take Profit</span>
-                        <span className="text-emerald-300">{fmtUsd(ticket.take_profit)}</span>
+                        <span className="text-emerald-300">{fmtPrice(ticket.take_profit)}</span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-[#7c8da6]">Margin</span>
@@ -832,9 +1038,9 @@ export default function TerminalPage() {
                         <td className="px-2 py-2 text-right">
                           {pos.size_coins.toFixed(4)} {pos.symbol}
                         </td>
-                        <td className="px-2 py-2 text-right">{fmtUsd(pos.entry_price)}</td>
-                        <td className="px-2 py-2 text-right text-red-300">{fmtUsd(pos.stop_loss)}</td>
-                        <td className="px-2 py-2 text-right text-emerald-300">{fmtUsd(pos.take_profit)}</td>
+                        <td className="px-2 py-2 text-right">{fmtPrice(pos.entry_price)}</td>
+                        <td className="px-2 py-2 text-right text-red-300">{fmtPrice(pos.stop_loss)}</td>
+                        <td className="px-2 py-2 text-right text-emerald-300">{fmtPrice(pos.take_profit)}</td>
                         <td className="px-2 py-2 text-right">{fmtUsd(pos.margin_locked_usd)}</td>
                         <td
                           className={`px-2 py-2 text-right font-bold ${

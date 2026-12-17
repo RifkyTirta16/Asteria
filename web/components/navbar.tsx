@@ -13,13 +13,16 @@ import {
 
 const DESK_TABS = [
   { href: "/dashboard", label: "DASHBOARD", key: "1", desc: "Multi-widget market, regime & whale pulse" },
-  { href: "/terminal", label: "CRYPTO", key: "2", desc: "Candlestick OHLC, L2 orderbook & 1-Click Paper Copilot" },
-  { href: "/derivatives", label: "DERIVATIVES", key: "3", desc: "Funding APR, OI, spread bps & 15m/1h/4h regime matrix" },
-  { href: "/whales", label: "WHALES", key: "4", desc: "Classified mainnet vaults, bagholder alerts & delta feed" },
-  { href: "/desk", label: "AI DESK", key: "5", desc: "2-stage Analyst -> Bear Skeptic -> Hardcoded RiskGate" },
-  { href: "/research", label: "BACKTEST", key: "6", desc: "202.71d walk-forward benchmark & Graduation Gate" },
-  { href: "/portfolio", label: "PORTFOLIO", key: "7", desc: "Isolated-margin paper positions, trades & kill-switch" },
-  { href: "/settings", label: "SETTINGS", key: "8", desc: "Risk corridor & AES-256-GCM BYOK vault" },
+  { href: "/screener", label: "SCREENER", key: "2", desc: "Full Hyperliquid perpetuals universe screener (150+ contracts)" },
+  { href: "/terminal", label: "CRYPTO", key: "3", desc: "Candlestick OHLC / Quad 2x2, L2 ladder & 1-Click Paper Copilot" },
+  { href: "/derivatives", label: "DERIVATIVES", key: "4", desc: "Funding APR, OI, spread bps & 15m/1h/4h regime matrix" },
+  { href: "/whales", label: "WHALES", key: "5", desc: "Classified mainnet vaults, bagholder alerts & delta feed" },
+  { href: "/analytics", label: "ANALYTICS", key: "6", desc: "Cross-asset correlation heatmap, realized vol & beta vs BTC" },
+  { href: "/news", label: "NEWS", key: "7", desc: "Live public crypto & macro RSS wire with category filters" },
+  { href: "/desk", label: "AI DESK", key: "8", desc: "2-stage Analyst -> Bear Skeptic -> Hardcoded RiskGate" },
+  { href: "/research", label: "BACKTEST", key: "9", desc: "202.71d walk-forward benchmark & Graduation Gate" },
+  { href: "/portfolio", label: "PORTFOLIO", key: "0", desc: "Isolated-margin paper positions, trades & kill-switch" },
+  { href: "/settings", label: "SETTINGS", key: "-", desc: "Risk corridor & AES-256-GCM BYOK vault" },
 ];
 
 export function Navbar() {
@@ -101,11 +104,13 @@ export function Navbar() {
     router.push("/login");
   };
 
+  const trimmedCmd = cmdQuery.trim();
   const filteredCommands = DESK_TABS.filter(
     (t) =>
-      t.label.toLowerCase().includes(cmdQuery.trim().toLowerCase()) ||
-      t.desc.toLowerCase().includes(cmdQuery.trim().toLowerCase())
+      t.label.toLowerCase().includes(trimmedCmd.toLowerCase()) ||
+      t.desc.toLowerCase().includes(trimmedCmd.toLowerCase())
   );
+  const tickerCandidate = /^[A-Za-z0-9]{2,10}$/.test(trimmedCmd) ? trimmedCmd.toUpperCase() : "";
 
   return (
     <>
@@ -258,16 +263,41 @@ export function Navbar() {
                 value={cmdQuery}
                 onChange={(e) => setCmdQuery(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && filteredCommands.length > 0) {
-                    setCmdOpen(false);
-                    router.push(filteredCommands[0].href);
+                  if (e.key === "Enter") {
+                    if (filteredCommands.length > 0) {
+                      setCmdOpen(false);
+                      router.push(filteredCommands[0].href);
+                    } else if (tickerCandidate) {
+                      setCmdOpen(false);
+                      router.push(`/terminal?symbol=${encodeURIComponent(tickerCandidate)}`);
+                    }
                   }
                 }}
-                placeholder="Ketik nama desk (dashboard, crypto, derivatives, whales, ai, backtest, portfolio, settings)…"
+                placeholder="Ketik desk (screener, analytics, news, crypto…) atau ticker (HYPE, DOGE, SUI)…"
                 className="w-full h-8 px-2.5 bg-[#05070a] border border-[#283447] text-xs text-[#e6edf3] focus:outline-none focus:border-amber-500"
               />
             </div>
             <div className="max-h-72 overflow-y-auto divide-y divide-[#141a24]">
+              {tickerCandidate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCmdOpen(false);
+                    router.push(`/terminal?symbol=${encodeURIComponent(tickerCandidate)}`);
+                  }}
+                  className="w-full flex items-center justify-between px-3 py-2 text-left bg-[#0c141d] hover:bg-[#142030] transition-colors"
+                >
+                  <div>
+                    <div className="text-xs font-bold text-cyan-300">
+                      OPEN CHART: {tickerCandidate}-PERP
+                    </div>
+                    <div className="text-[11px] text-[#8b9bb4]">
+                      Buka candlestick OHLCV + L2 Orderbook live di Crypto Desk
+                    </div>
+                  </div>
+                  <span className="text-[10px] text-cyan-400">/terminal?symbol={tickerCandidate}</span>
+                </button>
+              )}
               {filteredCommands.map((item) => (
                 <button
                   key={item.href}

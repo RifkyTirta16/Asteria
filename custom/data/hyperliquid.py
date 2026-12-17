@@ -298,6 +298,134 @@ def parse_l2_book(raw_json: Any, *, top_n: int = 10) -> OrderbookSummary:
     )
 
 
+def parse_universe_screener(raw_json: Any) -> list[dict[str, Any]]:
+    """Parse Hyperliquid `metaAndAssetCtxs` payload for the entire active perp universe.
+
+    Skips delisted contracts or entries missing valid positive prices without failing
+    the entire universe snapshot.
+    """
+    if not isinstance(raw_json, (list, tuple)) or len(raw_json) < 2:
+        raise HyperliquidAPIError(
+            "Malformed metaAndAssetCtxs payload: expected 2-element list [meta, assetCtxs]"
+        )
+
+    meta, asset_ctxs = raw_json[0], raw_json[1]
+    if not isinstance(meta, dict) or not isinstance(meta.get("universe"), list):
+        raise HyperliquidAPIError("Malformed metaAndAssetCtxs payload: missing meta.universe list")
+    if not isinstance(asset_ctxs, list):
+        raise HyperliquidAPIError("Malformed metaAndAssetCtxs payload: assetCtxs is not a list")
+
+    universe = meta["universe"]
+    if len(universe) != len(asset_ctxs):
+        raise HyperliquidAPIError(
+            f"Malformed metaAndAssetCtxs payload: universe length ({len(universe)}) != "
+            f"assetCtxs length ({len(asset_ctxs)})"
+        )
+
+    rows: list[dict[str, Any]] = []
+    for entry, ctx in zip(universe, asset_ctxs):
+        if not isinstance(entry, dict) or not isinstance(ctx, dict):
+            continue
+        if entry.get("isDelisted") is True:
+            continue
+        raw_name = entry.get("name")
+        if not raw_name:
+            continue
+        sym = str(raw_name).strip().upper()
+        if not sym:
+            continue
+
+        try:
+            mark_price = _parse_required_float(ctx.get("markPx"), f"{sym}.markPx")
+            if mark_price <= 0.0:
+                continue
+            oracle_price = _parse_optional_float(ctx.get("oraclePx"), f"{sym}.oraclePx")
+            mid_price = _parse_optional_float(ctx.get("midPx"), f"{sym}.midPx")
+            funding_hourly = _parse_required_float(ctx.get("funding"), f"{sym}.funding")
+            oi_coins = _parse_required_float(ctx.get("openInterest"), f"{sym}.openInterest")
+            volume_24h_usd = _parse_required_float(ctx.get("dayNtlVlm"), f"{sym}.dayNtlVlm")
+            prev_day_price = _parse_optional_float(ctx.get("prevDayPx"), f"{sym}.prevDayPx")
+        except HyperliquidAPIError:
+            continue
+
+        if oi_coins < 0.0 or volume_24h_usd < 0.0:
+            continue
+
+        oi_usd = oi_coins * mark_price
+        funding_annualized_pct = funding_hourly * 24.0 * 365.0 * 100.0
+        change_24h_pct: Optional[float] = None
+        if prev_day_price is not None and prev_day_price > 0.0:
+            change_24h_pct = ((mark_price - prev_day_price) / prev_day_price) * 100.0
+
+        premium_bps: Optional[float] = None
+        if oracle_price is not None and oracle_price > 0.0:
+            premium_bps = ((mark_price - oracle_price) / oracle_price) * 10_000.0
+
+        raw_max_lev = entry.get("maxLeverage")
+        max_leverage: Optional[int] = None
+        if isinstance(raw_max_lev, (int, float)) and math.isfinite(float(raw_max_lev)) and raw_max_lev > 0:
+            max_leverage = int(raw_max_lev)
+
+        rows.append(
+            {
+                "symbol": sym,
+                "mark_price": mark_price,
+                "oracle_price": oracle_price,
+                "mid_price": mid_price,
+                "prev_day_price": prev_day_price,
+                "change_24h_pct": round(change_24h_pct, 4) if change_24h_pct is not None else None,
+                "funding_rate_hourly": funding_hourly,
+                "funding_rate_annualized_pct": round(funding_annualized_pct, 4),
+                "premium_bps": round(premium_bps, 4) if premium_bps is not None else None,
+                "open_interest_coins": oi_coins,
+                "open_interest_usd": round(oi_usd, 2),
+                "volume_24h_usd": round(volume_24h_usd, 2),
+                "max_leverage": max_leverage,
+            }
+        )
+
+    return rows
+
+
+def parse_l2_book_levels(raw_json: Any, *, top_n: int = 10) -> dict[str, Any]:
+    """Parse Hyperliquid `l2Book` into summary metrics plus top-N bid/ask depth ladders."""
+    summary = parse_l2_book(raw_json, top_n=top_n)
+    levels_raw = raw_json["levels"]
+    bids_raw = levels_raw[0][:top_n]
+    asks_raw = levels_raw[1][:top_n]
+
+    def _build_ladder(raw_side: list[Any], side_name: str) -> list[dict[str, float]]:
+        ladder: list[dict[str, float]] = []
+        cum = 0.0
+        for idx, lv in enumerate(raw_side):
+            px = _parse_required_float(lv.get("px"), f"{side_name}[{idx}].px")
+            sz = _parse_required_float(lv.get("sz"), f"{side_name}[{idx}].sz")
+            notional = px * sz
+            cum += notional
+            ladder.append(
+                {
+                    "price": px,
+                    "size": sz,
+                    "notional_usd": round(notional, 2),
+                    "cum_notional_usd": round(cum, 2),
+                }
+            )
+        return ladder
+
+    return {
+        "best_bid": summary.best_bid,
+        "best_ask": summary.best_ask,
+        "mid_price": summary.mid_price,
+        "spread_bps": round(summary.spread_bps, 4),
+        "imbalance_ratio": round(summary.imbalance_ratio, 4),
+        "bid_depth_usd": round(summary.bid_notional_top_n, 2),
+        "ask_depth_usd": round(summary.ask_notional_top_n, 2),
+        "levels": summary.levels,
+        "bids": _build_ladder(bids_raw, "bids"),
+        "asks": _build_ladder(asks_raw, "asks"),
+    }
+
+
 def parse_candles(raw_json: Any) -> list[Candle]:
     """Parse Hyperliquid `candleSnapshot` JSON list into chronologically sorted `Candle` objects."""
     if not isinstance(raw_json, list):
@@ -564,6 +692,16 @@ def fetch_meta_and_asset_ctxs(
     return parse_meta_and_asset_ctxs(raw, symbols)
 
 
+def fetch_universe_screener(
+    *,
+    client: Optional[httpx.Client] = None,
+    timeout: float = 15.0,
+) -> list[dict[str, Any]]:
+    """Fetch live `metaAndAssetCtxs` from Hyperliquid for the full perpetual universe."""
+    raw = post_info({"type": "metaAndAssetCtxs"}, client=client, timeout=timeout)
+    return parse_universe_screener(raw)
+
+
 def fetch_l2_book(
     symbol: str,
     *,
@@ -578,6 +716,22 @@ def fetch_l2_book(
         timeout=timeout,
     )
     return parse_l2_book(raw, top_n=top_n)
+
+
+def fetch_l2_book_levels(
+    symbol: str,
+    *,
+    top_n: int = 10,
+    client: Optional[httpx.Client] = None,
+    timeout: float = 15.0,
+) -> dict[str, Any]:
+    """Fetch live L2 orderbook for `symbol` including top-N bid/ask depth ladders."""
+    raw = post_info(
+        {"type": "l2Book", "coin": symbol.strip().upper()},
+        client=client,
+        timeout=timeout,
+    )
+    return parse_l2_book_levels(raw, top_n=top_n)
 
 
 def fetch_candles(
@@ -718,10 +872,14 @@ __all__ = [
     "detect_recent_swings",
     "fetch_candles",
     "fetch_l2_book",
+    "fetch_l2_book_levels",
     "fetch_meta_and_asset_ctxs",
     "fetch_perp_markets",
+    "fetch_universe_screener",
     "parse_candles",
     "parse_l2_book",
+    "parse_l2_book_levels",
     "parse_meta_and_asset_ctxs",
+    "parse_universe_screener",
     "post_info",
 ]

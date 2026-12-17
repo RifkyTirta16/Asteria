@@ -38,11 +38,15 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 
+from custom.data.analytics import compute_correlation_and_vol_matrix
 from custom.data.hyperliquid import (
     TIMEFRAME_INTERVAL_MS,
     compute_timeframe_indicators,
     fetch_candles,
+    fetch_l2_book_levels,
+    fetch_universe_screener,
 )
+from custom.data.news import fetch_live_crypto_news
 from custom.data.schemas import (
     MarketWhaleSnapshot,
     OnChainFlowSummary,
@@ -689,6 +693,103 @@ async def auth_me(current_user: CurrentUser):
 _CANDLE_CACHE_TTL_SECONDS = 30.0
 _candle_cache: dict[tuple[str, str, int], tuple[float, dict[str, Any]]] = {}
 
+_SCREENER_CACHE_TTL_SECONDS = 20.0
+_screener_cache: Optional[tuple[float, list[dict[str, Any]]]] = None
+
+_L2_CACHE_TTL_SECONDS = 10.0
+_l2_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
+
+_ANALYTICS_CACHE_TTL_SECONDS = 60.0
+_analytics_cache: dict[tuple[tuple[str, ...], str, int], tuple[float, dict[str, Any]]] = {}
+
+_NEWS_CACHE_TTL_SECONDS = 120.0
+_news_cache: Optional[tuple[float, dict[str, Any]]] = None
+
+
+async def _get_screener_rows() -> tuple[list[dict[str, Any]], bool]:
+    """Fetch full Hyperliquid perp universe with 20s shared TTL cache."""
+    global _screener_cache
+    now_mono = time.monotonic()
+    if _screener_cache is not None and (now_mono - _screener_cache[0]) < _SCREENER_CACHE_TTL_SECONDS:
+        return _screener_cache[1], True
+    rows = await asyncio.to_thread(fetch_universe_screener)
+    _screener_cache = (now_mono, rows)
+    return rows, False
+
+
+@app.get("/api/v1/markets/screener")
+async def markets_screener(
+    q: Optional[str] = None,
+    sort: str = "volume",
+    order: str = "desc",
+    limit: int = 100,
+):
+    """Full-universe Hyperliquid perpetuals screener with 20s server TTL cache."""
+    try:
+        rows, cached = await _get_screener_rows()
+    except Exception as exc:
+        logger.warning("Failed to fetch Hyperliquid universe screener: %r", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Gagal memuat screener universe Hyperliquid: {exc}",
+        )
+
+    total_oi = sum(float(r.get("open_interest_usd") or 0.0) for r in rows)
+    total_vol = sum(float(r.get("volume_24h_usd") or 0.0) for r in rows)
+    pos_funding = sum(1 for r in rows if float(r.get("funding_rate_hourly") or 0.0) > 0.0)
+    neg_funding = sum(1 for r in rows if float(r.get("funding_rate_hourly") or 0.0) < 0.0)
+    gainers_cnt = sum(1 for r in rows if (r.get("change_24h_pct") or 0.0) > 0.0)
+    losers_cnt = sum(1 for r in rows if (r.get("change_24h_pct") or 0.0) < 0.0)
+
+    # Liquid subset for highlights (volume >= $500k or fallback to all)
+    liquid = [r for r in rows if float(r.get("volume_24h_usd") or 0.0) >= 500_000.0] or rows
+    with_chg = [r for r in liquid if r.get("change_24h_pct") is not None]
+    top_gainers = sorted(with_chg, key=lambda r: float(r["change_24h_pct"]), reverse=True)[:5]
+    top_losers = sorted(with_chg, key=lambda r: float(r["change_24h_pct"]))[:5]
+    top_funding_pos = sorted(liquid, key=lambda r: float(r["funding_rate_annualized_pct"]), reverse=True)[:5]
+    top_funding_neg = sorted(liquid, key=lambda r: float(r["funding_rate_annualized_pct"]))[:5]
+
+    filtered = rows
+    if q and q.strip():
+        needle = q.strip().upper()
+        filtered = [r for r in rows if needle in str(r.get("symbol", "")).upper()]
+
+    sort_key_map = {
+        "volume": lambda r: float(r.get("volume_24h_usd") or 0.0),
+        "oi": lambda r: float(r.get("open_interest_usd") or 0.0),
+        "funding": lambda r: float(r.get("funding_rate_annualized_pct") or 0.0),
+        "change": lambda r: float(r["change_24h_pct"]) if r.get("change_24h_pct") is not None else -1e9,
+        "premium": lambda r: float(r["premium_bps"]) if r.get("premium_bps") is not None else -1e9,
+        "price": lambda r: float(r.get("mark_price") or 0.0),
+        "symbol": lambda r: str(r.get("symbol") or ""),
+    }
+    key_fn = sort_key_map.get(sort.strip().lower(), sort_key_map["volume"])
+    reverse = order.strip().lower() != "asc"
+    sorted_rows = sorted(filtered, key=key_fn, reverse=reverse)
+    safe_limit = max(1, min(int(limit), 300))
+
+    return {
+        "universe_count": len(rows),
+        "filtered_count": len(filtered),
+        "cached": cached,
+        "totals": {
+            "total_oi_usd": round(total_oi, 2),
+            "total_volume_24h_usd": round(total_vol, 2),
+            "positive_funding_count": pos_funding,
+            "negative_funding_count": neg_funding,
+            "gainers_count": gainers_cnt,
+            "losers_count": losers_cnt,
+        },
+        "highlights": {
+            "top_gainers": top_gainers,
+            "top_losers": top_losers,
+            "top_funding_pos": top_funding_pos,
+            "top_funding_neg": top_funding_neg,
+        },
+        "items": sorted_rows[:safe_limit],
+        "paper_trading_only": PAPER_TRADING_ONLY,
+    }
+
 
 def _running_ema_series(values: list[float], period: int) -> list[Optional[float]]:
     out: list[Optional[float]] = [None] * len(values)
@@ -969,20 +1070,54 @@ async def markets_history(symbol: str, session: DBSession, limit: int = 200):
 
 
 @app.get("/api/v1/markets/{symbol}/orderbook")
-async def markets_orderbook(symbol: str, session: DBSession):
-    sym = symbol.upper()
+async def markets_orderbook(
+    symbol: str,
+    session: DBSession,
+    live: bool = False,
+    depth: int = 5,
+):
+    sym = symbol.strip().upper()
+    safe_depth = max(1, min(int(depth), 20))
+    if live:
+        cache_key = (sym, safe_depth)
+        now_mono = time.monotonic()
+        cached_entry = _l2_cache.get(cache_key)
+        if cached_entry is not None and (now_mono - cached_entry[0]) < _L2_CACHE_TTL_SECONDS:
+            return {
+                "symbol": sym,
+                "available": True,
+                "source": "hyperliquid_live",
+                "cached": True,
+                "orderbook": cached_entry[1],
+            }
+        try:
+            ob_live = await asyncio.to_thread(fetch_l2_book_levels, sym, top_n=safe_depth)
+            ob_live["recorded_at_utc"] = datetime.now(timezone.utc).isoformat()
+            _l2_cache[cache_key] = (now_mono, ob_live)
+            return {
+                "symbol": sym,
+                "available": True,
+                "source": "hyperliquid_live",
+                "cached": False,
+                "orderbook": ob_live,
+            }
+        except Exception as exc:
+            logger.warning("Live L2 orderbook fetch failed for %s: %r", sym, exc)
+
     repo = SnapshotRepository(session)
     row = await repo.latest_orderbook(sym)
     if row is None:
         return {
             "symbol": sym,
             "available": False,
+            "source": "none",
             "orderbook": None,
-            "note": "Belum ada snapshot orderbook L2; jalankan market ingestor.",
+            "note": "Belum ada snapshot orderbook L2; jalankan market ingestor atau aktifkan live=true.",
         }
     return {
         "symbol": sym,
         "available": True,
+        "source": "db_snapshot",
         "orderbook": {
             "best_bid": row.best_bid,
             "best_ask": row.best_ask,
@@ -990,8 +1125,124 @@ async def markets_orderbook(symbol: str, session: DBSession):
             "imbalance_ratio": row.imbalance_ratio,
             "bid_depth_usd": row.bid_depth_usd,
             "ask_depth_usd": row.ask_depth_usd,
+            "bids": [],
+            "asks": [],
             "recorded_at_utc": _ensure_utc(row.recorded_at_utc).isoformat(),
         },
+    }
+
+
+@app.get("/api/v1/analytics/matrix")
+async def analytics_matrix(
+    symbols: str = "BTC,ETH,SOL,HYPE,DOGE,SUI",
+    interval: str = "1h",
+    limit: int = 120,
+):
+    """Cross-asset Pearson correlation matrix, realized vol, beta vs BTC & funding carry."""
+    tf = interval.strip().lower()
+    if tf not in TIMEFRAME_INTERVAL_MS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported interval '{interval}'. Expected one of {tuple(TIMEFRAME_INTERVAL_MS)}",
+        )
+    sym_list = tuple(dict.fromkeys(s.strip().upper() for s in symbols.split(",") if s.strip()))[:8]
+    if len(sym_list) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Minimal 2 simbol diperlukan untuk matriks korelasi.",
+        )
+    safe_limit = max(30, min(int(limit), 240))
+    cache_key = (sym_list, tf, safe_limit)
+    now_mono = time.monotonic()
+    cached_entry = _analytics_cache.get(cache_key)
+    if cached_entry is not None and (now_mono - cached_entry[0]) < _ANALYTICS_CACHE_TTL_SECONDS:
+        return {**cached_entry[1], "cached": True}
+
+    screener_by_sym: dict[str, dict[str, Any]] = {}
+    try:
+        scr_rows, _ = await _get_screener_rows()
+        screener_by_sym = {str(r["symbol"]).upper(): r for r in scr_rows}
+    except Exception as exc:
+        logger.warning("Screener metadata unavailable during analytics matrix: %r", exc)
+
+    sem = asyncio.Semaphore(3)
+    candles_by_sym: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+
+    async def _fetch_one(sym: str) -> None:
+        async with sem:
+            try:
+                candles = await asyncio.to_thread(
+                    fetch_candles,
+                    sym,
+                    tf,  # type: ignore[arg-type]
+                    lookback_candles=safe_limit,
+                )
+                candles_by_sym[sym] = candles
+            except Exception as exc:
+                errors[sym] = str(exc)[:140]
+
+    await asyncio.gather(*[_fetch_one(s) for s in sym_list])
+
+    if len(candles_by_sym) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Gagal memuat candle yang cukup untuk matriks analitik: {errors}",
+        )
+
+    ordered_candles = {s: candles_by_sym[s] for s in sym_list if s in candles_by_sym}
+    result = compute_correlation_and_vol_matrix(
+        ordered_candles,
+        screener_by_sym,
+        interval=tf,  # type: ignore[arg-type]
+    )
+    payload = {
+        **result,
+        "errors": errors,
+        "cached": False,
+        "computed_at_utc": datetime.now(timezone.utc).isoformat(),
+        "paper_trading_only": PAPER_TRADING_ONLY,
+    }
+    _analytics_cache[cache_key] = (now_mono, payload)
+    return payload
+
+
+@app.get("/api/v1/news/latest")
+async def news_latest(
+    q: Optional[str] = None,
+    tag: Optional[str] = None,
+    limit: int = 40,
+):
+    """Live public crypto & macro RSS news wire with 120s server TTL cache."""
+    global _news_cache
+    now_mono = time.monotonic()
+    cached = False
+    if _news_cache is not None and (now_mono - _news_cache[0]) < _NEWS_CACHE_TTL_SECONDS:
+        base_payload = _news_cache[1]
+        cached = True
+    else:
+        base_payload = await fetch_live_crypto_news()
+        _news_cache = (now_mono, base_payload)
+
+    items = list(base_payload.get("items") or [])
+    if tag and tag.strip() and tag.strip().upper() != "ALL":
+        want_tag = tag.strip().upper()
+        items = [it for it in items if want_tag in (it.get("tags") or [])]
+    if q and q.strip():
+        needle = q.strip().lower()
+        items = [
+            it
+            for it in items
+            if needle in str(it.get("title", "")).lower() or needle in str(it.get("summary", "")).lower()
+        ]
+    safe_limit = max(1, min(int(limit), 100))
+    return {
+        "fetched_at_utc": base_payload.get("fetched_at_utc"),
+        "cached": cached,
+        "sources_status": base_payload.get("sources_status", []),
+        "sentiment_note": base_payload.get("sentiment_note", ""),
+        "total_items": len(items),
+        "items": items[:safe_limit],
     }
 
 
