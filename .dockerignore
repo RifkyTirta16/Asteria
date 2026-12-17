@@ -1,0 +1,19 @@
+# Exclude heavy upstream, local virtualenvs, secrets, and local SQLite DBs from Docker builds
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+.venv
+__pycache__
+*.py[cod]
+.pytest_cache
+FinceptTerminal
+web
+data
+runtime
+secrets
+custom/*.db
+custom/*.db-wal
+custom/*.db-shm
+*.log

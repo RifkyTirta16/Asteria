@@ -1,0 +1,13 @@
+# Railway deployment configuration — Asteria FastAPI Backend
+# Untuk worker `asteria-ingestor`, tambahkan service kedua di Railway project yang sama
+# dengan Dockerfile path `custom/workers/Dockerfile.ingestor`.
+
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "custom/api/Dockerfile.backend"
+
+[deploy]
+healthcheckPath = "/healthz"
+healthcheckTimeout = 60
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 5

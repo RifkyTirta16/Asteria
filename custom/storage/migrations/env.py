@@ -13,17 +13,19 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from custom.storage.db import Base  # noqa: F401  (registers all models)
+from custom.storage.db import Base, _normalize_database_url  # noqa: F401  (registers all models)
 import custom.storage.models  # noqa: F401  (populate Base.metadata)
 
 config = context.config
-fileConfig(config.config_file_name)
+if config.config_file_name is not None:
+    fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
 
 
 def get_url() -> str:
-    return os.getenv("DATABASE_URL", config.get_main_option("sqlalchemy.url"))
+    raw = os.getenv("DATABASE_URL") or config.get_main_option("sqlalchemy.url") or ""
+    return _normalize_database_url(raw)
 
 
 def run_migrations_offline() -> None:

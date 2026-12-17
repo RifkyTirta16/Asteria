@@ -1,0 +1,74 @@
+# Render Blueprint — Asteria Backend + Shared Market Ingestor + PostgreSQL + Redis
+# Dokumentasi lengkap: lihat DEPLOY.md
+# 100% Paper Trading Only (PAPER_TRADING_ONLY=True, LIVE_EXECUTION_HARD_DISABLED=True)
+
+databases:
+  - name: asteria-db
+    plan: free
+    databaseName: asteria
+    user: asteria
+
+services:
+  - type: keyvalue
+    name: asteria-redis
+    plan: free
+    ipAllowList: []
+
+  - type: web
+    name: asteria-api
+    runtime: docker
+    dockerfilePath: ./custom/api/Dockerfile.backend
+    dockerContext: .
+    plan: starter
+    healthCheckPath: /healthz
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: asteria-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: asteria-redis
+          property: connectionString
+      - key: API_JWT_SECRET
+        generateValue: true
+      - key: ASTERIA_MASTER_KEY
+        sync: false # Set via dashboard: output dari `python -m custom.scripts.preflight_deploy --generate-secrets`
+      - key: CORS_ORIGINS
+        sync: false # Set ke URL Vercel Anda, mis. https://asteria.vercel.app
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: PAPER_TRADING_ONLY
+        value: "True"
+      - key: LIVE_EXECUTION_HARD_DISABLED
+        value: "True"
+      - key: LOG_LEVEL
+        value: "INFO"
+
+  - type: worker
+    name: asteria-ingestor
+    runtime: docker
+    dockerfilePath: ./custom/workers/Dockerfile.ingestor
+    dockerContext: .
+    plan: starter
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: asteria-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: asteria-redis
+          property: connectionString
+      - key: SYMBOLS
+        value: "BTC,ETH,SOL"
+      - key: COLLECTION_INTERVAL_SECONDS
+        value: "30"
+      - key: PAPER_TRADING_ONLY
+        value: "True"
+      - key: LIVE_EXECUTION_HARD_DISABLED
+        value: "True"
+      - key: LOG_LEVEL
+        value: "INFO"
