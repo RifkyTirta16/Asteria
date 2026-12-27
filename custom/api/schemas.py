@@ -163,3 +163,33 @@ class AIPolicyUpdateRequest(BaseModel):
     clear_daily_limit: bool = False
     clear_monthly_limit: bool = False
     retention_days: Optional[int] = Field(default=None, ge=7, le=365)
+
+
+ArenaProfileLiteral = Literal[
+    "baseline_legacy",
+    "regime_filtered",
+    "range_mean_reversion",
+    "structural_trend_v2",
+]
+
+
+class ArenaRunCreateRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    symbols: list[str] = Field(default_factory=lambda: ["BTC"], min_length=1, max_length=3)
+    profiles: list[ArenaProfileLiteral] = Field(
+        default_factory=lambda: ["baseline_legacy", "regime_filtered"],
+        min_length=2,
+        max_length=4,
+    )
+    days: Literal[7, 14, 30] = 7
+    train_ratio: float = Field(default=0.6, ge=0.2, le=0.8)
+    initial_balance_usd: float = Field(default=10_000.0, ge=100.0, le=10_000_000.0)
+    slippage_bps: float = Field(default=5.0, ge=0.0, le=100.0)
+    taker_fee_bps: float = Field(default=5.0, ge=0.0, le=100.0)
+    requested_leverage: float = Field(default=3.0, ge=1.0, le=10.0)
+
+
+class ArenaCompareRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    run_id_a: str = Field(min_length=1, max_length=64)
+    run_id_b: str = Field(min_length=1, max_length=64)

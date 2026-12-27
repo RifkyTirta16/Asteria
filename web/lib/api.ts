@@ -10,3 +10,4 @@ export * from "./api/settings";
 export * from "./api/research";
 export * from "./api/health";
 export * from "./api/automation";
+export * from "./api/arena";

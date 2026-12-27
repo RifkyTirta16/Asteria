@@ -29,6 +29,7 @@ const DESK_TABS = [
   { href: "/news", label: "NEWS", key: "7", desc: "Live public crypto & macro RSS wire with category filters" },
   { href: "/alerts", label: "ALERTS", key: "A", desc: "Per-user Watchlist & real-time deterministic price/funding alerts" },
   { href: "/desk", label: "AI DESK", key: "8", desc: "2-stage Analyst -> Bear Skeptic -> Hardcoded RiskGate" },
+  { href: "/arena", label: "ARENA", key: "G", desc: "Frozen-manifest multi-profile comparison & replay verification" },
   { href: "/research", label: "BACKTEST", key: "9", desc: "202.71d walk-forward benchmark & Graduation Gate" },
   { href: "/portfolio", label: "PORTFOLIO", key: "0", desc: "Isolated-margin paper positions, trades & kill-switch" },
   { href: "/settings", label: "SETTINGS", key: "-", desc: "Risk corridor & AES-256-GCM BYOK vault" },
