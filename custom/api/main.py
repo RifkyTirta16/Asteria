@@ -10,6 +10,7 @@ from custom.api.routers import (
     alerts,
     analytics,
     auth,
+    automation,
     copilot,
     desk,
     markets,
@@ -63,6 +64,7 @@ async def security_headers(request: Request, call_next):
 
 for module in (
     auth,
+    automation,
     markets,
     analytics,
     desk,

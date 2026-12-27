@@ -1,0 +1,469 @@
+"""Autonomous Core worker for closed-candle observation and opt-in paper execution (C2/C3).
+
+Strictly separate from `custom/workers/market_ingestor.py`:
+- Starts stopped by default in `observe` mode (zero balance mutation, zero AI cost).
+- Evaluates strictly CLOSED candles; never chases missed historical candles after restart.
+- Enforces lease-based idempotent claims `(account_id, bot_id, symbol, timeframe, candle_close_at)`.
+- Re-checks account state, kill-switch, and deterministic RiskGate inside the commit transaction
+  before any simulated paper order is opened.
+- PAPER_TRADING_ONLY=True & LIVE_EXECUTION_HARD_DISABLED=True are enforced unconditionally.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Callable, Final, Optional, Sequence
+
+from sqlalchemy import and_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from custom.api.services.accounts import (
+    SLIPPAGE_BPS,
+    TAKER_FEE_BPS,
+    compute_domain_isolated_equity,
+    ensure_utc,
+    orm_positions_to_domain,
+    risk_config_from_account,
+)
+from custom.data.hyperliquid import TIMEFRAME_INTERVAL_MS, compute_timeframe_indicators
+from custom.data.schemas import (
+    Candle,
+    MarketWhaleSnapshot,
+    OnChainFlowSummary,
+    OrderbookSummary,
+    PerpMarketData,
+)
+from custom.engine.copilot import LIVE_EXECUTION_HARD_DISABLED, PAPER_COPILOT_ONLY
+from custom.engine.deterministic import evaluate_strategy
+from custom.engine.models import RiskConfig, StrategyProfileLiteral, TradeProposal
+from custom.engine.paper_trader import PAPER_TRADING_ONLY
+from custom.engine.risk_gate import RiskGate
+from custom.logging import get_logger
+from custom.storage.models import AutomationState, PaperAccount
+from custom.storage.repositories import AutomationRepository, PortfolioRepository, StaleClaimOwnershipError
+
+logger = get_logger(__name__)
+
+PAPER_AUTOMATION_ONLY: Final[bool] = True
+
+_VALID_PROFILES: frozenset[str] = frozenset(
+    {"regime_filtered", "baseline_legacy", "range_mean_reversion", "structural_trend_v2"}
+)
+
+
+@dataclass(frozen=True)
+class CycleResult:
+    status: str
+    decision_id: Optional[str] = None
+    outcome: Optional[str] = None
+    order_position_id: Optional[int] = None
+    reason: str = ""
+    closed_positions_count: int = 0
+
+
+def validate_closed_candles(
+    candles: Sequence[Candle],
+    timeframe: str,
+    now_utc: datetime,
+    *,
+    max_candle_age_seconds: int = 3900,
+    min_candles: int = 25,
+) -> tuple[Optional[list[Candle]], Optional[datetime], Optional[str]]:
+    """Validate ordering, completeness, finiteness, and freshness of closed candles.
+
+    Returns `(closed_candles, latest_candle_close_utc, error_reason)`.
+    Never substitutes zero for missing/invalid prices and never returns unclosed candles.
+    """
+    tf = timeframe.strip().lower()
+    interval_ms = TIMEFRAME_INTERVAL_MS.get(tf)
+    if interval_ms is None:
+        return None, None, f"Unsupported timeframe '{timeframe}'."
+
+    if not candles:
+        return None, None, "Candle series is empty."
+
+    now = ensure_utc(now_utc)
+    now_ms = int(now.timestamp() * 1000)
+
+    closed: list[Candle] = []
+    prev_ts: Optional[int] = None
+    for candle in candles:
+        if prev_ts is not None and candle.timestamp_ms <= prev_ts:
+            return None, None, "Candle timestamps are not strictly ascending."
+        for val in (candle.open, candle.high, candle.low, candle.close):
+            if not math.isfinite(val) or val <= 0.0:
+                return None, None, "Candle contains non-finite or non-positive OHLC price."
+        if candle.high < candle.low or not math.isfinite(candle.volume) or candle.volume < 0.0:
+            return None, None, "Candle contains invalid high/low or volume values."
+        prev_ts = candle.timestamp_ms
+        if candle.timestamp_ms + interval_ms <= now_ms:
+            closed.append(candle)
+
+    if len(closed) < min_candles:
+        return None, None, f"Insufficient closed candles ({len(closed)} < {min_candles})."
+
+    # Check gap integrity across the recent evaluation tail (last 10 closed candles).
+    tail = closed[-10:]
+    for idx in range(1, len(tail)):
+        delta = tail[idx].timestamp_ms - tail[idx - 1].timestamp_ms
+        if delta != interval_ms:
+            return (
+                None,
+                None,
+                f"Detected candle data gap ({delta}ms != expected {interval_ms}ms); entry blocked.",
+            )
+
+    latest_close_ms = closed[-1].timestamp_ms + interval_ms
+    age_seconds = (now_ms - latest_close_ms) / 1000.0
+    if age_seconds < 0.0:
+        return None, None, "Latest candle is not yet closed."
+    if age_seconds > float(max_candle_age_seconds):
+        return (
+            None,
+            None,
+            f"Latest closed candle is stale ({age_seconds:.0f}s > {max_candle_age_seconds}s); "
+            "missed historical candles are not chased.",
+        )
+
+    latest_close_utc = datetime.fromtimestamp(latest_close_ms / 1000.0, tz=timezone.utc)
+    return closed, latest_close_utc, None
+
+
+def _build_snapshot_from_candles(
+    *,
+    symbol: str,
+    timeframe: str,
+    closed_candles: Sequence[Candle],
+    candle_close_utc: datetime,
+    funding_rate_hourly: float,
+    spread_bps: float,
+) -> MarketWhaleSnapshot:
+    tf = timeframe.strip().lower()
+    indicators = compute_timeframe_indicators(tf, list(closed_candles))  # type: ignore[arg-type]
+    mark = float(closed_candles[-1].close)
+    half_spread = mark * (max(0.1, spread_bps) / 20_000.0)
+    ob = OrderbookSummary(
+        best_bid=max(1e-9, mark - half_spread),
+        best_ask=mark + half_spread,
+        mid_price=mark,
+        spread_bps=max(0.1, spread_bps),
+        bid_notional_top_n=1_000_000.0,
+        ask_notional_top_n=1_000_000.0,
+        imbalance_ratio=0.0,
+        levels=10,
+    )
+    perp = PerpMarketData(
+        symbol=symbol.upper(),
+        mark_price=mark,
+        oracle_price=mark,
+        mid_price=mark,
+        funding_rate_hourly=funding_rate_hourly,
+        funding_rate_annualized_pct=funding_rate_hourly * 24.0 * 365.0 * 100.0,
+        open_interest_coins=1_000.0,
+        open_interest_usd=1_000.0 * mark,
+        volume_24h_usd=max(1.0, float(closed_candles[-1].volume) * mark),
+        orderbook=ob,
+        timeframes={tf: indicators},
+    )
+    return MarketWhaleSnapshot(
+        collected_at_utc=candle_close_utc,
+        source="autonomous_closed_candle",
+        symbols=[symbol.upper()],
+        markets={symbol.upper(): perp},
+        whales=[],
+        onchain_flows=OnChainFlowSummary(status="disabled_no_api_key", reason="Deterministic autonomous cycle"),
+    )
+
+
+def _default_proposal_evaluator(
+    strategy_name: str,
+    risk_cfg: RiskConfig,
+    snapshot: MarketWhaleSnapshot,
+    symbol: str,
+) -> TradeProposal:
+    profile: StrategyProfileLiteral = (
+        strategy_name  # type: ignore[assignment]
+        if strategy_name in _VALID_PROFILES
+        else "regime_filtered"
+    )
+    debate = evaluate_strategy(
+        strategy_profile=profile,
+        risk_config=risk_cfg,
+        analyst_config={"name": "Deterministic Analyst"},
+        skeptic_config={"name": "Deterministic Bear Skeptic"},
+        snapshot=snapshot,
+        symbol=symbol.upper(),
+        requested_leverage=min(3.0, risk_cfg.max_leverage),
+        notes=[],
+    )
+    return debate.proposal
+
+
+async def evaluate_account_closed_candle(
+    session: AsyncSession,
+    *,
+    user_id: int,
+    account_id: int,
+    candles: Sequence[Candle],
+    now_utc: Optional[datetime] = None,
+    funding_rate_hourly: float = 0.0,
+    spread_bps: float = 2.0,
+    trusted_mark_price: Optional[float] = None,
+    lease_seconds: int = 60,
+    max_candle_age_seconds: int = 3900,
+    proposal_fn: Optional[Callable[[str, RiskConfig, MarketWhaleSnapshot, str], TradeProposal]] = None,
+    before_commit_hook: Optional[Callable[[], None]] = None,
+) -> CycleResult:
+    """Execute one atomic closed-candle autonomous cycle for a single account."""
+    if not (PAPER_TRADING_ONLY and PAPER_COPILOT_ONLY and LIVE_EXECUTION_HARD_DISABLED and PAPER_AUTOMATION_ONLY):
+        raise RuntimeError("LIVE_EXECUTION_HARD_DISABLED invariant violated.")
+
+    now = ensure_utc(now_utc) if now_utc is not None else datetime.now(timezone.utc)
+    auto_repo = AutomationRepository(session)
+    port_repo = PortfolioRepository(session)
+
+    state_row = await auto_repo.get_or_create_state(user_id, account_id)
+    account = await port_repo.get_account_by_id(account_id, user_id)
+    if account is None:
+        return CycleResult(status="missing_account", reason="Paper account not found for user.")
+
+    # Stopped accounts never open entries and do not consume candle claims.
+    if state_row.state == "stopped":
+        return CycleResult(status="skipped_stopped", reason=state_row.reason)
+
+    symbol = state_row.symbol.upper()
+    timeframe = state_row.timeframe.lower()
+    interval_ms = TIMEFRAME_INTERVAL_MS.get(timeframe, 3_600_000)
+
+    # 1. Validate closed candles before any entry evaluation.
+    closed_candles, candle_close_utc, validation_err = validate_closed_candles(
+        candles,
+        timeframe,
+        now,
+        max_candle_age_seconds=max_candle_age_seconds,
+    )
+
+    # Always monitor existing open positions whenever a valid trusted mark price exists
+    # (even when paused or degraded due to stale/gapped candles).
+    effective_mark: Optional[float] = None
+    if trusted_mark_price is not None and math.isfinite(trusted_mark_price) and trusted_mark_price > 0.0:
+        effective_mark = float(trusted_mark_price)
+    elif closed_candles:
+        effective_mark = float(closed_candles[-1].close)
+
+    closed_trades = []
+    if effective_mark is not None:
+        closed_trades = await port_repo.evaluate_sl_tp_for_account(
+            account,
+            {symbol: effective_mark},
+            slippage_bps=SLIPPAGE_BPS,
+            taker_fee_bps=TAKER_FEE_BPS,
+        )
+
+    if validation_err is not None or closed_candles is None or candle_close_utc is None:
+        reason = validation_err or "Invalid market candle data."
+        if state_row.state == "running":
+            state_row.state = "degraded"
+            state_row.version = int(state_row.version) + 1
+            state_row.reason = "stale_market_data"
+            state_row.heartbeat_at = now
+            state_row.updated_at = now
+            await auto_repo.record_event(
+                user_id=user_id,
+                account_id=account_id,
+                kind="stale_blocked",
+                symbol=symbol,
+                reason=reason,
+                occurred_at=now,
+            )
+        await session.commit()
+        return CycleResult(
+            status="blocked_stale",
+            outcome="BLOCKED_STALE",
+            reason=reason,
+            closed_positions_count=len(closed_trades),
+        )
+
+    # Paused & degraded states monitor open positions and refresh heartbeat, never open entries.
+    if state_row.state in ("paused", "degraded"):
+        state_row.heartbeat_at = now
+        state_row.next_evaluation_at = candle_close_utc + timedelta(milliseconds=interval_ms)
+        state_row.updated_at = now
+        await session.commit()
+        return CycleResult(
+            status=f"monitored_{state_row.state}",
+            reason=state_row.reason,
+            closed_positions_count=len(closed_trades),
+        )
+
+    # 2. Claim single evaluation slot with lease & ownership token.
+    claimed, owner_token, claim = await auto_repo.claim_candle_slot(
+        user_id=user_id,
+        account_id=account_id,
+        bot_id=state_row.bot_id,
+        symbol=symbol,
+        timeframe=timeframe,
+        candle_close_at=candle_close_utc,
+        lease_seconds=lease_seconds,
+        now_utc=now,
+    )
+    if not claimed or owner_token is None or claim is None:
+        await session.commit()
+        return CycleResult(
+            status="already_claimed",
+            reason="Closed candle slot already claimed or completed.",
+            closed_positions_count=len(closed_trades),
+        )
+
+    # Persist lease acquisition before running strategy so a competing worker sees the active lease.
+    await session.commit()
+
+    # 3. Evaluate deterministic signal & RiskGate (zero LLM calls).
+    next_eval_utc = candle_close_utc + timedelta(milliseconds=interval_ms)
+    snapshot = _build_snapshot_from_candles(
+        symbol=symbol,
+        timeframe=timeframe,
+        closed_candles=closed_candles,
+        candle_close_utc=candle_close_utc,
+        funding_rate_hourly=funding_rate_hourly,
+        spread_bps=spread_bps,
+    )
+
+    try:
+        # 4. Re-read account & automation state fresh right before finalizing / opening paper position.
+        acct_stmt = select(PaperAccount).where(
+            and_(PaperAccount.id == account_id, PaperAccount.user_id == user_id)
+        )
+        state_stmt = select(AutomationState).where(
+            and_(AutomationState.id == state_row.id, AutomationState.user_id == user_id)
+        )
+        if session.bind is not None and session.bind.dialect.name == "postgresql":
+            acct_stmt = acct_stmt.with_for_update()
+            state_stmt = state_stmt.with_for_update()
+
+        fresh_account = (await session.execute(acct_stmt)).scalar_one()
+        fresh_state = (await session.execute(state_stmt)).scalar_one()
+        risk_cfg = risk_config_from_account(fresh_account.risk_config_json)
+        evaluator = proposal_fn or _default_proposal_evaluator
+        proposal = evaluator(fresh_state.strategy_name, risk_cfg, snapshot, symbol)
+
+        orm_positions = await port_repo.list_positions(user_id)
+        mark_px = float(closed_candles[-1].close)
+        domain_positions = orm_positions_to_domain(orm_positions, {symbol: mark_px})
+        equity_usd = compute_domain_isolated_equity(float(fresh_account.cash_balance), domain_positions)
+
+        risk_decision = RiskGate(risk_cfg).evaluate(
+            proposal=proposal,
+            equity_usd=max(1.0, equity_usd),
+            daily_start_equity_usd=max(1.0, float(fresh_account.peak_equity)),
+            open_positions=domain_positions,
+            current_funding_hourly=funding_rate_hourly,
+            eval_time_utc=now,
+        )
+
+        signal_label = "HOLD" if proposal.side == "PASS" else proposal.side
+        order_position_id: Optional[int] = None
+        outcome = "HOLD"
+        reason = proposal.thesis or "No directional edge on closed candle."
+
+        # Check concurrent stop / kill-switch right before any entry mutation.
+        if fresh_state.state != "running":
+            outcome = "BLOCKED_STOPPED"
+            reason = f"Bot state transitioned to '{fresh_state.state}' before execution; entry blocked."
+        elif proposal.side == "PASS":
+            outcome = "HOLD"
+            reason = proposal.thesis or f"HOLD {symbol} {timeframe}: no qualifying deterministic setup."
+        elif fresh_state.mode == "observe":
+            outcome = "OBSERVED"
+            gate_note = (
+                "RiskGate approved (observe-only, no balance mutation)."
+                if risk_decision.approved
+                else f"RiskGate rejected: {'; '.join(risk_decision.rejection_reasons)}"
+            )
+            reason = f"Observe {proposal.side} {symbol}: {gate_note}"
+        elif fresh_state.mode == "paper":
+            if fresh_account.kill_switch_active:
+                outcome = "BLOCKED_STOPPED"
+                reason = "Account kill-switch active; automated paper entry blocked."
+            elif not risk_decision.approved:
+                outcome = "REJECTED"
+                reason = "RiskGate rejected: " + "; ".join(risk_decision.rejection_reasons)
+            else:
+                slip_frac = SLIPPAGE_BPS / 10_000.0
+                fill_entry = (
+                    mark_px * (1.0 + slip_frac) if proposal.side == "LONG" else mark_px * (1.0 - slip_frac)
+                )
+                entry_fee = risk_decision.notional_usd * (TAKER_FEE_BPS / 10_000.0)
+                try:
+                    pos = await port_repo.open_position(
+                        fresh_account,
+                        symbol=symbol,
+                        side=proposal.side,
+                        size_coins=risk_decision.position_size_coins,
+                        entry_price=fill_entry,
+                        stop_loss=float(risk_decision.stop_loss or proposal.stop_loss or fill_entry * 0.98),
+                        take_profit=float(
+                            risk_decision.take_profit or proposal.take_profit or fill_entry * 1.04
+                        ),
+                        liquidation_price=float(risk_decision.estimated_liquidation_price or fill_entry * 0.5),
+                        margin_locked_usd=risk_decision.margin_required_usd,
+                        entry_fee_usd=entry_fee,
+                    )
+                    order_position_id = pos.id
+                    outcome = "PAPER_ORDER"
+                    reason = (
+                        f"Paper {proposal.side} {symbol} opened @ {fill_entry:.2f} "
+                        f"(margin ${risk_decision.margin_required_usd:.2f}, paper-only)."
+                    )
+                except ValueError as exc:
+                    outcome = "REJECTED"
+                    reason = f"Paper ledger rejected order: {exc}"
+        else:
+            outcome = "BLOCKED_STOPPED"
+            reason = f"Unsupported mode '{fresh_state.mode}'; execution blocked."
+
+        # 5. Persist final decision, event, and claim completion atomically with any ledger change.
+        decision_row = await auto_repo.finalize_claim_and_record(
+            state_row=fresh_state,
+            claim=claim,
+            owner_token=owner_token,
+            signal=signal_label,
+            outcome=outcome,
+            risk_approved=risk_decision.approved,
+            reason=reason,
+            snapshot_recorded_at=candle_close_utc,
+            order_position_id=order_position_id,
+            next_evaluation_at=next_eval_utc,
+            now_utc=now,
+        )
+
+        if before_commit_hook is not None:
+            before_commit_hook()
+
+        await session.commit()
+        return CycleResult(
+            status="completed",
+            decision_id=decision_row.decision_id,
+            outcome=outcome,
+            order_position_id=order_position_id,
+            reason=decision_row.reason,
+            closed_positions_count=len(closed_trades),
+        )
+    except StaleClaimOwnershipError as exc:
+        await session.rollback()
+        logger.warning("Rolled back cycle due to stale claim ownership: %s", exc)
+        return CycleResult(status="lost_ownership", reason=str(exc))
+    except Exception as exc:
+        await session.rollback()
+        logger.warning("Autonomous cycle rolled back cleanly on error: %r", exc)
+        raise
+
+
+__all__ = [
+    "PAPER_AUTOMATION_ONLY",
+    "CycleResult",
+    "validate_closed_candles",
+    "evaluate_account_closed_candle",
+]
