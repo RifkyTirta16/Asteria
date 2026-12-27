@@ -1,29 +1,26 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { apiHealth, apiReady } from "@/lib/api";
+import { useDataRefresh } from "@/lib/use-data-refresh";
 
 export function StatusBar({ wsConnected }: { wsConnected?: boolean }) {
   const [status, setStatus] = useState("CHECKING");
-  useEffect(() => {
-    let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    async function check() {
-      try {
-        const [health, ready] = await Promise.all([apiHealth(), apiReady()]);
-        if (!active) return;
-        setStatus(health.status === "ok" && ready.status === "ready"
-          ? health.redis_connected ? "API READY · REDIS" : "API READY · LOCAL"
-          : "API DEGRADED");
-      } catch {
-        if (active) setStatus("API UNAVAILABLE");
-      } finally {
-        if (active) timer = setTimeout(check, 30000);
-      }
+  const check = useCallback(async () => {
+    try {
+      const [health, ready] = await Promise.all([apiHealth(), apiReady()]);
+      setStatus(
+        health.status === "ok" && ready.status === "ready"
+          ? health.redis_connected
+            ? "API READY · REDIS"
+            : "API READY · LOCAL"
+          : "API DEGRADED",
+      );
+    } catch {
+      setStatus("API UNAVAILABLE");
     }
-    void check();
-    return () => { active = false; clearTimeout(timer); };
   }, []);
+  useDataRefresh(check, 30000);
   return (
     <footer className="sticky bottom-0 z-40 flex items-center justify-between gap-3 px-3 h-6 bg-[#070a0f] border-t border-[#1e2633] font-mono text-[10px] text-[#7c8da6] select-none overflow-hidden whitespace-nowrap">
       <div className="flex items-center gap-3 min-w-0 truncate">

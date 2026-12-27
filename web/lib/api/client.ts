@@ -97,7 +97,8 @@ export async function apiRequest<T = unknown>(
     method = "GET",
     body,
     headers,
-  }: { method?: string; body?: unknown; headers?: Record<string, string> } = {},
+    signal,
+  }: { method?: string; body?: unknown; headers?: Record<string, string>; signal?: AbortSignal } = {},
 ): Promise<T> {
   const url = `${API_BASE}${path}`;
   const previous = csrfToken();
@@ -107,6 +108,7 @@ export async function apiRequest<T = unknown>(
       headers: { "content-type": "application/json", ...requestHeaders(method, headers) },
       credentials: "include",
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
     });
   let res = await send();
   if (path === "/api/v1/auth/login" && res.ok) guestUntil = 0;

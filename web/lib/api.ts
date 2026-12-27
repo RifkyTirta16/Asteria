@@ -9,3 +9,4 @@ export * from "./api/portfolio";
 export * from "./api/settings";
 export * from "./api/research";
 export * from "./api/health";
+export * from "./api/automation";

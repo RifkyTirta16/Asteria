@@ -15,6 +15,12 @@ import {
 
 const DESK_TABS = [
   { href: "/dashboard", label: "DASHBOARD", key: "1", desc: "Multi-widget market, regime & whale pulse" },
+  {
+    href: "/mission-control",
+    label: "MISSION CONTROL",
+    key: "M",
+    desc: "API health, DB readiness, snapshot freshness & autonomous guardrails",
+  },
   { href: "/screener", label: "SCREENER", key: "2", desc: "Full Hyperliquid perpetuals universe screener (175+ contracts)" },
   { href: "/terminal", label: "CRYPTO", key: "3", desc: "Candlestick OHLC / Quad 2x2, L2 ladder & 1-Click Paper Copilot" },
   { href: "/derivatives", label: "DERIVATIVES", key: "4", desc: "Funding APR, OI, spread bps & 15m/1h/4h regime matrix" },
@@ -232,7 +238,8 @@ export function Navbar() {
               <Link
                 key={tab.href}
                 href={tab.href}
-                className={`px-2.5 py-1.5 text-[10px] font-bold tracking-wider whitespace-nowrap border-r border-[#141b26] transition-colors ${
+                aria-current={active ? "page" : undefined}
+                className={`px-2.5 py-1.5 text-[10px] font-bold tracking-wider whitespace-nowrap border-r border-[#141b26] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-amber-400 ${
                   active
                     ? "bg-amber-500 text-[#05070a]"
                     : "text-[#9fb0c7] hover:bg-[#121824] hover:text-[#e6edf3]"
