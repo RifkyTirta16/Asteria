@@ -12,6 +12,12 @@ Batas risiko server (tidak boleh diubah oleh user melalui API):
 """
 
 from custom.storage.repos.alerts import WatchlistAlertRepository
+from custom.storage.repos.automation import (
+    AutomationConflictError,
+    AutomationForbiddenError,
+    AutomationRepository,
+    StaleClaimOwnershipError,
+)
 from custom.storage.repos.base import _MAX_LEVERAGE, _MAX_RISK_PER_TRADE_PCT, _MIN_RISK_REWARD, RepositoryBase
 from custom.storage.repos.copilot import CopilotRepository, DebateRepository
 from custom.storage.repos.journals import JournalRepository
@@ -29,6 +35,10 @@ __all__ = [
     "SnapshotRepository",
     "WatchlistAlertRepository",
     "JournalRepository",
+    "AutomationRepository",
+    "AutomationConflictError",
+    "AutomationForbiddenError",
+    "StaleClaimOwnershipError",
     "_MAX_RISK_PER_TRADE_PCT",
     "_MAX_LEVERAGE",
     "_MIN_RISK_REWARD",

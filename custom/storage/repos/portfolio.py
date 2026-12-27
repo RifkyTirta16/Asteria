@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Optional
+import math
+from typing import Optional, Sequence
 
 from sqlalchemy import and_, delete, select, update
 
@@ -14,6 +15,37 @@ from custom.storage.repos.base import (
     RepositoryBase,
     _utc_now,
 )
+
+_DD_EPS = 1e-12
+
+
+def compute_isolated_equity(
+    cash_balance: float,
+    open_positions: Sequence[PaperPosition],
+    mark_prices: Optional[dict[str, float]] = None,
+) -> tuple[float, float, float]:
+    """Return `(equity_usd, total_locked_margin, total_unrealized_pnl)` using isolated-margin floor."""
+    total_locked = 0.0
+    total_upnl = 0.0
+    isolated_positions_equity = 0.0
+    upper_marks = {k.upper(): v for k, v in mark_prices.items()} if mark_prices else None
+
+    for pos in open_positions:
+        margin = max(0.0, float(pos.margin_locked_usd))
+        mark_override = upper_marks.get(pos.symbol.upper()) if upper_marks else None
+        if mark_override is not None and math.isfinite(mark_override) and mark_override > 0.0:
+            if pos.side.upper() == "LONG":
+                upnl = (float(mark_override) - float(pos.entry_price)) * float(pos.size_coins)
+            else:
+                upnl = (float(pos.entry_price) - float(mark_override)) * float(pos.size_coins)
+        else:
+            raw_upnl = float(pos.unrealized_pnl_usd or 0.0)
+            upnl = raw_upnl if math.isfinite(raw_upnl) else 0.0
+        total_locked += margin
+        total_upnl += upnl
+        isolated_positions_equity += max(0.0, margin + upnl)
+
+    return float(cash_balance) + isolated_positions_equity, total_locked, total_upnl
 
 
 class PortfolioRepository(RepositoryBase):
@@ -72,11 +104,11 @@ class PortfolioRepository(RepositoryBase):
         except TypeError, ValueError:
             min_rr = _MIN_RISK_REWARD
 
-        if max_risk > _MAX_RISK_PER_TRADE_PCT:
+        if not math.isfinite(max_risk) or max_risk <= 0.0 or max_risk > _MAX_RISK_PER_TRADE_PCT:
             max_risk = _MAX_RISK_PER_TRADE_PCT
-        if max_lev > _MAX_LEVERAGE:
+        if not math.isfinite(max_lev) or max_lev < 1.0 or max_lev > _MAX_LEVERAGE:
             max_lev = _MAX_LEVERAGE
-        if min_rr < _MIN_RISK_REWARD:
+        if not math.isfinite(min_rr) or min_rr < _MIN_RISK_REWARD:
             min_rr = _MIN_RISK_REWARD
         # SL wajib & kill-switch tidak bisa dimatikan user: paksa aman.
         cleaned["max_risk_per_trade_pct"] = max_risk
@@ -143,12 +175,25 @@ class PortfolioRepository(RepositoryBase):
         margin_locked_usd: float,
         entry_fee_usd: float,
     ) -> PaperPosition:
-        total_outlay = margin_locked_usd + entry_fee_usd
-        if total_outlay > account.cash_balance:
+        for field_name, val in (
+            ("size_coins", size_coins),
+            ("entry_price", entry_price),
+            ("stop_loss", stop_loss),
+            ("take_profit", take_profit),
+            ("liquidation_price", liquidation_price),
+            ("margin_locked_usd", margin_locked_usd),
+        ):
+            if not isinstance(val, (int, float)) or not math.isfinite(val) or val <= 0.0:
+                raise ValueError(f"{field_name} must be finite and positive, got {val!r}")
+        if not isinstance(entry_fee_usd, (int, float)) or not math.isfinite(entry_fee_usd) or entry_fee_usd < 0.0:
+            raise ValueError(f"entry_fee_usd must be finite and >= 0, got {entry_fee_usd!r}")
+
+        total_outlay = float(margin_locked_usd) + float(entry_fee_usd)
+        if total_outlay > account.cash_balance + 1e-9:
             raise ValueError(
                 f"Insufficient cash balance (${account.cash_balance:.2f}) for margin+fee (${total_outlay:.2f})."
             )
-        account.cash_balance = float(account.cash_balance - total_outlay)
+        account.cash_balance = max(0.0, float(account.cash_balance - total_outlay))
         pos = PaperPosition(
             account_id=account.id,
             symbol=symbol.upper(),
@@ -187,8 +232,12 @@ class PortfolioRepository(RepositoryBase):
         taker_fee_bps: float = 5.0,
         close_reason: str = "MANUAL_CLOSE",
     ) -> ClosedTrade:
-        if exit_price <= 0.0:
-            raise ValueError(f"exit_price must be positive, got {exit_price!r}")
+        if not isinstance(exit_price, (int, float)) or not math.isfinite(exit_price) or exit_price <= 0.0:
+            raise ValueError(f"exit_price must be finite and positive, got {exit_price!r}")
+        if not math.isfinite(slippage_bps) or slippage_bps < 0.0:
+            raise ValueError(f"slippage_bps must be finite and >= 0, got {slippage_bps!r}")
+        if not math.isfinite(taker_fee_bps) or taker_fee_bps < 0.0:
+            raise ValueError(f"taker_fee_bps must be finite and >= 0, got {taker_fee_bps!r}")
         slip_frac = slippage_bps / 10_000.0
         fee_frac = taker_fee_bps / 10_000.0
         side = position.side.upper()
@@ -201,20 +250,16 @@ class PortfolioRepository(RepositoryBase):
         entry_fee = position.entry_price * position.size_coins * fee_frac
         exit_fee = fill_exit * position.size_coins * fee_frac
         # Entry fee was deducted at open; exit fee deducted on close.
-        realized_pnl = gross_pnl - exit_fee
-        returned_cash = max(0.0, position.margin_locked_usd + realized_pnl)
+        # Isolated-margin zero-floor bankruptcy cap keeps final_cash - initial == sum(realized_pnl_usd).
+        returned_cash = max(0.0, position.margin_locked_usd + gross_pnl - exit_fee)
+        net_realized_pnl = returned_cash - position.margin_locked_usd - entry_fee
         account.cash_balance = float(account.cash_balance + returned_cash)
-        if account.cash_balance > account.peak_equity:
-            account.peak_equity = float(account.cash_balance)
-        if account.initial_equity > 0.0:
-            dd_frac = max(0.0, (account.peak_equity - account.cash_balance) / account.peak_equity)
-            if dd_frac >= 0.05:
-                account.kill_switch_active = True
+
         trade = ClosedTrade(
             account_id=account.id,
             symbol=position.symbol,
             side=side,
-            realized_pnl_usd=float(gross_pnl - entry_fee - exit_fee),
+            realized_pnl_usd=float(net_realized_pnl),
             total_fee_usd=float(entry_fee + exit_fee),
             total_funding_usd=0.0,
             close_reason=close_reason,
@@ -222,6 +267,20 @@ class PortfolioRepository(RepositoryBase):
         )
         self.session.add(trade)
         await self.session.delete(position)
+        await self.session.flush()
+
+        rem_res = await self.session.execute(
+            select(PaperPosition).where(PaperPosition.account_id == account.id)
+        )
+        remaining_positions = list(rem_res.scalars().all())
+        equity_after, _, _ = compute_isolated_equity(account.cash_balance, remaining_positions)
+        if equity_after > account.peak_equity:
+            account.peak_equity = float(equity_after)
+        if account.peak_equity > 0.0:
+            dd_frac = max(0.0, (account.peak_equity - equity_after) / account.peak_equity)
+            if dd_frac + _DD_EPS >= 0.05:
+                account.kill_switch_active = True
+
         await self.session.flush()
         await self.session.refresh(trade)
         return trade
@@ -231,13 +290,18 @@ class PortfolioRepository(RepositoryBase):
         if active:
             account.kill_switch_active = True
         else:
-            # Disallow disabling kill-switch if drawdown exceeds 5% threshold.
+            # Disallow disabling kill-switch if total isolated equity drawdown >= 5%.
+            pos_res = await self.session.execute(
+                select(PaperPosition).where(PaperPosition.account_id == account.id)
+            )
+            open_positions = list(pos_res.scalars().all())
+            equity_now, _, _ = compute_isolated_equity(account.cash_balance, open_positions)
             dd_frac = (
-                max(0.0, (account.peak_equity - account.cash_balance) / account.peak_equity)
+                max(0.0, (account.peak_equity - equity_now) / account.peak_equity)
                 if account.peak_equity > 0.0
                 else 0.0
             )
-            if dd_frac >= 0.05:
+            if dd_frac + _DD_EPS >= 0.05:
                 raise ValueError(
                     "Cannot disable kill-switch while drawdown >= 5%; reset paper account instead."
                 )
@@ -283,7 +347,7 @@ class PortfolioRepository(RepositoryBase):
         for pos in open_positions:
             sym = pos.symbol.upper()
             mark = mark_prices.get(sym)
-            if mark is None or mark <= 0.0:
+            if mark is None or not isinstance(mark, (int, float)) or not math.isfinite(mark) or mark <= 0.0:
                 continue
             side = pos.side.upper()
             reason: Optional[str] = None

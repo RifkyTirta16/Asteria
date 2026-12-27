@@ -31,8 +31,7 @@ async def portfolio(current_user: CurrentUser, session: DBSession):
     journals_by_trade = await journal_repo.list_for_user(current_user.id)
 
     positions_out = []
-    total_locked = 0.0
-    total_upnl = 0.0
+    isolated_positions_equity = 0.0
     live_quotes_cache: Optional[dict[str, dict[str, Any]]] = None
     for p in positions:
         sym = p.symbol.upper()
@@ -47,7 +46,7 @@ async def portfolio(current_user: CurrentUser, session: DBSession):
             q_mark = live_quotes_cache.get(sym, {}).get("mark_price")
             if q_mark is not None and math.isfinite(float(q_mark)) and float(q_mark) > 0.0:
                 mark = float(q_mark)
-            elif mkt_row is not None:
+            elif mkt_row is not None and math.isfinite(float(mkt_row.mark_price)) and float(mkt_row.mark_price) > 0.0:
                 mark = float(mkt_row.mark_price)
             else:
                 mark = float(p.entry_price)
@@ -55,8 +54,7 @@ async def portfolio(current_user: CurrentUser, session: DBSession):
             upnl = (mark - float(p.entry_price)) * float(p.size_coins)
         else:
             upnl = (float(p.entry_price) - mark) * float(p.size_coins)
-        total_locked += float(p.margin_locked_usd)
-        total_upnl += upnl
+        isolated_positions_equity += max(0.0, float(p.margin_locked_usd) + upnl)
         positions_out.append(
             {
                 "id": p.id,
@@ -74,7 +72,7 @@ async def portfolio(current_user: CurrentUser, session: DBSession):
             }
         )
 
-    equity_usd = float(account.cash_balance) + total_locked + total_upnl
+    equity_usd = float(account.cash_balance) + isolated_positions_equity
     performance, equity_curve = compute_portfolio_analytics(
         initial_equity=float(account.initial_equity),
         current_equity=equity_usd,

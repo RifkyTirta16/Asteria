@@ -180,6 +180,9 @@ class User(Base):
     trade_journals: Mapped[list["TradeJournalEntry"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
+    automation_states: Mapped[list["AutomationState"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
 
 
 class RefreshSession(Base):
@@ -444,6 +447,182 @@ class TradeJournalEntry(Base):
     )
 
 
+class AutomationState(Base):
+    """Per-account autonomous worker state, heartbeat, strategy, and AI budget config."""
+
+    __tablename__ = "automation_states"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    account_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("paper_accounts.id", ondelete="CASCADE"), unique=True, index=True, nullable=False
+    )
+    bot_id: Mapped[str] = mapped_column(String(64), nullable=False, default="btc-1h-observer")
+    state: Mapped[str] = mapped_column(String(24), nullable=False, default="stopped")
+    mode: Mapped[str] = mapped_column(String(24), nullable=False, default="observe")
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    strategy_name: Mapped[str] = mapped_column(String(64), nullable=False, default="regime_filtered")
+    strategy_version: Mapped[str] = mapped_column(String(32), nullable=False, default="1.0")
+    symbol: Mapped[str] = mapped_column(String(24), nullable=False, default="BTC")
+    timeframe: Mapped[str] = mapped_column(String(16), nullable=False, default="1h")
+    heartbeat_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    stale_after_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=120)
+    next_evaluation_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_decision_json: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    reason: Mapped[str] = mapped_column(String(128), nullable=False, default="never_started")
+    emergency_stop_ack_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    ai_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    ai_currency: Mapped[str] = mapped_column(String(12), nullable=False, default="USD")
+    ai_daily_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    ai_monthly_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    user: Mapped["User"] = relationship(back_populates="automation_states")
+
+
+class AutomationClaim(Base):
+    """Lease-protected idempotent claim for a single (account, bot, symbol, timeframe, candle_close_at)."""
+
+    __tablename__ = "automation_claims"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    account_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("paper_accounts.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    bot_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    symbol: Mapped[str] = mapped_column(String(24), nullable=False)
+    timeframe: Mapped[str] = mapped_column(String(16), nullable=False)
+    candle_close_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    owner_token: Mapped[str] = mapped_column(String(64), nullable=False)
+    lease_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="CLAIMED")
+    decision_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        Index(
+            "uq_automation_claims_slot",
+            "account_id",
+            "bot_id",
+            "symbol",
+            "timeframe",
+            "candle_close_at",
+            unique=True,
+        ),
+    )
+
+
+class AutomationDecision(Base):
+    """Immutable per-candle autonomous decision journal (HOLD, REJECTED, OBSERVED, PAPER_ORDER)."""
+
+    __tablename__ = "automation_decisions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    decision_id: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    account_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("paper_accounts.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    bot_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    symbol: Mapped[str] = mapped_column(String(24), nullable=False)
+    timeframe: Mapped[str] = mapped_column(String(16), nullable=False)
+    candle_close_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    strategy_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    strategy_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    mode: Mapped[str] = mapped_column(String(24), nullable=False)
+    snapshot_recorded_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    signal: Mapped[str] = mapped_column(String(16), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(32), nullable=False)
+    risk_approved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    reason: Mapped[str] = mapped_column(String(240), nullable=False)
+    order_position_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True, nullable=False
+    )
+
+    __table_args__ = (
+        Index(
+            "uq_automation_decisions_slot",
+            "account_id",
+            "bot_id",
+            "symbol",
+            "timeframe",
+            "candle_close_at",
+            unique=True,
+        ),
+    )
+
+
+class AutomationEvent(Base):
+    """Redacted per-account Mission Control activity timeline event."""
+
+    __tablename__ = "automation_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_id: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    account_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("paper_accounts.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    occurred_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True, nullable=False
+    )
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    symbol: Mapped[Optional[str]] = mapped_column(String(24), nullable=True)
+    reason: Mapped[str] = mapped_column(String(240), nullable=False)
+    decision_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+
+    __table_args__ = (
+        Index("ix_automation_events_user_time_id", "user_id", "occurred_at", "id"),
+    )
+
+
+class AutomationCommand(Base):
+    """Idempotent record of server-confirmed Mission Control automation commands (C3)."""
+
+    __tablename__ = "automation_commands"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    account_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("paper_accounts.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    request_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    action: Mapped[str] = mapped_column(String(32), nullable=False)
+    expected_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    resulting_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    resulting_state: Mapped[str] = mapped_column(String(24), nullable=False)
+    response_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        Index("uq_automation_commands_account_req", "account_id", "request_id", unique=True),
+    )
+
+
 __all__ = [
     "Base",
     "User",
@@ -459,6 +638,11 @@ __all__ = [
     "UserAlertRule",
     "UserAlertEvent",
     "TradeJournalEntry",
+    "AutomationState",
+    "AutomationClaim",
+    "AutomationDecision",
+    "AutomationEvent",
+    "AutomationCommand",
     "MarketSnapshot",
     "OrderbookL2Snapshot",
     "WhalePositionSnapshot",

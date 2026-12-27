@@ -121,3 +121,12 @@ class TradeJournalRequest(BaseModel):
     strategy_tag: str = Field(default="manual", max_length=48)
     emotion_tag: str = Field(default="disciplined", max_length=32)
     notes: str = Field(default="", max_length=2000)
+
+
+class AutomationActionRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    action: Literal["start", "pause", "resume", "emergency_stop"]
+    request_id: str = Field(min_length=1, max_length=64)
+    expected_version: int = Field(ge=1)
+    acknowledge_emergency_stop: bool = False
+    mode: Optional[Literal["observe", "paper"]] = None
