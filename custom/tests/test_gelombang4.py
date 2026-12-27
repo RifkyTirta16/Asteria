@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-import custom.api.main as api_main
+from custom.api.main import app
+from custom.api.services import market_data
+from custom.data import hyperliquid
 from custom.data.hyperliquid import parse_l2_book_levels, parse_universe_screener
 from custom.data.schemas import Candle
 
@@ -79,21 +81,21 @@ def test_mark_to_market_auto_tp_sl_equity_curve_and_journal_anti_idor(monkeypatc
             top_n=top_n,
         )
 
-    monkeypatch.setattr(api_main, "fetch_universe_screener", fake_screener)
-    monkeypatch.setattr(api_main, "fetch_l2_book_levels", fake_l2)
+    monkeypatch.setattr(hyperliquid, "fetch_universe_screener", fake_screener)
+    monkeypatch.setattr(hyperliquid, "fetch_l2_book_levels", fake_l2)
     monkeypatch.setattr(
-        api_main,
+        hyperliquid,
         "fetch_candles",
         lambda sym, tf, lookback_candles=100: _make_candles(current_price["BTC"], n=80),
     )
 
-    with TestClient(api_main.app) as client_a, TestClient(api_main.app) as client_b:
+    with TestClient(app) as client_a, TestClient(app) as client_b:
         hdr_a = _auth(client_a, "g4_trader_a@example.com")
         hdr_b = _auth(client_b, "g4_trader_b@example.com")
 
         # 1. Open LONG BTC @ 50,000 -> SL ~48k, TP ~55k
-        api_main._screener_cache = None
-        api_main._ondemand_market_cache.clear()
+        market_data._screener_cache = None
+        market_data._ondemand_market_cache.clear()
         r_prep = client_a.post(
             "/api/v1/copilot/prepare",
             json={"symbol": "BTC", "side": "LONG", "leverage": 3.0, "allow_live_fetch": True},
@@ -112,7 +114,7 @@ def test_mark_to_market_auto_tp_sl_equity_curve_and_journal_anti_idor(monkeypatc
 
         # Move price above TP -> mark-to-market auto-closes with TAKE_PROFIT!
         current_price["BTC"] = tp_px + 500.0
-        api_main._screener_cache = None
+        market_data._screener_cache = None
         r_mtm = client_a.post("/api/v1/portfolio/mark-to-market", headers=hdr_a)
         assert r_mtm.status_code == 200, r_mtm.text
         mtm = r_mtm.json()
@@ -122,8 +124,8 @@ def test_mark_to_market_auto_tp_sl_equity_curve_and_journal_anti_idor(monkeypatc
         trade_id_1 = mtm["closed_trades"][0]["id"]
 
         # 2. Open second LONG BTC @ new price -> move below SL -> auto-closes with STOP_LOSS!
-        api_main._screener_cache = None
-        api_main._ondemand_market_cache.clear()
+        market_data._screener_cache = None
+        market_data._ondemand_market_cache.clear()
         r_prep2 = client_a.post(
             "/api/v1/copilot/prepare",
             json={"symbol": "BTC", "side": "LONG", "leverage": 3.0, "allow_live_fetch": True},
@@ -145,7 +147,7 @@ def test_mark_to_market_auto_tp_sl_equity_curve_and_journal_anti_idor(monkeypatc
         assert r_conf2.status_code == 200, r_conf2.text
 
         current_price["BTC"] = sl_px - 200.0
-        api_main._screener_cache = None
+        market_data._screener_cache = None
         r_mtm2 = client_a.post("/api/v1/portfolio/mark-to-market", headers=hdr_a)
         assert r_mtm2.status_code == 200
         assert r_mtm2.json()["auto_closed_count"] == 1

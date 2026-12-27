@@ -1,5 +1,6 @@
 "use client";
 
+import { useDataRefresh } from "@/lib/use-data-refresh";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, useCallback } from "react";
@@ -35,7 +36,8 @@ export function Navbar() {
   const [utcNow, setUtcNow] = useState("");
   const [tickerMarkets, setTickerMarkets] = useState<OverviewMarketItem[]>([]);
   const [feed, setFeed] = useState("CHECKING");
-  const [unreadAlerts, setUnreadAlerts] = useState(0);
+  const [alertCount, setAlertCount] = useState<{ owner: number; count: number } | null>(null);
+  const unreadAlerts = user && alertCount && alertCount.owner === user.user_id ? alertCount.count : 0;
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
 
@@ -86,22 +88,15 @@ export function Navbar() {
     }
   }, []);
 
-  useEffect(() => {
-    loadTicker();
-    const id = setInterval(loadTicker, 15000);
-    return () => clearInterval(id);
-  }, [loadTicker]);
+  useDataRefresh(loadTicker, 15000);
 
   useEffect(() => {
-    if (!user) {
-      setUnreadAlerts(0);
-      return;
-    }
+    if (!user) return;
     let mounted = true;
     const checkAlerts = () => {
       apiAlertEventsList(1)
         .then((res) => {
-          if (mounted) setUnreadAlerts(res.unread_count || 0);
+          if (mounted) setAlertCount({ owner: user.user_id, count: res.unread_count || 0 });
         })
         .catch(() => {
           // ignore transient poll failures

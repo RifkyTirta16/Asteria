@@ -5,7 +5,7 @@ import { BacktestRunner } from "@/components/backtest-runner";
 import { Navbar } from "@/components/navbar";
 import { StatusBar } from "@/components/status-bar";
 import { Button } from "@/components/ui/button";
-import { apiResearchReports, type ResearchReport } from "@/lib/api";
+import { apiErrorDetail, apiResearchReports, type ResearchReport } from "@/lib/api";
 
 function fmtPct(v: number | null | undefined): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return "—";
@@ -35,9 +35,9 @@ export default function ResearchPage() {
           setLoading(false);
         }
       })
-      .catch((err: any) => {
+      .catch((err: unknown) => {
         if (mounted) {
-          setError(err?.detail || "Tidak dapat memuat laporan riset dari backend.");
+          setError(apiErrorDetail(err) || "Tidak dapat memuat laporan riset dari backend.");
           setLoading(false);
         }
       });
@@ -579,7 +579,7 @@ export default function ResearchPage() {
                         </td>
                       </tr>
                     ) : (
-                      multiFold.map((f: any) => {
+                      multiFold.map((f) => {
                         const rf = f.regime_filtered_oos || {};
                         const bl = f.baseline_legacy_oos || {};
                         return (

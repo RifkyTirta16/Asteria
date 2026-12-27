@@ -1,26 +1,18 @@
 "use client";
 
+import { useDataRefresh } from "@/lib/use-data-refresh";
+import { fmtUsd, fmtCompactUsd } from "@/lib/formatters";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Navbar } from "@/components/navbar";
 import { StatusBar } from "@/components/status-bar";
 import { Button } from "@/components/ui/button";
-import { apiMarketsOverview, type OverviewResponse, type TimeframeSummary } from "@/lib/api";
-
-function fmtUsd(val: number | null | undefined, digits = 2): string {
-  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
-  return "$" + val.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits });
-}
-
-function fmtCompactUsd(val: number | null | undefined): string {
-  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
-  const abs = Math.abs(val);
-  const sign = val < 0 ? "-" : "";
-  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
-  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`;
-  if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(1)}K`;
-  return `${sign}$${abs.toFixed(0)}`;
-}
+import {
+  apiErrorDetail,
+  apiMarketsOverview,
+  type OverviewResponse,
+  type TimeframeSummary,
+} from "@/lib/api";
 
 function regimeStyle(regime: string | null | undefined) {
   const key = (regime || "").toLowerCase();
@@ -40,18 +32,14 @@ export default function DerivativesPage() {
       const res = await apiMarketsOverview();
       setOverview(res);
       setError("");
-    } catch (err: any) {
-      setError(err?.detail || "Gagal memuat data derivatif dari backend.");
+    } catch (err: unknown) {
+      setError(apiErrorDetail(err) || "Gagal memuat data derivatif dari backend.");
     } finally {
       setLoading(false);
     }
   }, []);
 
-  useEffect(() => {
-    load();
-    const id = setInterval(load, 15000);
-    return () => clearInterval(id);
-  }, [load]);
+  useDataRefresh(load, 15000);
 
   const markets = overview ? Object.values(overview.markets || {}) : [];
 

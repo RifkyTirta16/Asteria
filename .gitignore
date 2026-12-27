@@ -30,3 +30,6 @@ secrets/
 .vscode/
 .idea/
 .DS_Store
+.ruff_cache/
+web/test-results/
+web/playwright-report/

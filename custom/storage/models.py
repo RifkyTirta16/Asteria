@@ -11,12 +11,10 @@ Tabel dibagi menjadi dua lapangan tegas:
 
 from __future__ import annotations
 
-import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy import (
-    Integer,
     Boolean,
     DateTime,
     Float,
@@ -24,13 +22,11 @@ from sqlalchemy import (
     Index,
     Integer,
     JSON,
-    Numeric,
     String,
     Text,
     func,
-    text,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from custom.storage.db import Base
 

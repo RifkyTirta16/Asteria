@@ -6,7 +6,7 @@ import { Navbar } from "@/components/navbar";
 import { StatusBar } from "@/components/status-bar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { apiRegister } from "@/lib/api";
+import { apiErrorDetail, apiRegister } from "@/lib/api";
 
 export default function RegisterPage() {
   const [email, setEmail] = useState("");
@@ -31,8 +31,8 @@ export default function RegisterPage() {
       setEmail("");
       setPassword("");
       setConfirmPassword("");
-    } catch (err: any) {
-      setError(err?.detail || "Pendaftaran gagal.");
+    } catch (err: unknown) {
+      setError(apiErrorDetail(err) || "Pendaftaran gagal.");
     } finally {
       setLoading(false);
     }

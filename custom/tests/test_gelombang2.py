@@ -10,10 +10,13 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from fastapi.testclient import TestClient
 import pytest
+from fastapi.testclient import TestClient
 
-import custom.api.main as api_main
+from custom.api.main import app
+from custom.api.routers import analytics, markets
+from custom.api.services import market_data
+from custom.data import hyperliquid
 from custom.data.analytics import compute_correlation_and_vol_matrix
 from custom.data.hyperliquid import parse_l2_book_levels, parse_universe_screener
 from custom.data.news import classify_headline, parse_rss_xml
@@ -179,10 +182,10 @@ def test_gelombang2_api_endpoints_with_caching(monkeypatch, tmp_path):
     db_file = tmp_path / "g2_test.db"
     monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{db_file}")
     monkeypatch.setenv("REDIS_URL", "")
-    api_main._screener_cache = None
-    api_main._l2_cache.clear()
-    api_main._analytics_cache.clear()
-    api_main._news_cache = None
+    market_data._screener_cache = None
+    markets._l2_cache.clear()
+    analytics._analytics_cache.clear()
+    analytics._news_cache = None
 
     screener_calls = {"n": 0}
     l2_calls = {"n": 0}
@@ -242,12 +245,12 @@ def test_gelombang2_api_endpoints_with_caching(monkeypatch, tmp_path):
             ],
         }
 
-    monkeypatch.setattr(api_main, "fetch_universe_screener", fake_fetch_screener)
-    monkeypatch.setattr(api_main, "fetch_l2_book_levels", fake_fetch_l2)
-    monkeypatch.setattr(api_main, "fetch_candles", fake_fetch_candles)
-    monkeypatch.setattr(api_main, "fetch_live_crypto_news", fake_fetch_news)
+    monkeypatch.setattr(hyperliquid, "fetch_universe_screener", fake_fetch_screener)
+    monkeypatch.setattr(hyperliquid, "fetch_l2_book_levels", fake_fetch_l2)
+    monkeypatch.setattr(hyperliquid, "fetch_candles", fake_fetch_candles)
+    monkeypatch.setattr(analytics, "fetch_live_crypto_news", fake_fetch_news)
 
-    with TestClient(api_main.app) as client:
+    with TestClient(app) as client:
         # 1. Screener + cache
         r1 = client.get("/api/v1/markets/screener?sort=oi&order=desc")
         assert r1.status_code == 200

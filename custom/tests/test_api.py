@@ -1,41 +1,29 @@
 """Suite tes API FastAPI (Fase 7): auth, refresh rotation, anti-IDOR, rate-limit,
 zero fake prices, real Copilot/Position lifecycle, redaction, blokir non-paper.
 
-Database diarahkan ke SQLite file sementara via env sebelum impor aplikasi.
+Setiap tes memakai SQLite dan sesi HTTP tersendiri.
 """
 
 from __future__ import annotations
 
-import base64
-import os
-import tempfile
+from datetime import datetime, timezone
 
-os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{tempfile.mkstemp(suffix='.db')[1]}"
-os.environ["ASTERIA_MASTER_KEY"] = base64.b64encode(b"0123456789abcdef0123456789abcdef").decode()
-os.environ["API_JWT_SECRET"] = "test-jwt-secret-do-not-use-in-production"
-os.environ["COOKIE_SECURE"] = "false"
-os.environ["CORS_ORIGINS"] = "http://localhost:3000"
-os.environ["REDIS_URL"] = ""  # Offline unit tests: no live Redis required
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
 
-import asyncio  # noqa: E402
-from datetime import datetime, timezone  # noqa: E402
-import pytest  # noqa: E402
-from sqlalchemy import select  # noqa: E402
-
-from fastapi.testclient import TestClient  # noqa: E402
-
-from custom.api.main import app  # noqa: E402
-from custom.api.security import rate_limiter  # noqa: E402
-from custom.data.hyperliquid import compute_timeframe_indicators  # noqa: E402
-from custom.data.schemas import Candle, OrderbookSummary, PerpMarketData  # noqa: E402
-from custom.storage.db import create_all, get_session_factory  # noqa: E402
-from custom.storage.models import RefreshSession  # noqa: E402
-from custom.storage.repositories import SnapshotRepository  # noqa: E402
+from custom.api.main import app
+from custom.api.security import rate_limiter
+from custom.data.hyperliquid import compute_timeframe_indicators
+from custom.data.schemas import Candle, OrderbookSummary, PerpMarketData
+from custom.storage.db import create_all, dispose_engine, get_session_factory
+from custom.storage.models import RefreshSession
+from custom.storage.repositories import SnapshotRepository
 
 
 async def _seed_market_data() -> None:
     """Seed realistic market, orderbook, and whale rows into the test DB."""
-    await create_all(url=os.environ["DATABASE_URL"])
+    await create_all()
     factory = get_session_factory()
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
 
@@ -150,35 +138,38 @@ async def _seed_market_data() -> None:
         await session.commit()
 
 
-asyncio.run(_seed_market_data())
-
-client = TestClient(app, raise_server_exceptions=True)
-
 A = {"email": "alice@example.com", "password": "Secret1234!"}
 B = {"email": "bob@example.com", "password": "Secret1234!"}
 
-client.post("/api/v1/auth/register", json=A)
-client.post("/api/v1/auth/register", json=B)
 
-
-@pytest.fixture(autouse=True)
-def _reset_rate_limiter():
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path / 'api.db'}")
+    monkeypatch.setenv("COOKIE_SECURE", "false")
+    monkeypatch.setenv("REDIS_URL", "")
     rate_limiter.reset()
-    yield
-    rate_limiter.reset()
+    with TestClient(app) as http:
+        try:
+            http.portal.call(_seed_market_data)
+            for account in (A, B):
+                assert http.post("/api/v1/auth/register", json=account).is_success
+            yield http
+        finally:
+            rate_limiter.reset()
+            http.portal.call(dispose_engine)
 
 
-def _login(creds):
+def _login(client, creds):
     r = client.post("/api/v1/auth/login", json=creds)
     assert r.status_code == 200, r.text
     return {"csrf-token": client.cookies.get("asteria_csrf_token", "")}
 
 
-def _csrf() -> dict:
+def _csrf(client) -> dict:
     return {"csrf-token": client.cookies.get("asteria_csrf_token", "")}
 
 
-def test_healthz_and_readyz():
+def test_healthz_and_readyz(client):
     r = client.get("/healthz")
     assert r.status_code == 200
     assert r.json()["paper_trading_only"] is True
@@ -188,13 +179,13 @@ def test_healthz_and_readyz():
     assert r.json()["paper_trading_only"] is True
 
 
-def test_invalid_email_rejected_on_register():
+def test_invalid_email_rejected_on_register(client):
     r = client.post("/api/v1/auth/register", json={"email": "not-an-email", "password": "Secret1234!"})
     assert r.status_code == 422, r.text
 
 
-def test_register_login_me_refresh_rotation_and_logout_revocation():
-    headers = _login(A)
+def test_register_login_me_refresh_rotation_and_logout_revocation(client):
+    headers = _login(client, A)
     raw_refresh = client.cookies.get("asteria_refresh_token", "")
     assert raw_refresh
 
@@ -206,7 +197,7 @@ def test_register_login_me_refresh_rotation_and_logout_revocation():
             assert rows
             assert all(row.token_hash != raw_refresh for row in rows), "Raw refresh JWT leaked to DB!"
 
-    asyncio.run(_check_hashed())
+    client.portal.call(_check_hashed)
 
     r = client.get("/api/v1/auth/me", headers=headers)
     assert r.status_code == 200, r.text
@@ -228,58 +219,58 @@ def test_register_login_me_refresh_rotation_and_logout_revocation():
 
     # Restore valid rotated refresh, logout, and prove refresh is revoked
     client.cookies.set("asteria_refresh_token", rotated_refresh)
-    r_logout = client.post("/api/v1/auth/logout", headers=_csrf())
+    r_logout = client.post("/api/v1/auth/logout", headers=_csrf(client))
     assert r_logout.status_code == 200, r_logout.text
     client.cookies.set("asteria_refresh_token", rotated_refresh)
     r_after_logout = client.post("/api/v1/auth/refresh")
     assert r_after_logout.status_code == 401, r_after_logout.text
 
 
-def test_csrf_protection_on_state_changing_post():
-    _login(A)
+def test_csrf_protection_on_state_changing_post(client):
+    _login(client, A)
     r = client.post("/api/v1/copilot/prepare", json={"symbol": "BTC", "side": "LONG"})
     assert r.status_code == 403, r.text
 
 
-def test_byok_secret_redaction_and_list_hints():
-    _login(A)
+def test_byok_secret_redaction_and_list_hints(client):
+    _login(client, A)
     secret = "fixture only: BYOK redaction 7Q2Z"
     r = client.post(
         "/api/v1/settings/byok",
         json={"provider": "gemini", "secret_key": secret},
-        headers=_csrf(),
+        headers=_csrf(client),
     )
     assert r.status_code == 200, r.text
     body = r.json()
     assert secret not in r.text, "Plaintext secret must not be echoed back"
     assert body["key_hint_last4"] == secret[-4:]
 
-    r_list = client.get("/api/v1/settings/byok", headers=_csrf())
+    r_list = client.get("/api/v1/settings/byok", headers=_csrf(client))
     assert r_list.status_code == 200, r_list.text
     creds = r_list.json()["credentials"]
     assert any(c["provider"] == "gemini" and c["key_hint_last4"] == secret[-4:] for c in creds)
     assert secret not in r_list.text
 
-    r = client.delete("/api/v1/settings/byok/gemini", headers=_csrf())
+    r = client.delete("/api/v1/settings/byok/gemini", headers=_csrf(client))
     assert r.status_code == 200, r.text
-    r_list_after = client.get("/api/v1/settings/byok", headers=_csrf())
+    r_list_after = client.get("/api/v1/settings/byok", headers=_csrf(client))
     assert all(c["provider"] != "gemini" for c in r_list_after.json()["credentials"])
 
 
-def test_portfolio_is_per_user():
-    _login(A)
-    r = client.get("/api/v1/portfolio", headers=_csrf())
+def test_portfolio_is_per_user(client):
+    _login(client, A)
+    r = client.get("/api/v1/portfolio", headers=_csrf(client))
     assert r.status_code == 200, r.text
     port_a = r.json()
 
-    _login(B)
-    r = client.get("/api/v1/portfolio", headers=_csrf())
+    _login(client, B)
+    r = client.get("/api/v1/portfolio", headers=_csrf(client))
     assert r.status_code == 200, r.text
     port_b = r.json()
     assert port_b["user_id"] != port_a["user_id"], "User B must not see User A's portfolio"
 
 
-def test_markets_history_orderbook_whales_and_deltas_return_real_db_rows():
+def test_markets_history_orderbook_whales_and_deltas_return_real_db_rows(client):
     r = client.get("/api/v1/markets/latest")
     assert r.status_code == 200, r.text
     mkts = r.json()["markets"]
@@ -307,9 +298,9 @@ def test_markets_history_orderbook_whales_and_deltas_return_real_db_rows():
     assert len(r_deltas.json()["deltas"]) >= 1
 
 
-def test_copilot_prepare_drift_confirm_opens_position_and_close_anti_idor():
-    _login(A)
-    headers = _csrf()
+def test_copilot_prepare_drift_confirm_opens_position_and_close_anti_idor(client):
+    _login(client, A)
+    headers = _csrf(client)
     # Ensure clean account state
     client.post("/api/v1/portfolio/reset", headers=headers)
 
@@ -355,13 +346,13 @@ def test_copilot_prepare_drift_confirm_opens_position_and_close_anti_idor():
     assert port_after_open["cash_balance"] < port_after_open["initial_equity"]
 
     # User B must NOT be able to close User A's position (anti-IDOR)
-    _login(B)
-    r_idor = client.post(f"/api/v1/portfolio/positions/{pos_id}/close", headers=_csrf())
+    _login(client, B)
+    r_idor = client.post(f"/api/v1/portfolio/positions/{pos_id}/close", headers=_csrf(client))
     assert r_idor.status_code == 404, r_idor.text
 
     # User A closes position -> ClosedTrade recorded & position removed
-    _login(A)
-    headers = _csrf()
+    _login(client, A)
+    headers = _csrf(client)
     r_close = client.post(f"/api/v1/portfolio/positions/{pos_id}/close", headers=headers)
     assert r_close.status_code == 200, r_close.text
     assert r_close.json()["status"] == "closed_paper"
@@ -392,9 +383,9 @@ def test_copilot_prepare_drift_confirm_opens_position_and_close_anti_idor():
     assert r4.status_code == 200, r4.text
 
 
-def test_kill_switch_persists_and_blocks_copilot_prepare():
-    _login(A)
-    headers = _csrf()
+def test_kill_switch_persists_and_blocks_copilot_prepare(client):
+    _login(client, A)
+    headers = _csrf(client)
     r_ks = client.post("/api/v1/portfolio/kill-switch", json={"active": True}, headers=headers)
     assert r_ks.status_code == 200, r_ks.text
     assert r_ks.json()["kill_switch_active"] is True
@@ -410,9 +401,9 @@ def test_kill_switch_persists_and_blocks_copilot_prepare():
     client.post("/api/v1/portfolio/reset", headers=headers)
 
 
-def test_desk_debate_requires_real_snapshot_and_returns_verdict():
-    _login(A)
-    headers = _csrf()
+def test_desk_debate_requires_real_snapshot_and_returns_verdict(client):
+    _login(client, A)
+    headers = _csrf(client)
     # Unseeded symbol MUST return 503 (zero fabricated prices!)
     r_missing = client.post(
         "/api/v1/desk/debate",
@@ -445,7 +436,7 @@ def test_desk_debate_requires_real_snapshot_and_returns_verdict():
     assert "decision" in body
 
 
-def test_ws_live_connect_ping_pong_disconnect():
+def test_ws_live_connect_ping_pong_disconnect(client):
     with client.websocket_connect("/api/v1/ws/live") as ws:
         ws.send_text("ping")
         reply = ws.receive_json()
@@ -453,9 +444,9 @@ def test_ws_live_connect_ping_pong_disconnect():
         assert reply["paper_trading_only"] is True
 
 
-def test_research_reports_honest_negative_oos_and_real_checks():
-    _login(A)
-    r = client.get("/api/v1/research/reports", headers=_csrf())
+def test_research_reports_honest_negative_oos_and_real_checks(client):
+    _login(client, A)
+    r = client.get("/api/v1/research/reports", headers=_csrf(client))
     assert r.status_code == 200, r.text
     body = r.json()
     gate = body["graduation_gate"]
@@ -467,25 +458,25 @@ def test_research_reports_honest_negative_oos_and_real_checks():
     assert checks_by_name["oos_sample_size"]["passed"] is True
 
 
-def test_backtest_job_user_isolation(monkeypatch):
+def test_backtest_job_user_isolation(client, monkeypatch):
     monkeypatch.setattr(
-        "custom.api.main.run_walk_forward",
+        "custom.api.routers.research.run_walk_forward",
         lambda symbol, profile, days: {"symbol": symbol, "strategy_profile": profile, "days": days},
     )
-    _login(A)
-    headers_a = _csrf()
+    _login(client, A)
+    headers_a = _csrf(client)
     r = client.post("/api/v1/backtests", headers=headers_a)
     assert r.status_code == 200, r.text
     job_id = r.json()["job_id"]
     r = client.get(f"/api/v1/backtests/{job_id}", headers=headers_a)
     assert r.status_code == 200
     assert r.json()["result"] == {"symbol": "BTC", "strategy_profile": "regime_filtered", "days": 7}
-    _login(B)
-    r = client.get(f"/api/v1/backtests/{job_id}", headers=_csrf())
+    _login(client, B)
+    r = client.get(f"/api/v1/backtests/{job_id}", headers=_csrf(client))
     assert r.status_code == 403, r.text
 
 
-def test_markets_overview_and_candles_with_cache(monkeypatch):
+def test_markets_overview_and_candles_with_cache(client, monkeypatch):
     r_ov = client.get("/api/v1/markets/overview")
     assert r_ov.status_code == 200, r_ov.text
     ov = r_ov.json()
@@ -499,8 +490,9 @@ def test_markets_overview_and_candles_with_cache(monkeypatch):
     assert r_bad.status_code == 400
 
     # Mock Hyperliquid fetch_candles offline to test EMA-20/50 & TTL caching
-    from custom.api import main as api_main
-    api_main._candle_cache.clear()
+    from custom.api.routers import markets
+    from custom.data import hyperliquid
+    markets._candle_cache.clear()
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     calls = {"n": 0}
 
@@ -518,7 +510,7 @@ def test_markets_overview_and_candles_with_cache(monkeypatch):
             for i in range(60)
         ]
 
-    monkeypatch.setattr(api_main, "fetch_candles", _fake_fetch)
+    monkeypatch.setattr(hyperliquid, "fetch_candles", _fake_fetch)
     r1 = client.get("/api/v1/markets/BTC/candles?interval=1h&limit=60")
     assert r1.status_code == 200, r1.text
     b1 = r1.json()
@@ -534,7 +526,7 @@ def test_markets_overview_and_candles_with_cache(monkeypatch):
     assert calls["n"] == 1
 
 
-def test_rate_limiting_on_login():
+def test_rate_limiting_on_login(client):
     hit_429 = False
     for _ in range(25):
         r = client.post("/api/v1/auth/login", json={"email": A["email"], "password": "WrongPassword!"})

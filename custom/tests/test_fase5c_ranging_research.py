@@ -6,17 +6,14 @@ tanpa pemanggilan API live. Verifikasi JSON strict (nol NaN/Inf) dan graduation 
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone
 from typing import Any
 
 import pytest
 
 from custom.data.schemas import Candle, FundingHistoryPoint
-from custom.engine.backtester import WalkForwardBacktester
 from custom.engine.models import RiskConfig
 from custom.research.fase5c_ranging_research import (
     DEFAULT_RESEARCH_TIMEFRAMES,
-    DEFAULT_SYMBOLS,
     EVALUATED_PROFILES,
     Fase5cRangingReport,
     evaluate_fase5c_profiles,

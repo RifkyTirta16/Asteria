@@ -21,7 +21,6 @@ import argparse
 import json
 import shutil
 import sqlite3
-import sys
 from pathlib import Path
 from typing import Any, Optional
 

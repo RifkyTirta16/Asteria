@@ -1,11 +1,14 @@
 "use client";
 
+import { useDataRefresh } from "@/lib/use-data-refresh";
+import { fmtPrice, fmtCompactUsd } from "@/lib/formatters";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Navbar } from "@/components/navbar";
 import { StatusBar } from "@/components/status-bar";
 import { Button } from "@/components/ui/button";
 import {
+  apiErrorDetail,
   apiMarketsScreener,
   apiWatchlistList,
   apiWatchlistAdd,
@@ -15,23 +18,6 @@ import {
 } from "@/lib/api";
 
 type SortKey = "volume" | "oi" | "funding" | "change" | "premium" | "price" | "symbol";
-
-function fmtPrice(val: number | null | undefined): string {
-  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
-  if (val >= 1000) return "$" + val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  if (val >= 1) return "$" + val.toLocaleString(undefined, { minimumFractionDigits: 3, maximumFractionDigits: 4 });
-  return "$" + val.toFixed(5);
-}
-
-function fmtCompactUsd(val: number | null | undefined): string {
-  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
-  const abs = Math.abs(val);
-  const sign = val < 0 ? "-" : "";
-  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
-  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`;
-  if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(1)}K`;
-  return `${sign}$${abs.toFixed(0)}`;
-}
 
 function HighlightCard({
   title,
@@ -128,19 +114,15 @@ export default function ScreenerPage() {
       });
       setData(res);
       setError("");
-    } catch (err: any) {
-      setError(err?.detail || "Gagal memuat screener Hyperliquid.");
+    } catch (err: unknown) {
+      setError(apiErrorDetail(err) || "Gagal memuat screener Hyperliquid.");
     } finally {
       setLoading(false);
     }
   }, [query, sortBy, order, limit]);
 
-  useEffect(() => {
-    loadScreener();
-    loadWatchlist();
-    const id = setInterval(loadScreener, 20000);
-    return () => clearInterval(id);
-  }, [loadScreener, loadWatchlist]);
+  useDataRefresh(loadScreener, 20000);
+  useDataRefresh(loadWatchlist);
 
   const toggleSort = (key: SortKey) => {
     if (sortBy === key) {

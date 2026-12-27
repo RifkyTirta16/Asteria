@@ -1,11 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useDataRefresh } from "@/lib/use-data-refresh";
+import { useCallback, useState } from "react";
 import { Navbar } from "@/components/navbar";
 import { StatusBar } from "@/components/status-bar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
+  apiErrorDetail,
+  apiErrorStatus,
   apiSettingsRisk,
   apiSettingsRiskPut,
   type RiskConfig,
@@ -37,22 +40,20 @@ export default function SettingsPage() {
       const data = await apiSettingsRisk();
       setRiskConfig(data);
       setRiskPctDisplay(((data.max_risk_per_trade_pct ?? 0.02) * 100).toFixed(2));
-    } catch (err: any) {
-      setAccess(err?.status === 401 ? "login" : "error");
+    } catch (err: unknown) {
+      setAccess(apiErrorStatus(err) === 401 ? "login" : "error");
       return;
     }
     try {
       const hints = await apiSettingsByokList();
       setByokHints(hints);
       setAccess("ready");
-    } catch (err: any) {
-      setAccess(err?.status === 401 ? "login" : "error");
+    } catch (err: unknown) {
+      setAccess(apiErrorStatus(err) === 401 ? "login" : "error");
     }
   }, []);
 
-  useEffect(() => {
-    loadSettings();
-  }, [loadSettings]);
+  useDataRefresh(loadSettings);
 
   const handleRiskSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,9 +71,9 @@ export default function SettingsPage() {
       setRiskPctDisplay(((data.max_risk_per_trade_pct ?? 0.02) * 100).toFixed(2));
       setSavedTone("ok");
       setSaved("Konfigurasi risiko disimpan (diklamp server ke koridor aman).");
-    } catch (err: any) {
+    } catch (err: unknown) {
       setSavedTone("err");
-      setSaved(err?.detail || "Gagal menyimpan konfigurasi risiko (pastikan sudah login).");
+      setSaved(apiErrorDetail(err) || "Gagal menyimpan konfigurasi risiko (pastikan sudah login).");
     } finally {
       setLoadingRisk(false);
     }
@@ -87,9 +88,9 @@ export default function SettingsPage() {
       setSaved(`Kunci ${provider.toUpperCase()} disimpan & dienkripsi AES-256-GCM (hint: …${data.key_hint_last4 ?? apiKey.slice(-4)}).`);
       setApiKey("");
       await loadSettings();
-    } catch (err: any) {
+    } catch (err: unknown) {
       setSavedTone("err");
-      setSaved(err?.detail || "Gagal menyimpan kunci BYOK (pastikan sudah login).");
+      setSaved(apiErrorDetail(err) || "Gagal menyimpan kunci BYOK (pastikan sudah login).");
     }
   };
 
@@ -100,9 +101,9 @@ export default function SettingsPage() {
       setSavedTone("ok");
       setSaved(`Kunci BYOK ${p.toUpperCase()} berhasil dicabut.`);
       await loadSettings();
-    } catch (err: any) {
+    } catch (err: unknown) {
       setSavedTone("err");
-      setSaved(err?.detail || "Gagal mencabut kunci BYOK.");
+      setSaved(apiErrorDetail(err) || "Gagal mencabut kunci BYOK.");
     }
   };
 

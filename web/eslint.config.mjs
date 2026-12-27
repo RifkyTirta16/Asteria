@@ -7,12 +7,6 @@ const config = [
   {
     ignores: [".next/**", "node_modules/**", "out/**"],
   },
-  {
-    rules: {
-      "@typescript-eslint/no-explicit-any": "off",
-      "react-hooks/set-state-in-effect": "off",
-    },
-  },
 ];
 
 export default config;

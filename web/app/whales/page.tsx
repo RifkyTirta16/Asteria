@@ -1,46 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useDataRefresh } from "@/lib/use-data-refresh";
+import { fmtCompactUsd } from "@/lib/formatters";
+import { useCallback, useState } from "react";
 import { Navbar } from "@/components/navbar";
 import { StatusBar } from "@/components/status-bar";
 import { Button } from "@/components/ui/button";
-import { apiWhalesLatest, apiWhalesDeltas } from "@/lib/api";
-
-interface WhaleRow {
-  address: string;
-  label: string;
-  wallet_type: string;
-  account_value_usd: number;
-  total_notional_usd: number;
-  positions_count: number;
-  underwater_long_pct: number;
-  underwater_short_pct: number;
-  signal_quality: string;
-  fetch_error?: string | null;
-  recorded_at_utc?: string;
-}
-
-interface WhaleDeltaRow {
-  address: string;
-  label: string;
-  wallet_type: string;
-  symbol: string;
-  event_type: string;
-  side: string;
-  delta_notional_usd: number;
-  new_notional_usd: number;
-  recorded_at_utc: string;
-}
-
-function fmtCompactUsd(val: number | null | undefined): string {
-  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
-  const abs = Math.abs(val);
-  const sign = val < 0 ? "-" : "";
-  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
-  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`;
-  if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(1)}K`;
-  return `${sign}$${abs.toFixed(0)}`;
-}
+import {
+  apiErrorDetail,
+  type WhaleRow,
+  type WhaleDeltaRow,
+  apiWhalesLatest,
+  apiWhalesDeltas,
+} from "@/lib/api";
 
 function walletTag(walletType: string) {
   const t = (walletType || "").toLowerCase();
@@ -82,18 +54,14 @@ export default function WhalesPage() {
       setExchangeFlow(wRes.exchange_flow || null);
       setNote(wRes.note || "");
       setDeltas(dRes.deltas || []);
-    } catch (err: any) {
-      setNote(err?.detail || "Tidak dapat menghubungi backend whale data.");
+    } catch (err: unknown) {
+      setNote(apiErrorDetail(err) || "Tidak dapat menghubungi backend whale data.");
     } finally {
       setLoading(false);
     }
   }, [symbolFilter]);
 
-  useEffect(() => {
-    loadData();
-    const id = setInterval(loadData, 20000);
-    return () => clearInterval(id);
-  }, [loadData]);
+  useDataRefresh(loadData, 20000);
 
   const totalTVL = whales.reduce((s, w) => s + (w.account_value_usd || 0), 0);
   const totalNotional = whales.reduce((s, w) => s + (w.total_notional_usd || 0), 0);

@@ -7,7 +7,7 @@ import { Navbar } from "@/components/navbar";
 import { StatusBar } from "@/components/status-bar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { apiLogin } from "@/lib/api";
+import { apiErrorDetail, apiLogin } from "@/lib/api";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -24,8 +24,8 @@ export default function LoginPage() {
       await apiLogin(email, password);
       router.push("/dashboard");
       router.refresh();
-    } catch (err: any) {
-      setError(err?.detail || "Login gagal — periksa email & kata sandi Anda.");
+    } catch (err: unknown) {
+      setError(apiErrorDetail(err) || "Login gagal — periksa email & kata sandi Anda.");
     } finally {
       setLoading(false);
     }

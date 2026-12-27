@@ -31,16 +31,7 @@ from custom.engine.copilot import CopilotManager
 from custom.engine.models import RiskConfig
 from custom.engine.paper_trader import PAPER_TRADING_ONLY, PaperTrader
 from custom.engine.risk_gate import RiskGate
-
-UPSTREAM_AGENT_LOADER_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "FinceptTerminal"
-    / "fincept-qt"
-    / "scripts"
-    / "agents"
-    / "finagent_core"
-    / "agent_loader.py"
-)
+from custom.integration.upstream import AGENT_LOADER as UPSTREAM_AGENT_LOADER_PATH
 
 
 def _stream_print(chunk_type: str, content: str) -> None:

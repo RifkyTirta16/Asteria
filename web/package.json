@@ -9,28 +9,26 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "format:check": "prettier --check lib/api lib/formatters.ts lib/use-data-refresh.ts components/terminal app/terminal tests"
   },
   "dependencies": {
+    "lightweight-charts": "^4.2.0",
     "next": "16.5.1",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0",
-    "lightweight-charts": "^4.2.0",
-    "@tanstack/react-query": "^5.66.0",
-    "zod": "^4.6.7",
-    "clsx": "^2.1.1",
-    "tailwind-merge": "^2.6.0"
+    "react-dom": "^19.1.0"
   },
   "devDependencies": {
-    "typescript": "^5.7.0",
     "@types/node": "^22.13.0",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
-    "tailwindcss": "^3.4.17",
-    "postcss": "^8.5.0",
     "autoprefixer": "^10.4.20",
     "eslint": "^9.21.0",
     "eslint-config-next": "16.5.1",
-    "playwright": "^1.51.0"
+    "playwright": "^1.51.0",
+    "postcss": "^8.5.0",
+    "prettier": "3.9.9",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.7.0"
   }
 }

@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-import custom.api.main as api_main
+from custom.api.main import app
+from custom.api.services import market_data
+from custom.data import hyperliquid
 from custom.data.hyperliquid import parse_l2_book_levels, parse_universe_screener
 from custom.data.schemas import Candle
 
@@ -78,15 +80,15 @@ def test_watchlist_alerts_anti_idor_and_cooldown(monkeypatch, tmp_path):
     monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{db_file}")
     monkeypatch.setenv("REDIS_URL", "")
     monkeypatch.setenv("COOKIE_SECURE", "false")
-    api_main._screener_cache = None
+    market_data._screener_cache = None
 
     monkeypatch.setattr(
-        api_main,
+        hyperliquid,
         "fetch_universe_screener",
         lambda: parse_universe_screener(_sample_meta_hype()),
     )
 
-    with TestClient(api_main.app) as client_a, TestClient(api_main.app) as client_b:
+    with TestClient(app) as client_a, TestClient(app) as client_b:
         hdr_a = _register_and_login(client_a, "g3_user_a@example.com")
         hdr_b = _register_and_login(client_b, "g3_user_b@example.com")
 
@@ -175,16 +177,16 @@ def test_universal_symbol_ai_desk_and_paper_copilot_on_demand(monkeypatch, tmp_p
     monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{db_file}")
     monkeypatch.setenv("REDIS_URL", "")
     monkeypatch.setenv("COOKIE_SECURE", "false")
-    api_main._screener_cache = None
-    api_main._ondemand_market_cache.clear()
+    market_data._screener_cache = None
+    market_data._ondemand_market_cache.clear()
 
     monkeypatch.setattr(
-        api_main,
+        hyperliquid,
         "fetch_universe_screener",
         lambda: parse_universe_screener(_sample_meta_hype()),
     )
     monkeypatch.setattr(
-        api_main,
+        hyperliquid,
         "fetch_l2_book_levels",
         lambda sym, top_n=10: parse_l2_book_levels(
             {
@@ -197,12 +199,12 @@ def test_universal_symbol_ai_desk_and_paper_copilot_on_demand(monkeypatch, tmp_p
         ),
     )
     monkeypatch.setattr(
-        api_main,
+        hyperliquid,
         "fetch_candles",
         lambda sym, tf, lookback_candles=100: _make_candles(65.0, n=80),
     )
 
-    with TestClient(api_main.app) as client:
+    with TestClient(app) as client:
         hdr = _register_and_login(client, "g3_hype_trader@example.com")
 
         # Without allow_live_fetch -> still strictly 503 for unseeded HYPE

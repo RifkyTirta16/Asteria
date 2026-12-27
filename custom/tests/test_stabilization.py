@@ -5,6 +5,9 @@ import asyncio
 from fastapi.testclient import TestClient
 
 from custom.api import main, research_jobs
+from custom.api.security import rate_limiter
+from custom.api.services import market_data
+from custom.data import hyperliquid
 from custom.storage.db import get_session_factory
 from custom.tests.test_gelombang3 import _register_and_login
 from custom.tests.test_walk_forward_ranging import _build_multi_regime_dataset
@@ -12,14 +15,14 @@ from custom.workers import market_alerts
 
 
 def test_background_alerts_respect_owner_and_manual_cooldown(tmp_path, monkeypatch):
-    main.rate_limiter.reset()
+    rate_limiter.reset()
     monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path / 'alerts.db'}")
     monkeypatch.setenv("REDIS_URL", "")
     monkeypatch.setenv("COOKIE_SECURE", "false")
     quotes = [{"symbol": "HYPE", "change_24h_pct": 6.0}]
     monkeypatch.setattr(market_alerts, "fetch_universe_screener", lambda: quotes)
-    monkeypatch.setattr(main, "fetch_universe_screener", lambda: quotes)
-    monkeypatch.setattr(main, "_screener_cache", None)
+    monkeypatch.setattr(hyperliquid, "fetch_universe_screener", lambda: quotes)
+    monkeypatch.setattr(market_data, "_screener_cache", None)
     with TestClient(main.app) as client:
         headers = _register_and_login(client, "worker-test@example.com")
         for symbol, cond in (("BTC", "PRICE_ABOVE"), ("HYPE", "CHANGE_24H_ABOVE")):

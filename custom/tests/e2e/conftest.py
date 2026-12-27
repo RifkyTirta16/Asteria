@@ -10,7 +10,6 @@ import json
 import math
 import os
 import pkgutil
-import shutil
 import signal
 import subprocess
 import sys
@@ -37,10 +36,10 @@ from custom.data.schemas import (
     WhaleWalletSnapshot,
 )
 from custom.engine.models import ClosedTrade, PaperPosition, TradeProposal
+from custom.integration.upstream import FINCEPT_ROOT as FINCEPT_TERMINAL_DIR
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 CUSTOM_DIR = PROJECT_ROOT / "custom"
-FINCEPT_TERMINAL_DIR = PROJECT_ROOT / "FinceptTerminal"
 REPORTS_DIR = CUSTOM_DIR / "reports"
 _VENV_CANDIDATE = PROJECT_ROOT / ".venv" / "bin" / "python"
 VENV_PYTHON = _VENV_CANDIDATE if _VENV_CANDIDATE.exists() else Path(sys.executable)
@@ -48,14 +47,6 @@ VENV_PYTHON = _VENV_CANDIDATE if _VENV_CANDIDATE.exists() else Path(sys.executab
 _MS_PER_HOUR = 3_600_000
 _FUNDING_PAGE_LIMIT = 500
 _MAX_HYPERLIQUID_CANDLES = 5000
-
-
-def pytest_configure(config: pytest.Config) -> None:
-    """Register custom pytest markers without touching repo-root config files."""
-    config.addinivalue_line(
-        "markers",
-        "live: tests that call real external public APIs (Hyperliquid).",
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -862,7 +853,7 @@ def audit_pydantic_allow_inf_nan(*, include_tests: bool = False) -> tuple[list[s
 def assert_fincept_terminal_clean() -> None:
     """Assert `FinceptTerminal/` has clean git status and zero C++20/Qt6 build artifacts."""
     proc = subprocess.run(
-        ["git", "-C", str(FINCEPT_TERMINAL_DIR), "status", "--porcelain"],
+        ["git", "-C", str(FINCEPT_TERMINAL_DIR), "status", "--porcelain", "--", "."],
         capture_output=True,
         text=True,
         timeout=15.0,

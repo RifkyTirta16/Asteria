@@ -1,57 +1,121 @@
-# Asteria — AI & Whale Terminal
+# Asteria
 
-Asteria is a financial terminal and AI-assisted research project focused on **Crypto Futures / Perpetuals** and **On-Chain Whale & Wallet Tracking**. Its source tree includes FinceptTerminal alongside Asteria's custom modules; both are stored directly in this repository.
+Terminal riset **crypto perpetuals** untuk memantau pasar Hyperliquid, membaca aktivitas whale, membandingkan strategi, dan berlatih mengelola posisi dengan saldo simulasi.
 
-## Struktur Direktori
-- `FinceptTerminal/` — Source code FinceptTerminal (C++20 / Qt6 UI & Trading Engine + Python Agents, Data Connectors, & MCP), included as regular project files.
-- `custom/` — Modul Asteria (On-Chain Etherscan/Hyperliquid Whale Tracker, Komite AI Futures, & Custom Strategies).
+**Paper trading saja.** Jalur eksekusi Asteria tidak mengirim order ke exchange. Risiko diperiksa oleh [RiskGate](custom/engine/risk_gate.py) di Python. Mode deterministik dapat dipakai tanpa kunci AI.
 
-## Fokus Kustomisasi Kita
-1. **Crypto Futures & Perpetuals Core**: Fokus eksekusi & analisa derivatif (*Funding Rate, Open Interest, Liquidations, Orderbook Imbalance*).
-2. **On-Chain & Whale Radar**: Integrasi Etherscan API V2 + Hyperliquid Whale Positions + CoinGecko/DefiLlama.
-3. **Multi-Agent Futures Desk**: Tim agen AI khusus derivatif crypto (Market Structure, Whale/Derivatives Flow, Contrarian Bear, dan Hardcoded Risk Gate).
-4. **Execution Modes**: Paper Trading -> 1-Click Copilot -> Controlled Auto-Execution.
+[Mulai lokal](#mulai-lokal) · [Peta kode](#peta-kode) · [Pengujian](#pengujian) · [Deployment](DEPLOY.md) · [Panduan CLI](custom/GUIDE.md)
 
-## Menjalankan Asteria Web di localhost
+## Mulai lokal
 
-Dari root repo, siapkan Python 3.14, Node 24, dan dependensi sekali saja.
+Dari root repo, gunakan Python 3.14 dan Node.js 24. Contoh perintah memakai shell Linux atau macOS.
 
 ```sh
 python3.14 -m venv .venv
 .venv/bin/python -m pip install -r custom/requirements.txt
 npm ci --prefix web
+.venv/bin/python -m custom.scripts.local
 ```
 
-Setelah itu jalankan `.venv/bin/python -m custom.scripts.local`. Buka
-[Terminal](http://127.0.0.1:3000/terminal). Gunakan Ctrl+C untuk menghentikan
-API, pengumpul data pasar, dan Next.js bersama-sama. Hentikan salinan lama
-terlebih dahulu agar tidak ada dua pengumpul yang menulis ke database yang sama.
+Buka [Terminal](http://127.0.0.1:3000/terminal). Launcher menyalakan FastAPI, worker pengumpul data dan Next.js. Tekan `Ctrl+C` untuk menghentikan ketiganya. Kalau port sedang dipakai, hentikan salinan lama atau gunakan port dan database berbeda seperti pada [tes browser](#tes-browser).
 
-- Launcher ini khusus localhost. Port default web dan API adalah 3000 dan 8000.
-  Gunakan `ASTERIA_WEB_PORT` dan `ASTERIA_API_PORT` untuk menggantinya.
-- Tanpa konfigurasi tambahan, penyimpanan memakai `custom/asteria_storage.db`.
-  Jika sudah memiliki kunci enkripsi, tetapkan `ASTERIA_MASTER_KEY` dan
-  `API_JWT_SECRET` lama di lingkungan atau `.env` sebelum memulai.
-  Kunci lokal baru dibuat sekali di `data/local.env` sebagai cadangan konfigurasi.
-  Lindungi berkas ini agar kunci BYOK tetap bisa dibuka setelah restart.
-- Redis opsional. Tanpa Redis, API memeriksa snapshot baru setiap 3 detik
-  selama ada klien WebSocket. Jika aliran berhenti, terminal tetap meminta
-  pembaruan HTTP berkala. Chart meminta OHLCV setiap 30 detik saat tab terlihat.
-  Alert dievaluasi setelah setiap siklus pengumpulan data yang berhasil.
-- Backtest web memakai candle tertutup 1h dan 4h serta histori funding.
-  Status pekerjaan disimpan di memori satu proses API, hilang saat restart,
-  dan terpisah dari laporan riset tersimpan. Seluruh alur tetap paper-only.
+| Coba di web | Yang bisa diperiksa |
+| --- | --- |
+| [Dashboard](http://127.0.0.1:3000/dashboard) | Harga, funding, open interest dan ringkasan akun |
+| [Screener](http://127.0.0.1:3000/screener) dan [Terminal](http://127.0.0.1:3000/terminal) | Cari kontrak, ganti timeframe, lihat grafik tunggal atau empat grafik dan kedalaman pasar |
+| [Whales](http://127.0.0.1:3000/whales) | Eksposur wallet dan perubahan posisi yang teramati |
+| [Research](http://127.0.0.1:3000/research) | Laporan strategi, perbandingan buy-and-hold dan backtest pada periode terpisah |
+| [AI Desk](http://127.0.0.1:3000/desk) | Tesis analis, keberatan skeptis, keputusan risiko dan riwayat |
+| [Portfolio](http://127.0.0.1:3000/portfolio) dan [Alerts](http://127.0.0.1:3000/alerts) | Posisi paper, jurnal, watchlist dan notifikasi per akun |
 
-### Uji browser dengan database sementara
+Daftar lewat [Register](http://127.0.0.1:3000/register) untuk fitur akun. Gunakan host yang sama selama login agar cookie tetap tersedia. Data publik memerlukan internet. Setelah pertama kali menyala, beri waktu bagi worker untuk menyimpan snapshot pertama.
 
-Gunakan dua terminal, dari root repo dan tanpa server lain pada port uji.
-Pengujian ini memakai data pasar publik, mendaftarkan akun simulasi dan
-memerlukan Chromium Playwright atau `CHROMIUM_PATH` yang menunjuk executable Chromium.
+### Konfigurasi dan data
+
+- Launcher membaca variabel proses, lalu `.env` dan `data/local.env` sebagai cadangan. Lihat [.env.example](.env.example) untuk nama variabel. Kunci lokal dibuat sekali jika berkas cadangan belum ada.
+- **Jika sudah memiliki data BYOK, pertahankan `ASTERIA_MASTER_KEY` yang lama.** Cadangkan kunci secara aman dan terpisah dari database. Jangan kirim `.env`, `data/local.env` atau URL database berisi kredensial ke Git.
+- Web lokal memakai `custom/asteria_storage.db` secara default. Ledger CLI menggunakan penyimpanan terpisah. `DATABASE_URL` dapat menunjuk ke PostgreSQL. Jalankan migrasi pada database tujuan sebelum menyalakan API dan worker dengan PostgreSQL.
+- Redis opsional untuk satu proses lokal. Tanpa Redis, API membaca snapshot terbaru dari database ketika ada klien WebSocket. Worker mengevaluasi alert setelah siklus pengumpulan berhasil.
+- Grafik memakai data historis melalui REST dan pembaruan WebSocket langsung dari Hyperliquid. Saat koneksi exchange putus, tab aktif memakai polling REST. Status pekerjaan backtest disimpan di memori proses API dan hilang saat proses dimulai ulang.
+
+### CLI
 
 ```sh
-# Terminal 1
-DATABASE_URL="sqlite+aiosqlite:///$(mktemp -d)/test.db" ASTERIA_WEB_PORT=3317 ASTERIA_API_PORT=8317 .venv/bin/python -m custom.scripts.local
-
-# Terminal 2
-ASTERIA_TEST_DB=temporary npm run test:e2e --prefix web -- --workers=1
+.venv/bin/python -m custom.cli --help
+.venv/bin/python -m custom.cli --mode deterministic --symbols BTC,ETH,SOL
+.venv/bin/python -m custom.cli --backtest --symbols BTC --days 7 --timeframes 1h,4h --json
 ```
+
+Backtester mengevaluasi bar `1h`. Interval tambahan harus valid dan tidak boleh duplikat. Gunakan [panduan teknis](custom/GUIDE.md) untuk memeriksa aturan risiko, simulasi biaya, funding dan pemrosesan snapshot.
+
+## Peta kode
+
+```mermaid
+flowchart LR
+    HL[Hyperliquid] -->|Snapshot| W[Worker]
+    W --> DB[(SQLite atau PostgreSQL)]
+    W -. Pub/Sub opsional .-> R[Redis]
+    R -.-> API[FastAPI]
+    DB <--> API
+    API <-->|REST dan WebSocket| UI[Next.js]
+    HL -->|Candle dan L2| UI
+    API --> Engine[Strategi dan RiskGate]
+    CLI[CLI] --> Engine
+```
+
+| Area | Mulai membaca dari |
+| --- | --- |
+| Web | [Halaman](web/app), [komponen terminal](web/components/terminal), [klien API per domain](web/lib/api) |
+| FastAPI | [Registrasi aplikasi](custom/api/main.py), [router](custom/api/routers), [layanan bersama](custom/api/services), [model permintaan](custom/api/schemas.py), [WebSocket dan lifecycle](custom/api/runtime.py) |
+| Data pasar | [Konektor dan parser](custom/data), [worker](custom/workers), [penyimpanan](custom/storage/repos), [migrasi](custom/storage/migrations) |
+| Analisis dan simulasi | [AI Desk](custom/engine/ai_desk.py), [aturan deterministik](custom/engine/deterministic.py), [RiskGate](custom/engine/risk_gate.py), [ledger paper](custom/engine/paper_trader.py) |
+| Riset | [Backtester](custom/engine/backtester.py), [metrik](custom/engine/backtest_metrics.py), [walk-forward](custom/research), [laporan yang dipakai web](custom/reports) |
+| CLI dan desktop | [CLI](custom/cli.py), [tampilan Rich](custom/console), [integrasi Fincept dan MCP](custom/integration) |
+
+[FinceptTerminal](FinceptTerminal/) adalah salinan source upstream yang masih dilacak Git dan dipakai untuk kompatibilitas desktop. Batas integrasinya ada di [upstream.py](custom/integration/upstream.py). Web bisa dijalankan tanpa membangun Qt. Lihat [lisensi upstream](FinceptTerminal/LICENSE).
+
+## Pengujian
+
+Jalankan dari root repo dengan environment pengujian. Gunakan salinan lokal tanpa kredensial produksi. Tes integrasi offline membuka server loopback dan memerlukan direktori Git FinceptTerminal yang bersih.
+
+```sh
+.venv/bin/python -m ruff check custom
+.venv/bin/python -m pytest custom/tests -m "not live" -q
+npm run typecheck --prefix web
+npm run lint --prefix web
+npm run format:check --prefix web
+npm run build --prefix web
+```
+
+Untuk memeriksa REST, WebSocket, data historis dan CLI terhadap pasar publik, jalankan perintah berikut dengan akses internet.
+
+```sh
+.venv/bin/python -m pytest custom/tests -m live -q
+```
+
+### Tes browser
+
+Pasang Chromium sekali dengan `cd web && npx playwright install chromium` atau gunakan `CHROMIUM_PATH` untuk menunjuk Chromium lokal. Jalankan kedua terminal dari root repo. Port 3317 dan 8317 harus kosong.
+
+```sh
+# Terminal 1. Database sementara terpisah dari akun lokal.
+DATABASE_URL="sqlite+aiosqlite:///$(mktemp -d)/test.db" REDIS_URL="" ASTERIA_WEB_PORT=3317 ASTERIA_API_PORT=8317 .venv/bin/python -m custom.scripts.local
+```
+
+```sh
+# Terminal 2. Hanya aktifkan pendaftaran akun uji pada database sementara.
+ASTERIA_TEST_URL=http://127.0.0.1:3317 ASTERIA_TEST_DB=temporary npm run test:e2e --prefix web -- --workers=1
+```
+
+[CI](.github/workflows/ci.yml) menjalankan tes backend offline, migrasi PostgreSQL, build dan tes Chromium dengan data uji. Tes browser lengkap di atas juga memeriksa sesi login, watchlist, aliran data pasar, fallback REST dan backtest.
+
+## Jika ada masalah
+
+| Gejala | Pemeriksaan pertama |
+| --- | --- |
+| Dashboard kosong | Buka [healthz](http://127.0.0.1:3000/healthz) dan [readyz](http://127.0.0.1:3000/readyz), lalu periksa log worker dan akses Hyperliquid |
+| Harga ada tetapi akun kosong | Periksa sesi login dan pastikan CLI serta web tidak disangka memakai ledger yang sama |
+| Grafik masuk mode polling | Periksa apakah browser dapat terhubung ke WebSocket publik dan API lokal |
+| Akun hilang setelah deploy | Periksa `DATABASE_URL`. SQLite di penyimpanan sementara serverless tidak menjamin persistensi |
+
+Untuk preview Vercel dan layanan dengan worker terpisah, ikuti [panduan deployment](DEPLOY.md).

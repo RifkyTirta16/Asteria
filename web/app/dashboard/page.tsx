@@ -1,11 +1,14 @@
 "use client";
 
+import { useDataRefresh } from "@/lib/use-data-refresh";
+import { fmtUsd, fmtCompactUsd } from "@/lib/formatters";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Navbar } from "@/components/navbar";
 import { StatusBar } from "@/components/status-bar";
 import { Button } from "@/components/ui/button";
 import {
+  apiErrorStatus,
   apiMarketsOverview,
   apiPortfolio,
   apiResearchReports,
@@ -13,21 +16,6 @@ import {
   type Portfolio,
   type ResearchReport,
 } from "@/lib/api";
-
-function fmtUsd(val: number | null | undefined, digits = 2): string {
-  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
-  return "$" + val.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits });
-}
-
-function fmtCompactUsd(val: number | null | undefined): string {
-  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
-  const abs = Math.abs(val);
-  const sign = val < 0 ? "-" : "";
-  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
-  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`;
-  if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(1)}K`;
-  return `${sign}$${abs.toFixed(0)}`;
-}
 
 function regimePill(regime: string | null | undefined) {
   const key = (regime || "").toLowerCase();
@@ -148,9 +136,9 @@ export default function DashboardPage() {
         const port = await apiPortfolio();
         setPortfolio(port);
         setPortfolioAuthNeeded(false);
-      } catch (err: any) {
+      } catch (err: unknown) {
         setPortfolio(null);
-        setPortfolioAuthNeeded(err?.status === 401);
+        setPortfolioAuthNeeded(apiErrorStatus(err) === 401);
       }
       setLastUpdated(new Date().toISOString().slice(11, 19) + " UTC");
     } finally {
@@ -158,11 +146,7 @@ export default function DashboardPage() {
     }
   }, []);
 
-  useEffect(() => {
-    loadAll();
-    const id = setInterval(loadAll, 15000);
-    return () => clearInterval(id);
-  }, [loadAll]);
+  useDataRefresh(loadAll, 15000);
 
   const markets = overview ? Object.values(overview.markets || {}) : [];
   const whales = overview?.whales || [];

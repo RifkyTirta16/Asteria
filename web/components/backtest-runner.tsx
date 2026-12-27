@@ -1,25 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { apiCreateBacktest, apiGetBacktest } from "@/lib/api";
+import {
+  apiErrorDetail,
+  apiErrorStatus,
+  type BacktestResult,
+  apiCreateBacktest,
+  apiGetBacktest,
+} from "@/lib/api";
 import { Button } from "./ui/button";
-
-type WindowResult = {
-  net_return_pct: number;
-  buy_and_hold_return_pct: number;
-  max_drawdown_pct: number;
-  total_trades: number;
-  bars_evaluated: number;
-  start_utc: string;
-  end_utc: string;
-};
-
-type Result = {
-  symbol: string;
-  strategy_profile: string;
-  overall: WindowResult;
-  out_of_sample: WindowResult;
-};
 
 export function BacktestRunner() {
   const [symbol, setSymbol] = useState("BTC");
@@ -28,7 +17,7 @@ export function BacktestRunner() {
   const [pending, setPending] = useState(false);
   const [job, setJob] = useState("");
   const [error, setError] = useState("");
-  const [result, setResult] = useState<Result | null>(null);
+  const [result, setResult] = useState<BacktestResult | null>(null);
   const busy = pending || !!job;
 
   useEffect(() => {
@@ -63,8 +52,8 @@ export function BacktestRunner() {
     try {
       const data = await apiCreateBacktest({ symbol, strategy_profile: profile, days });
       setJob(data.job_id);
-    } catch (err: any) {
-      setError(err.status === 401 ? "Login untuk menjalankan simulasi." : err.detail || "Gagal memulai simulasi.");
+    } catch (err: unknown) {
+      setError(apiErrorStatus(err) === 401 ? "Login untuk menjalankan simulasi." : apiErrorDetail(err) || "Gagal memulai simulasi.");
     } finally {
       setPending(false);
     }

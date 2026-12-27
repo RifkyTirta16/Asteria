@@ -2,23 +2,20 @@
 
 Harusnya user A TIDAK PERNAH bisa membaca/mengubah portofolio, posisi, tiket
 copilot, jalur debat, atau kredensial LLM user B. Semua uji menggunakan SQLite
-in-memory via `custom.storage`.
+sementara via `custom.storage`.
 """
 
 from __future__ import annotations
 
-from decimal import Decimal
+from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
-import os
-import tempfile
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from custom.storage.db import Base, create_all, dispose_engine, get_engine, get_session_factory
+from custom.storage.db import create_all, dispose_engine, get_session_factory
 from custom.storage.encryption import EnvelopeEncryption
-from custom.storage.models import PaperAccount, PaperPosition, User, UserLLMCredential
+from custom.storage.models import PaperPosition, User
 from custom.storage.repositories import (
     BYOKRepository,
     CopilotRepository,
@@ -29,19 +26,15 @@ from custom.storage.repositories import (
 
 
 @pytest.fixture
-async def session() -> AsyncSession:
-    fd, path = tempfile.mkstemp(suffix=".db")
-    os.close(fd)
-    db_url = f"sqlite+aiosqlite:///{path}"
+async def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[AsyncSession]:
+    # The factory reads DATABASE_URL on every call, including after explicit get_engine(url).
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path / 'tenant.db'}")
     try:
-        engine = get_engine(url=db_url, echo=False)
-        await create_all(url=db_url)
-        factory = get_session_factory()
-        async with factory() as sess:
+        await create_all()
+        async with get_session_factory()() as sess:
             yield sess
     finally:
         await dispose_engine()
-        Path(path).unlink(missing_ok=True)
 
 
 async def _make_user(session: AsyncSession, email: str) -> User:
@@ -51,7 +44,6 @@ async def _make_user(session: AsyncSession, email: str) -> User:
 
 @pytest.mark.asyncio
 async def test_user_cannot_see_another_users_paper_account(session: AsyncSession) -> None:
-    repo = UserRepository(session)
     port = PortfolioRepository(session)
 
     a = await _make_user(session, "a@example.com")
@@ -87,13 +79,12 @@ async def test_user_cannot_see_another_users_paper_account(session: AsyncSession
 
 @pytest.mark.asyncio
 async def test_user_cannot_access_another_users_positions_and_trades(session: AsyncSession) -> None:
-    repo = UserRepository(session)
     port = PortfolioRepository(session)
 
     a = await _make_user(session, "pos_a@example.com")
     b = await _make_user(session, "pos_b@example.com")
 
-    acct_a = await port.get_or_create_account(a.id)
+    await port.get_or_create_account(a.id)
     acct_b = await port.get_or_create_account(b.id)
 
     # Posisi B disisipkan langsung ke DB (simulasi data milik B).
@@ -120,7 +111,6 @@ async def test_user_cannot_access_another_users_positions_and_trades(session: As
 
 @pytest.mark.asyncio
 async def test_user_cannot_read_or_modify_another_users_llm_credential(session: AsyncSession) -> None:
-    repo = UserRepository(session)
     enc = EnvelopeEncryption(master_key=b"0123456789abcdef0123456789abcdef")
     byok = BYOKRepository(session, enc)
 
@@ -149,7 +139,6 @@ async def test_user_cannot_read_or_modify_another_users_llm_credential(session: 
 
 @pytest.mark.asyncio
 async def test_user_cannot_access_another_users_copilot_and_debate(session: AsyncSession) -> None:
-    repo = UserRepository(session)
     port = PortfolioRepository(session)
     copilot = CopilotRepository(session)
     debate = DebateRepository(session)
@@ -184,11 +173,10 @@ async def test_user_cannot_access_another_users_copilot_and_debate(session: Asyn
 
 @pytest.mark.asyncio
 async def test_risk_config_server_bounds_enforced(session: AsyncSession) -> None:
-    repo = UserRepository(session)
     port = PortfolioRepository(session)
 
     a = await _make_user(session, "risk_a@example.com")
-    acct = await port.get_or_create_account(a.id)
+    await port.get_or_create_account(a.id)
 
     # User mencoba naikkan risiko per trade ke 50% -> diklamp ke 2%.
     updated = await port.update_risk_config(

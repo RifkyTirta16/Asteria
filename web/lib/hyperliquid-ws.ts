@@ -148,13 +148,13 @@ class HyperliquidWsHub {
 
       ws.onmessage = (event) => {
         if (this.socket !== ws) return;
-        let msg: any;
+        let msg: unknown;
         try {
           msg = JSON.parse(event.data);
         } catch {
           return;
         }
-        if (!msg || typeof msg !== "object") return;
+        if (!isRecord(msg) || !isRecord(msg.data)) return;
 
         if (msg.channel === "candle" && msg.data) {
           this.handleCandleMessage(msg.data);
@@ -211,7 +211,7 @@ class HyperliquidWsHub {
     this.setState("disconnected");
   }
 
-  private handleCandleMessage(d: any) {
+  private handleCandleMessage(d: Record<string, unknown>) {
     const sym = String(d.s || "").trim().toUpperCase();
     const interval = String(d.i || "").trim().toLowerCase() as ChartInterval;
     const key = `${sym}:${interval}`;
@@ -258,20 +258,21 @@ class HyperliquidWsHub {
     }
   }
 
-  private handleL2BookMessage(d: any) {
+  private handleL2BookMessage(d: Record<string, unknown>) {
     const sym = String(d.coin || "").trim().toUpperCase();
     const entry = this.bookSubs.get(sym);
     if (!entry || entry.listeners.size === 0) return;
     const rawLevels = d.levels;
     if (!Array.isArray(rawLevels) || rawLevels.length < 2) return;
-    const rawBids: any[] = Array.isArray(rawLevels[0]) ? rawLevels[0].slice(0, 5) : [];
-    const rawAsks: any[] = Array.isArray(rawLevels[1]) ? rawLevels[1].slice(0, 5) : [];
+    const rawBids: unknown[] = Array.isArray(rawLevels[0]) ? rawLevels[0].slice(0, 5) : [];
+    const rawAsks: unknown[] = Array.isArray(rawLevels[1]) ? rawLevels[1].slice(0, 5) : [];
     if (rawBids.length === 0 || rawAsks.length === 0) return;
 
-    const buildLadder = (rows: any[]): { ladder: OrderbookLevel[]; totalUsd: number } => {
+    const buildLadder = (rows: unknown[]): { ladder: OrderbookLevel[]; totalUsd: number } => {
       const ladder: OrderbookLevel[] = [];
       let cum = 0;
       for (const lv of rows) {
+        if (!isRecord(lv)) continue;
         const price = Number(lv?.px);
         const size = Number(lv?.sz);
         if (!Number.isFinite(price) || !Number.isFinite(size) || price <= 0 || size < 0) continue;
@@ -414,3 +415,7 @@ class HyperliquidWsHub {
 }
 
 export const hyperliquidWs = new HyperliquidWsHub();
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

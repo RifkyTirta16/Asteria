@@ -1,11 +1,12 @@
 "use client";
 
+import { useDataRefresh } from "@/lib/use-data-refresh";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Navbar } from "@/components/navbar";
 import { StatusBar } from "@/components/status-bar";
 import { Button } from "@/components/ui/button";
-import { apiAnalyticsMatrix, type AnalyticsMatrixResponse } from "@/lib/api";
+import { apiErrorDetail, apiAnalyticsMatrix, type AnalyticsMatrixResponse } from "@/lib/api";
 
 const BASKETS: Array<{ id: string; label: string; symbols: string[] }> = [
   { id: "majors", label: "CORE MAJORS", symbols: ["BTC", "ETH", "SOL", "HYPE", "DOGE", "SUI"] },
@@ -41,16 +42,14 @@ export default function AnalyticsPage() {
       const res = await apiAnalyticsMatrix(activeBasket.symbols, interval, 120);
       setData(res);
       setError("");
-    } catch (err: any) {
-      setError(err?.detail || "Gagal memuat matriks korelasi & volatilitas.");
+    } catch (err: unknown) {
+      setError(apiErrorDetail(err) || "Gagal memuat matriks korelasi & volatilitas.");
     } finally {
       setLoading(false);
     }
   }, [activeBasket, interval]);
 
-  useEffect(() => {
-    loadAnalytics();
-  }, [loadAnalytics]);
+  useDataRefresh(loadAnalytics);
 
   const syms = data?.symbols || [];
   const assets = data?.assets || [];

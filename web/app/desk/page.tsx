@@ -1,10 +1,13 @@
 "use client";
 
+import { useDataRefresh } from "@/lib/use-data-refresh";
+import { fmtUsd } from "@/lib/formatters";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Navbar } from "@/components/navbar";
 import { StatusBar } from "@/components/status-bar";
 import { Button } from "@/components/ui/button";
 import {
+  apiErrorDetail,
   apiDeskDebate,
   apiDeskHistory,
   apiMarketsOverview,
@@ -20,11 +23,6 @@ import {
 } from "@/lib/api";
 
 const SYMBOLS = ["BTC", "ETH", "SOL", "HYPE", "DOGE", "SUI", "XRP"] as const;
-
-function fmtUsd(val: number | null | undefined, digits = 2): string {
-  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
-  return "$" + val.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits });
-}
 
 export default function DeskPage() {
   const [symbol, setSymbol] = useState("BTC");
@@ -79,14 +77,13 @@ export default function DeskPage() {
     }
   }, []);
 
-  useEffect(() => {
-    loadHistoryAndOverview();
-  }, [loadHistoryAndOverview]);
+  useDataRefresh(loadHistoryAndOverview);
 
   const [historyTime, setHistoryTime] = useState("");
   const ticketVersion = useRef(0);
   useEffect(() => {
     ticketVersion.current++;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Invalidate the prepared order when any trade input changes.
     setTicket(null);
     setTicketStatus("");
   }, [symbol, leverage, copilotSide]);
@@ -112,8 +109,8 @@ export default function DeskPage() {
         setCopilotSide(stance);
       }
       await loadHistoryAndOverview();
-    } catch (err: any) {
-      setDebateError(err?.detail || "Debat gagal (pastikan sudah login & data pasar tersedia).");
+    } catch (err: unknown) {
+      setDebateError(apiErrorDetail(err) || "Debat gagal (pastikan sudah login & data pasar tersedia).");
     } finally {
       setDebateLoading(false);
     }
@@ -136,9 +133,9 @@ export default function DeskPage() {
       setTicket(data);
       setTicketTone("info");
       setTicketStatus(`Tiket ${data.ticket_id} siap dikonfirmasi (TTL ${data.ttl_seconds}s).`);
-    } catch (err: any) {
+    } catch (err: unknown) {
       setTicketTone("err");
-      setTicketStatus(err?.detail || "Gagal menyiapkan tiket Paper Copilot.");
+      setTicketStatus(apiErrorDetail(err) || "Gagal menyiapkan tiket Paper Copilot.");
     } finally {
       setTicketLoading(false);
     }
@@ -155,9 +152,9 @@ export default function DeskPage() {
       setTicket(null);
       setTicketTone("ok");
       setTicketStatus(`PAPER FILLED: ${res.side} ${res.symbol} @ ${fmtUsd(res.entry_price)}.`);
-    } catch (err: any) {
+    } catch (err: unknown) {
       setTicketTone("err");
-      setTicketStatus(err?.detail || "Konfirmasi tiket gagal.");
+      setTicketStatus(apiErrorDetail(err) || "Konfirmasi tiket gagal.");
     } finally {
       setTicketLoading(false);
     }
@@ -171,9 +168,9 @@ export default function DeskPage() {
       setTicket(null);
       setTicketTone("info");
       setTicketStatus("Tiket dibatalkan.");
-    } catch (err: any) {
+    } catch (err: unknown) {
       setTicketTone("err");
-      setTicketStatus(err?.detail || "Gagal membatalkan tiket.");
+      setTicketStatus(apiErrorDetail(err) || "Gagal membatalkan tiket.");
     } finally {
       setTicketLoading(false);
     }
@@ -327,7 +324,7 @@ export default function DeskPage() {
                     ) : (
                       <select
                         value={strategyProfile}
-                        onChange={(e) => setStrategyProfile(e.target.value as any)}
+                        onChange={(e) => setStrategyProfile(e.target.value as typeof strategyProfile)}
                         className="w-full h-8 px-2 bg-[#06090e] border border-[#243042] text-xs text-[#e6edf3]"
                       >
                         <option value="regime_filtered">regime_filtered</option>

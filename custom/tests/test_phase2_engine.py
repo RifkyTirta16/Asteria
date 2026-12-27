@@ -14,14 +14,14 @@ from __future__ import annotations
 import copy
 import json
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import pytest
 from rich.console import Console
 
-from custom.cli import build_arg_parser, main, render_backtest_report, run_backtest, run_once
+from custom.cli import build_arg_parser, main, run_backtest, run_once
 from custom.data.hyperliquid import compute_timeframe_indicators
 from custom.data.schemas import (
     Candle,

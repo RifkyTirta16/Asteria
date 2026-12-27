@@ -29,10 +29,8 @@ from typing import Any, Literal, Optional, Sequence
 from custom.data.collector import DEFAULT_SYMBOLS
 from custom.data.historical import fetch_backtest_dataset
 from custom.data.hyperliquid import TimeframeLiteral
-from custom.data.schemas import Candle, FundingHistoryPoint
-from custom.engine.backtester import WalkForwardBacktester, _compute_buy_and_hold_pct
+from custom.engine.backtester import WalkForwardBacktester
 from custom.engine.copilot import (
-    AccountStats,
     evaluate_graduation_gate,
     GraduationGateReport,
 )
@@ -206,7 +204,6 @@ def _pick_best(
 
 def _build_comparison(results: dict[str, ProfileOosResult]) -> Fase5cComparison:
     best_ret = _pick_best(results, key_reverse=True)
-    best_exp = _pick_best(results, key_reverse=True)
     # best expectancy separate
     best_exp_key = None
     best_exp_val = None

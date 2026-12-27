@@ -11,7 +11,7 @@ import os
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from custom.storage.db import Base, _normalize_database_url, _prepare_async_engine_args  # noqa: F401
 import custom.storage.models  # noqa: F401  (populate Base.metadata)

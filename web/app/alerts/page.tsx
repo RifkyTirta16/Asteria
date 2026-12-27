@@ -1,11 +1,15 @@
 "use client";
 
+import { useDataRefresh } from "@/lib/use-data-refresh";
+import { fmtPrice, fmtCompactUsd } from "@/lib/formatters";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Navbar } from "@/components/navbar";
 import { StatusBar } from "@/components/status-bar";
 import { Button } from "@/components/ui/button";
 import {
+  apiErrorDetail,
+  apiErrorStatus,
   apiWatchlistList,
   apiWatchlistAdd,
   apiWatchlistRemove,
@@ -30,23 +34,6 @@ const CONDITIONS: Array<{ value: AlertCondition; label: string; unit: string }> 
   { value: "CHANGE_24H_ABOVE", label: "24h Change >=", unit: "%" },
   { value: "CHANGE_24H_BELOW", label: "24h Change <=", unit: "%" },
 ];
-
-function fmtPrice(val: number | null | undefined): string {
-  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
-  if (val >= 1000) return "$" + val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  if (val >= 1) return "$" + val.toLocaleString(undefined, { minimumFractionDigits: 3, maximumFractionDigits: 4 });
-  return "$" + val.toFixed(5);
-}
-
-function fmtCompactUsd(val: number | null | undefined): string {
-  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
-  const abs = Math.abs(val);
-  const sign = val < 0 ? "-" : "";
-  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
-  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`;
-  if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(1)}K`;
-  return `${sign}$${abs.toFixed(0)}`;
-}
 
 export default function AlertsPage() {
   const [watchlist, setWatchlist] = useState<WatchlistItem[]>([]);
@@ -83,23 +70,19 @@ export default function AlertsPage() {
       setEvents(eRes.events || []);
       setUnreadCount(eRes.unread_count || 0);
       setAuthNeeded(false);
-    } catch (err: any) {
-      if (err?.status === 401) {
+    } catch (err: unknown) {
+      if (apiErrorStatus(err) === 401) {
         setAuthNeeded(true);
       } else {
         setNoticeTone("err");
-        setNotice(err?.detail || "Gagal memuat data Watchlist & Alerts.");
+        setNotice(apiErrorDetail(err) || "Gagal memuat data Watchlist & Alerts.");
       }
     } finally {
       setLoading(false);
     }
   }, []);
 
-  useEffect(() => {
-    loadAll();
-    const id = setInterval(loadAll, 20000);
-    return () => clearInterval(id);
-  }, [loadAll]);
+  useDataRefresh(loadAll, 20000);
 
   const handleAddWatch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -114,9 +97,9 @@ export default function AlertsPage() {
       setNoticeTone("ok");
       setNotice(`${sym}-PERP ditambahkan ke Watchlist.`);
       await loadAll();
-    } catch (err: any) {
+    } catch (err: unknown) {
       setNoticeTone("err");
-      setNotice(err?.detail || "Gagal menambahkan simbol ke Watchlist.");
+      setNotice(apiErrorDetail(err) || "Gagal menambahkan simbol ke Watchlist.");
     } finally {
       setBusy(false);
     }
@@ -128,9 +111,9 @@ export default function AlertsPage() {
       setNoticeTone("info");
       setNotice(`${symbol}-PERP dihapus dari Watchlist.`);
       await loadAll();
-    } catch (err: any) {
+    } catch (err: unknown) {
       setNoticeTone("err");
-      setNotice(err?.detail || "Gagal menghapus dari Watchlist.");
+      setNotice(apiErrorDetail(err) || "Gagal menghapus dari Watchlist.");
     }
   };
 
@@ -158,9 +141,9 @@ export default function AlertsPage() {
       setNoticeTone("ok");
       setNotice(`Aturan alert ${sym} (${ruleCond} ${thr}) dibuat.`);
       await loadAll();
-    } catch (err: any) {
+    } catch (err: unknown) {
       setNoticeTone("err");
-      setNotice(err?.detail || "Gagal membuat aturan alert.");
+      setNotice(apiErrorDetail(err) || "Gagal membuat aturan alert.");
     } finally {
       setBusy(false);
     }
@@ -170,9 +153,9 @@ export default function AlertsPage() {
     try {
       await apiAlertRuleToggle(rule.id, !rule.is_active);
       await loadAll();
-    } catch (err: any) {
+    } catch (err: unknown) {
       setNoticeTone("err");
-      setNotice(err?.detail || "Gagal mengubah status aturan.");
+      setNotice(apiErrorDetail(err) || "Gagal mengubah status aturan.");
     }
   };
 
@@ -182,9 +165,9 @@ export default function AlertsPage() {
       setNoticeTone("info");
       setNotice(`Aturan #${ruleId} dihapus.`);
       await loadAll();
-    } catch (err: any) {
+    } catch (err: unknown) {
       setNoticeTone("err");
-      setNotice(err?.detail || "Gagal menghapus aturan.");
+      setNotice(apiErrorDetail(err) || "Gagal menghapus aturan.");
     }
   };
 
@@ -199,9 +182,9 @@ export default function AlertsPage() {
       );
       window.dispatchEvent(new Event("asteria-alerts-updated"));
       await loadAll();
-    } catch (err: any) {
+    } catch (err: unknown) {
       setNoticeTone("err");
-      setNotice(err?.detail || "Gagal mengevaluasi aturan alert.");
+      setNotice(apiErrorDetail(err) || "Gagal mengevaluasi aturan alert.");
     } finally {
       setBusy(false);
     }
@@ -215,9 +198,9 @@ export default function AlertsPage() {
       setNotice(`${res.acknowledged_count} notifikasi ditandai sudah dibaca.`);
       window.dispatchEvent(new Event("asteria-alerts-updated"));
       await loadAll();
-    } catch (err: any) {
+    } catch (err: unknown) {
       setNoticeTone("err");
-      setNotice(err?.detail || "Gagal acknowledge notifikasi.");
+      setNotice(apiErrorDetail(err) || "Gagal acknowledge notifikasi.");
     } finally {
       setBusy(false);
     }

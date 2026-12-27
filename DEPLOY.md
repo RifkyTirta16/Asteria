@@ -1,4 +1,28 @@
-# Panduan Deploy Publik — Asteria Terminal (Paper Trading Only)
+# Deployment Asteria
+
+Pilih konfigurasi berdasarkan tempat FastAPI berjalan. **Root Directory di Vercel menentukan file konfigurasi yang dipakai.**
+
+| Tujuan | Root Vercel | Backend | Worker |
+| --- | --- | --- | --- |
+| Preview satu proyek | `.` atau root repo | FastAPI dalam [vercel.json](vercel.json) | Snapshot diambil saat ada permintaan |
+| Frontend dengan API terpisah | `web` | Server HTTPS melalui [rewrite Next.js](web/next.config.js) | Proses terpisah |
+| Self-host | Tidak perlu Vercel | FastAPI di Docker | Container terpisah |
+
+Untuk percobaan gratis, periksa paket sebelum membuat layanan. [Blueprint Render](render.yaml) menetapkan paket `starter` untuk API dan worker. Membuat keduanya dapat menimbulkan biaya.
+
+## Preview satu proyek dengan Vercel Services
+
+1. Import repo dengan root proyek di direktori yang memuat `vercel.json`, `requirements.txt` dan `web/`. Konfigurasi root mengarahkan `/api/*`, `/healthz` dan `/readyz` ke `custom.api.main:app`. Next.js menangani halaman.
+2. Gunakan database PostgreSQL khusus preview, misalnya Neon. Set `DATABASE_URL` ke koneksi aplikasi. Jika memakai pooler, gunakan URL langsung untuk `DATABASE_URL_UNPOOLED` saat migrasi. Alternatif nama yang dibaca kode adalah `POSTGRES_URL` dan `POSTGRES_URL_NON_POOLING`. Jangan gunakan database produksi untuk preview.
+3. Pada database kosong jalankan `.venv/bin/python -m alembic upgrade head` dengan variabel lingkungan database tujuan sebelum request pertama. Mode serverless dapat membuat tabel yang belum ada melalui `create_all`. Jika tabel sudah dibuat otomatis tanpa riwayat Alembic, periksa skema dan riwayat migrasi sebelum menjalankan migrasi awal.
+4. Buat `ASTERIA_MASTER_KEY` dan `API_JWT_SECRET` sekali per lingkungan sesuai langkah di bawah. Simpan di pengaturan backend. Pertahankan nilai saat redeploy. Gunakan `COOKIE_SECURE=true`, `PAPER_TRADING_ONLY=True`, `LIVE_EXECUTION_HARD_DISABLED=True` dan `CORS_ORIGINS` berisi origin HTTPS web.
+5. Kosongkan `NEXT_PUBLIC_API_URL` agar permintaan memakai origin halaman. Jangan arahkan variabel publik ke localhost atau mengisinya dengan secret. Isi `NEXT_PUBLIC_WS_URL` hanya jika menyediakan server WebSocket Asteria yang sesuai.
+6. Setelah deploy, cek `/healthz`, `/readyz` dan `/api/v1/markets/latest` pada domain web. Pastikan `database_backend` bernilai `postgresql` untuk data yang perlu bertahan. Tanpa Redis, `redis_connected: false` dapat terjadi secara normal. Uji login, simpan satu item watchlist dan periksa lagi setelah reload.
+
+**Batas preview.** Tanpa URL database, aplikasi di Vercel memakai SQLite di `/tmp` yang bisa hilang atau berbeda antar-instance. Jangan masukkan kunci BYOK atau data penting dalam kondisi tersebut. Pengambilan data sesuai permintaan tidak menjamin alert dan evaluasi posisi otomatis berjalan ketika web ditutup. Status backtest berada di memori proses sehingga request berikutnya bisa kehilangan pekerjaan jika dilayani instance lain. Untuk pengumpulan kontinu, gunakan arsitektur di bawah.
+
+## Layanan terpisah
+
 
 Asteria berjalan dengan arsitektur **3-lapis**:
 1. **Frontend Next.js 16 (`web/`)** — di-deploy di **Vercel** (memproksi `/api/*` same-origin via `web/next.config.js` sehingga cookie `HttpOnly; SameSite=Lax; Secure` bekerja mulus di seluruh browser).
@@ -47,7 +71,7 @@ Simpan hasil `ASTERIA_MASTER_KEY` (32-byte base64 untuk enkripsi AES-256-GCM BYO
 
 ---
 
-## Opsi B: Vercel (Frontend) + Railway (Backend, Worker, Postgres, Redis)
+## Opsi B — Vercel (Frontend) + Railway (Backend, Worker, Postgres, Redis)
 
 1. Buat project baru di [Railway](https://railway.app/) → tambahkan **PostgreSQL** dan **Redis** dari catalog.
 2. Tambah service dari GitHub `RifkyTirta16/Asteria` untuk **API** (otomatis membaca `railway.toml` → `custom/api/Dockerfile.backend`), lalu hubungkan env:
@@ -59,7 +83,7 @@ Simpan hasil `ASTERIA_MASTER_KEY` (32-byte base64 untuk enkripsi AES-256-GCM BYO
 
 ---
 
-## Opsi C: VPS / Self-Hosted Docker Compose
+## Opsi C — VPS / Self-Hosted Docker Compose
 
 ```bash
 # 1. Buat secret PostgreSQL

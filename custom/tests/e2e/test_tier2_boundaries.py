@@ -21,8 +21,6 @@ from custom.data.hyperliquid import HyperliquidAPIError
 from custom.data.schemas import (
     Candle,
     FundingHistoryPoint,
-    MarketWhaleSnapshot,
-    OnChainFlowSummary,
     OrderbookSummary,
     TickPriceWindow,
     WhaleDeltaEvent,
@@ -389,7 +387,6 @@ def test_r2_t2_nan_inf_payload_rejected_allow_inf_nan_false() -> None:
 def test_r2_t2_whale_fetch_error_persisted_honestly(tmp_path: Path) -> None:
     from custom.data.snapshot_store import SnapshotStore
 
-    t1 = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
     t2 = datetime(2026, 6, 1, 12, 1, 0, tzinfo=timezone.utc)
     w_ok = WhaleWalletSnapshot(
         wallet="0x07fd993f0fa3a185f7207adccd29f7a87404689d",

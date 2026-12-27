@@ -9,6 +9,8 @@ Dokumen ini adalah peta lengkap untuk membaca, melacak, men-debug secara manual,
 
 ---
 
+Panduan ini berfokus pada CLI. Untuk web, baca [README](../README.md) dan [panduan deployment](../DEPLOY.md). Tampilan CLI ada di [console](console/), evaluasi strategi di [deterministic.py](engine/deterministic.py) dan metrik di [backtest_metrics.py](engine/backtest_metrics.py).
+
 ## 1. Peta Arsitektur & Alur Data End-to-End
 
 ```text
@@ -155,14 +157,14 @@ OLLAMA_MODEL=qwen3.5:4b .venv/bin/python -m custom.cli --symbols SOL --mode olla
 
 ### E. Menjalankan Unit Tests & Live Smoke Test
 ```bash
-# 1. Jalankan seluruh unit tests offline (66 tests, tanpa akses internet):
-.venv/bin/pytest custom/tests -m "not live" -v
+# 1. Jalankan seluruh unit tests offline (tanpa koneksi ke penyedia eksternal):
+.venv/bin/python -m pytest custom/tests -m "not live" -v
 
 # 2. Jalankan hanya live smoke tests ke Hyperliquid Public API (REST + 5s WebSocket + 7d Backtest):
-.venv/bin/pytest custom/tests/test_live_hyperliquid.py -v -s
+.venv/bin/python -m pytest custom/tests -m live -v -s
 
-# 3. Jalankan SEMUA test (66 unit tests + 3 live smoke tests = 69 tests):
-.venv/bin/pytest custom/tests -v
+# 3. Jalankan SEMUA test:
+.venv/bin/python -m pytest custom/tests -v
 
 # 4. Paksa lebar layout CLI tertentu (kompak 80-kolom vs wide Bloomberg 140-kolom):
 COLUMNS=80 .venv/bin/python -m custom.cli --symbols BTC,ETH,SOL --mode deterministic

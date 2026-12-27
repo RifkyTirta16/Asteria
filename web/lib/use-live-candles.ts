@@ -61,10 +61,7 @@ export function useLiveCandles(
   } | null>(null);
 
   useEffect(() => {
-    if (!enabled || !symbol) {
-      setWsState("disconnected");
-      return;
-    }
+    if (!enabled || !symbol) return;
     return hyperliquidWs.subscribeState(setWsState);
   }, [enabled, symbol]);
 
@@ -79,6 +76,7 @@ export function useLiveCandles(
     let pendingTick: HyperliquidCandleTick | null = null;
     let initialLoaded = false;
 
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Clear the previous subscription error when starting a fresh request.
     setError("");
     setLiveTick(null);
     anchorRef.current = null;
@@ -216,7 +214,7 @@ export function useLiveCandles(
   return {
     data: current,
     liveTick: currentTick,
-    wsState,
+    wsState: enabled && symbol ? wsState : "disconnected" as const,
     loading: !current && !error,
     error,
     reload,

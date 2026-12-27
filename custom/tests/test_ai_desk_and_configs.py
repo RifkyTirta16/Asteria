@@ -37,7 +37,7 @@ from custom.engine.ai_desk import (
     LLMProviderError,
     _strip_json_fences,
 )
-from custom.tests.conftest import UPSTREAM_AGENT_LOADER
+from custom.integration.upstream import AGENT_LOADER as UPSTREAM_AGENT_LOADER
 
 
 # ---------------------------------------------------------------------------

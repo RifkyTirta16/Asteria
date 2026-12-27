@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useDataRefresh } from "@/lib/use-data-refresh";
+import { useCallback, useState } from "react";
 import { Navbar } from "@/components/navbar";
 import { StatusBar } from "@/components/status-bar";
 import { Button } from "@/components/ui/button";
-import { apiNewsLatest, type NewsResponse } from "@/lib/api";
+import { apiErrorDetail, apiNewsLatest, type NewsResponse } from "@/lib/api";
 
 const TAGS = ["ALL", "BTC", "ETH", "SOL", "DERIVATIVES", "MACRO", "REGULATION", "DEFI", "WHALES"] as const;
 
@@ -25,16 +26,14 @@ export default function NewsPage() {
       });
       setData(res);
       setError("");
-    } catch (err: any) {
-      setError(err?.detail || "Gagal memuat berita kripto & makro live.");
+    } catch (err: unknown) {
+      setError(apiErrorDetail(err) || "Gagal memuat berita kripto & makro live.");
     } finally {
       setLoading(false);
     }
   }, [tag, query]);
 
-  useEffect(() => {
-    loadNews();
-  }, [loadNews]);
+  useDataRefresh(loadNews);
 
   const items = data?.items || [];
   const sources = data?.sources_status || [];

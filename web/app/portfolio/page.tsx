@@ -1,12 +1,16 @@
 "use client";
 
+import { useDataRefresh } from "@/lib/use-data-refresh";
+import { fmtUsd } from "@/lib/formatters";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Navbar } from "@/components/navbar";
 import { StatusBar } from "@/components/status-bar";
 import { EquityCurveChart } from "@/components/equity-curve-chart";
 import { Button } from "@/components/ui/button";
 import {
+  apiErrorDetail,
+  apiErrorStatus,
   apiPortfolio,
   apiPortfolioReset,
   apiPortfolioMarkToMarket,
@@ -28,11 +32,6 @@ const STRATEGY_TAGS = [
 ] as const;
 
 const EMOTION_TAGS = ["disciplined", "confident", "cautious", "hesitant", "fomo"] as const;
-
-function fmtUsd(val: number | null | undefined, digits = 2): string {
-  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
-  return "$" + val.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits });
-}
 
 export default function PortfolioPage() {
   const [portfolio, setPortfolio] = useState<Portfolio | null>(null);
@@ -56,22 +55,20 @@ export default function PortfolioPage() {
       setPortfolio(data);
       setError("");
       setAuthNeeded(false);
-    } catch (err: any) {
+    } catch (err: unknown) {
       setPortfolio(null);
-      setAuthNeeded(err?.status === 401);
+      setAuthNeeded(apiErrorStatus(err) === 401);
       setError(
-        err?.status === 401
+        apiErrorStatus(err) === 401
           ? "Silakan login untuk mengakses akun paper trading Anda."
-          : err?.detail || "Tidak dapat memuat portofolio dari backend."
+          : apiErrorDetail(err) || "Tidak dapat memuat portofolio dari backend."
       );
     } finally {
       setLoading(false);
     }
   }, []);
 
-  useEffect(() => {
-    loadPortfolio();
-  }, [loadPortfolio]);
+  useDataRefresh(loadPortfolio);
 
   const handleMarkToMarket = async () => {
     setSyncing(true);
@@ -91,9 +88,9 @@ export default function PortfolioPage() {
         );
       }
       await loadPortfolio();
-    } catch (err: any) {
+    } catch (err: unknown) {
       setNoticeTone("err");
-      setNotice(err?.detail || "Gagal mengevaluasi SL/TP/Liquidation.");
+      setNotice(apiErrorDetail(err) || "Gagal mengevaluasi SL/TP/Liquidation.");
     } finally {
       setSyncing(false);
     }
@@ -112,9 +109,9 @@ export default function PortfolioPage() {
       setNoticeTone("info");
       setNotice("Akun paper trading berhasil direset ke modal awal.");
       await loadPortfolio();
-    } catch (err: any) {
+    } catch (err: unknown) {
       setNoticeTone("err");
-      setNotice(err?.detail || "Gagal mereset simulasi paper.");
+      setNotice(apiErrorDetail(err) || "Gagal mereset simulasi paper.");
     }
   };
 
@@ -128,9 +125,9 @@ export default function PortfolioPage() {
         }${fmtUsd(Number(res.realized_pnl_usd))}.`
       );
       await loadPortfolio();
-    } catch (err: any) {
+    } catch (err: unknown) {
       setNoticeTone("err");
-      setNotice(err?.detail || "Gagal menutup posisi paper.");
+      setNotice(apiErrorDetail(err) || "Gagal menutup posisi paper.");
     }
   };
 
@@ -145,9 +142,9 @@ export default function PortfolioPage() {
           : "Kill-Switch dinonaktifkan."
       );
       await loadPortfolio();
-    } catch (err: any) {
+    } catch (err: unknown) {
       setNoticeTone("err");
-      setNotice(err?.detail || "Gagal mengubah status Kill-Switch.");
+      setNotice(apiErrorDetail(err) || "Gagal mengubah status Kill-Switch.");
     }
   };
 
@@ -172,9 +169,9 @@ export default function PortfolioPage() {
       setNoticeTone("ok");
       setNotice(`Jurnal trade #${editingTrade.id} (${editingTrade.symbol}) berhasil disimpan.`);
       await loadPortfolio();
-    } catch (err: any) {
+    } catch (err: unknown) {
       setNoticeTone("err");
-      setNotice(err?.detail || "Gagal menyimpan jurnal trade.");
+      setNotice(apiErrorDetail(err) || "Gagal menyimpan jurnal trade.");
     } finally {
       setJSaving(false);
     }

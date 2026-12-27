@@ -309,6 +309,14 @@ def test_r2_t3_simultaneous_l2_whale_delta_and_zero_lookahead_replay(tmp_path: P
         assert len(dir_t1) == 1
         assert get_attr_or_key(dir_t1[0], "total_notional_usd") == pytest.approx(500_000.0)
 
+        # Replay must decode the stored JSON at bar close, never the later wallet state.
+        replay = make_synthetic_snapshot(collected_at_utc=t1)
+        WalkForwardBacktester(snapshot_store=store)._replay_snapshot_store(replay, replay.markets, t1)
+        assert replay.whales, replay.warnings
+        wallet = next(w for w in replay.whales if w.wallet == w_dir_1.wallet.upper())
+        assert wallet.positions == w_dir_1.positions
+        assert wallet.total_notional_usd == pytest.approx(500_000.0)
+
         whales_t2 = call_with_supported_kwargs(store.query_whale_snapshots_at, as_of_ms=t2_ms)
         dir_t2 = [
             w for w in whales_t2

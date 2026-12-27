@@ -11,7 +11,6 @@ import argparse
 import base64
 import os
 import secrets
-import sys
 from typing import Mapping
 
 from custom.engine.copilot import LIVE_EXECUTION_HARD_DISABLED, PAPER_COPILOT_ONLY

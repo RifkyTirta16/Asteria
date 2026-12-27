@@ -149,7 +149,10 @@ def test_cli_timeframes_parsing_validation_and_passthrough(
     assert cli.parse_timeframes(" 1H , 4h , 15m ") == ("1h", "4h", "15m")
     assert cli.build_arg_parser().parse_args(["--backtest"]).timeframes == "15m,1h,4h"
 
-    for invalid in ("", "   ", "1h,,4h", "1h,", ",1h", "5m,1h", "1d", "1h,1h", "1H,1h", "15m,4h", "4h"):
+    # New candle intervals are valid alongside the backtest's required hourly bars.
+    assert cli.parse_timeframes("5m,1h") == ("5m", "1h")
+    assert cli.parse_timeframes("1m,1h,1d") == ("1m", "1h", "1d")
+    for invalid in ("", "   ", "1h,,4h", "1h,", ",1h", "2m,1h", "1d", "1h,1h", "1H,1h", "15m,4h", "4h"):
         with pytest.raises(ValueError):
             cli.parse_timeframes(invalid)
 
@@ -158,7 +161,7 @@ def test_cli_timeframes_parsing_validation_and_passthrough(
     assert code_bad == 2
     assert "must include '1h'" in capsys.readouterr().err
 
-    code_bad_tok = cli.main(["--backtest", "--timeframes", "1d"])
+    code_bad_tok = cli.main(["--backtest", "--timeframes", "2m,1h"])
     assert code_bad_tok == 2
     assert "Unsupported timeframe" in capsys.readouterr().err
 

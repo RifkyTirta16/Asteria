@@ -44,6 +44,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r custom/requirements.txt
 
+      - name: Check Python imports and references
+        run: python -m ruff check custom
+
       - name: Static AST & Safety Guard Audit
         run: |
           python - <<'PY'
@@ -80,11 +83,11 @@ jobs:
 
       - name: Run offline test suite
         env:
-          DATABASE_URL: sqlite+aiosqlite:///:memory:
-          ASTERIA_MASTER_KEY: ${{ secrets.ASTERIA_MASTER_KEY || 'MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXZ4eHc=' }}
+          DATABASE_URL: "sqlite+aiosqlite:///:memory:"
           REDIS_URL: ""
         run: |
-          python -m pytest custom/tests/ --ignore=custom/tests/e2e --ignore=custom/tests/test_live_hyperliquid.py -q
+          export ASTERIA_MASTER_KEY="$(python -c 'import base64, secrets; print(base64.b64encode(secrets.token_bytes(32)).decode())')"
+          python -m pytest custom/tests/ -m 'not live' -q
 
       - name: Alembic migration check
         env:
@@ -116,6 +119,22 @@ jobs:
         working-directory: web
         run: npm run lint
 
+      - name: Check frontend formatting
+        working-directory: web
+        run: npm run format:check
+
       - name: Build
         working-directory: web
         run: npm run build
+
+      - name: Verify production terminal in Chromium with offline fixtures
+        working-directory: web
+        env:
+          ASTERIA_TEST_URL: http://127.0.0.1:3317
+        run: |
+          npx playwright install --with-deps chromium
+          node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3317 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --fail --retry 8 --retry-connrefused --retry-delay 1 --silent --show-error --output /dev/null "$ASTERIA_TEST_URL/terminal"
+          npm run test:e2e -- tests/terminal-offline.spec.ts --workers=1
