@@ -6,6 +6,8 @@ Terminal riset **crypto perpetuals** untuk memantau pasar Hyperliquid, membaca a
 
 [Mulai lokal](#mulai-lokal) · [Peta kode](#peta-kode) · [Pengujian](#pengujian) · [Deployment](DEPLOY.md) · [Panduan CLI](custom/GUIDE.md)
 
+[Roadmap](ROADMAP.md) · [Arsitektur](docs/ARCHITECTURE.md) · [Tugas Gemini dan Codex](docs/DEVELOPMENT_TASKS.md) · [Panduan tes](docs/TESTING.md)
+
 ## Mulai lokal
 
 Dari root repo, gunakan Python 3.14 dan Node.js 24. Contoh perintah memakai shell Linux atau macOS.

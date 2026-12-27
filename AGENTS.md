@@ -20,3 +20,7 @@
 - Jalankan tes yang menyentuh perubahan terlebih dahulu. Untuk refactor lintas modul, ikuti [pengujian README](README.md#pengujian) dan bandingkan kontrak serta hasil strategi sebelum dan sesudah.
 - Gunakan database sementara untuk tes browser. Tes publik bertanda `live` memerlukan internet. Laporkan tes yang dilewati atau gagal beserta penyebabnya.
 - Perbarui README dan DEPLOY bila mengganti command, konfigurasi, port atau entry point.
+
+## Koordinasi Gemini dan Codex
+
+Baca [roadmap](ROADMAP.md) dan [daftar tugas](docs/DEVELOPMENT_TASKS.md) sebelum memilih pekerjaan. Gemini menangani web dan Codex menangani backend serta pengujian mesin. Gunakan checkout terpisah untuk pekerjaan paralel. Catat dependensi, perubahan kontrak dan hasil tes pada tugas terkait. [Kontrak Mission Control](docs/MISSION_CONTROL.md) membedakan API tersedia dan usulan. Jangan mengaktifkan kontrol simulasi dari data contoh.
