@@ -17,6 +17,7 @@ from custom.storage.models import (
     AutomationEvent,
     AutomationState,
 )
+from custom.storage.repos.ai_memory import redact_memory_text, sanitize_decision_factors
 from custom.storage.repos.base import RepositoryBase, _token_hex, _utc_now
 
 logger = get_logger(__name__)
@@ -48,8 +49,8 @@ def _iso_utc(dt: Optional[datetime]) -> Optional[str]:
 
 
 def _sanitize_summary(text: str) -> str:
-    cleaned = " ".join(str(text or "").split()).strip()
-    return cleaned[:_MAX_REASON_LEN] if cleaned else "no_detail"
+    cleaned = redact_memory_text(str(text or ""), max_len=_MAX_REASON_LEN)
+    return cleaned if cleaned else "no_detail"
 
 
 def _encode_event_cursor(occurred_at: datetime, row_id: int) -> str:
@@ -89,6 +90,7 @@ def serialize_automation_status(
     state_row: AutomationState,
     *,
     controls_enabled: bool = True,
+    ai_usage_override: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Serialize AutomationState to the exact Mission Control G2/G3 HTTP contract."""
     strategy_payload: Optional[dict[str, str]]
@@ -103,7 +105,9 @@ def serialize_automation_status(
         }
 
     ai_usage_payload: Optional[dict[str, Any]] = None
-    if state_row.ai_enabled:
+    if ai_usage_override is not None:
+        ai_usage_payload = ai_usage_override
+    elif state_row.ai_enabled:
         ai_usage_payload = {
             "currency": state_row.ai_currency,
             "spent_today": 0.0,
@@ -378,6 +382,9 @@ class AutomationRepository(RepositoryBase):
         next_evaluation_at: Optional[datetime] = None,
         now_utc: Optional[datetime] = None,
         event_kind: Optional[str] = None,
+        regime: Optional[str] = None,
+        factors: Optional[dict[str, Any]] = None,
+        ai_usage_id: Optional[int] = None,
     ) -> AutomationDecision:
         """Atomically finalize claim (verifying ownership token) + write decision & event."""
         now = _ensure_utc(now_utc) if now_utc is not None else _utc_now()
@@ -417,6 +424,9 @@ class AutomationRepository(RepositoryBase):
             risk_approved=bool(risk_approved),
             reason=safe_reason,
             order_position_id=order_position_id,
+            regime=regime.strip().upper()[:24] if regime else None,
+            factors_json=sanitize_decision_factors(factors) if factors is not None else {},
+            ai_usage_id=ai_usage_id,
             created_at=now,
         )
         self.session.add(decision)
@@ -529,6 +539,7 @@ class AutomationRepository(RepositoryBase):
         kill_switch_active: bool = False,
         fresh_data_verified: bool = True,
         now_utc: Optional[datetime] = None,
+        ai_usage_override: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         """Idempotently validate and apply a state transition with optimistic version locking (C3)."""
         now = _ensure_utc(now_utc) if now_utc is not None else _utc_now()
@@ -633,7 +644,11 @@ class AutomationRepository(RepositoryBase):
         await self.session.flush()
         await self.session.refresh(state_row)
 
-        response_payload = serialize_automation_status(state_row, controls_enabled=True)
+        response_payload = serialize_automation_status(
+            state_row,
+            controls_enabled=True,
+            ai_usage_override=ai_usage_override,
+        )
 
         cmd_row = AutomationCommand(
             user_id=user_id,

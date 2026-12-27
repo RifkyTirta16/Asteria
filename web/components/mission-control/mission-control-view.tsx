@@ -7,6 +7,7 @@ import { formatUtcTimestamp } from "@/lib/mission-control";
 import { ActivityPanel } from "./activity-panel";
 import { AiBudgetPanel } from "./ai-budget-panel";
 import { BotControlPanel } from "./bot-control-panel";
+import { DecisionJournalPanel } from "./decision-journal-panel";
 import { PerformancePanel } from "./performance-panel";
 import { SnapshotFreshnessPanel } from "./snapshot-freshness-panel";
 import { StatusBadge } from "./status-badge";
@@ -169,6 +170,11 @@ export function MissionControlView() {
               onRetry={mc.refreshNow}
               onLoadMore={mc.loadMoreEvents}
             />
+            <DecisionJournalPanel
+              sessionState={mc.sessionState}
+              userId={mc.portfolio?.user_id ?? null}
+              refreshSignal={mc.lastCheckedAt}
+            />
           </div>
 
           {/* Account Performance & AI Budget Column (5 cols on xl) */}
@@ -185,6 +191,8 @@ export function MissionControlView() {
             />
             <AiBudgetPanel
               sessionState={mc.sessionState}
+              userId={mc.portfolio?.user_id ?? null}
+              refreshSignal={mc.lastCheckedAt}
               automationPhase={mc.automationPhase}
               automationStatus={mc.automationStatus}
               automationError={mc.automationError}

@@ -42,6 +42,7 @@ from custom.engine.paper_trader import PAPER_TRADING_ONLY
 from custom.engine.risk_gate import RiskGate
 from custom.logging import get_logger
 from custom.storage.models import AutomationState, PaperAccount
+from custom.storage.repos.ai_memory import AIMemoryRepository, redact_memory_text
 from custom.storage.repositories import AutomationRepository, PortfolioRepository, StaleClaimOwnershipError
 
 logger = get_logger(__name__)
@@ -53,6 +54,18 @@ _VALID_PROFILES: frozenset[str] = frozenset(
 )
 
 
+class AIAdvisorTimeoutError(TimeoutError):
+    """Raised when an AI provider call times out with uncertain billing status."""
+
+
+@dataclass(frozen=True)
+class AIAdviceOutcome:
+    proposal: Optional[TradeProposal]
+    input_tokens: int
+    output_tokens: int
+    summary_note: str = ""
+
+
 @dataclass(frozen=True)
 class CycleResult:
     status: str
@@ -61,6 +74,8 @@ class CycleResult:
     order_position_id: Optional[int] = None
     reason: str = ""
     closed_positions_count: int = 0
+    ai_used: bool = False
+    ai_usage_status: Optional[str] = None
 
 
 def validate_closed_candles(
@@ -214,6 +229,11 @@ async def evaluate_account_closed_candle(
     lease_seconds: int = 60,
     max_candle_age_seconds: int = 3900,
     proposal_fn: Optional[Callable[[str, RiskConfig, MarketWhaleSnapshot, str], TradeProposal]] = None,
+    ai_advisor_fn: Optional[Callable[[str, RiskConfig, MarketWhaleSnapshot, str], AIAdviceOutcome]] = None,
+    ai_provider: str = "gemini",
+    ai_model: str = "gemini-2.5-flash",
+    ai_max_input_tokens: int = 2000,
+    ai_max_output_tokens: int = 512,
     before_commit_hook: Optional[Callable[[], None]] = None,
 ) -> CycleResult:
     """Execute one atomic closed-candle autonomous cycle for a single account."""
@@ -347,10 +367,96 @@ async def evaluate_account_closed_candle(
         fresh_state = (await session.execute(state_stmt)).scalar_one()
         risk_cfg = risk_config_from_account(fresh_account.risk_config_json)
         evaluator = proposal_fn or _default_proposal_evaluator
-        proposal = evaluator(fresh_state.strategy_name, risk_cfg, snapshot, symbol)
+        mark_px = float(closed_candles[-1].close)
+
+        mem_repo = AIMemoryRepository(session)
+        ai_used = False
+        ai_usage_id: Optional[int] = None
+        ai_usage_status: Optional[str] = None
+        ai_fallback_reason: Optional[str] = None
+        proposal: Optional[TradeProposal] = None
+
+        if fresh_state.ai_enabled and ai_advisor_fn is not None:
+            budget_req_id = f"cycle-{claim.id}-{candle_close_utc.strftime('%Y%m%dT%H%M')}"
+            reservation = await mem_repo.reserve_ai_budget(
+                user_id=user_id,
+                account_id=account_id,
+                request_id=budget_req_id,
+                provider=ai_provider,
+                model=ai_model,
+                max_input_tokens=ai_max_input_tokens,
+                max_output_tokens=ai_max_output_tokens,
+                now_utc=now,
+            )
+            ai_usage_status = reservation.status
+            if reservation.usage_record is not None:
+                ai_usage_id = reservation.usage_record.id
+            await session.commit()
+
+            if not reservation.allowed or reservation.usage_record is None:
+                ai_fallback_reason = reservation.reason
+            else:
+                usage_uid = reservation.usage_record.usage_id
+                try:
+                    advice = ai_advisor_fn(fresh_state.strategy_name, risk_cfg, snapshot, symbol)
+                    reconciled = await mem_repo.reconcile_ai_usage(
+                        user_id=user_id,
+                        usage_id=usage_uid,
+                        outcome="settled",
+                        input_tokens=advice.input_tokens,
+                        output_tokens=advice.output_tokens,
+                        reason=advice.summary_note or "AI advisor response reconciled.",
+                        now_utc=now,
+                    )
+                    ai_usage_status = reconciled.status if reconciled is not None else "SETTLED"
+                    ai_used = True
+                    proposal = advice.proposal
+                except TimeoutError as exc:
+                    reconciled = await mem_repo.reconcile_ai_usage(
+                        user_id=user_id,
+                        usage_id=usage_uid,
+                        outcome="uncertain_billing",
+                        reason=f"Provider AI timeout; reservasi ditahan ({exc}).",
+                        now_utc=now,
+                    )
+                    ai_usage_status = reconciled.status if reconciled is not None else "UNCERTAIN_BILLING"
+                    ai_fallback_reason = redact_memory_text(
+                        f"Provider AI timeout; reservasi ditahan ({exc})."
+                    )
+                except Exception as exc:
+                    reconciled = await mem_repo.reconcile_ai_usage(
+                        user_id=user_id,
+                        usage_id=usage_uid,
+                        outcome="uncertain_billing",
+                        reason=f"Provider AI gagal ({type(exc).__name__}); reservasi ditahan.",
+                        now_utc=now,
+                    )
+                    ai_usage_status = reconciled.status if reconciled is not None else "UNCERTAIN_BILLING"
+                    ai_fallback_reason = redact_memory_text(
+                        f"Provider AI gagal ({type(exc).__name__}); reservasi ditahan."
+                    )
+
+            # Re-read locked rows cleanly after reservation/reconciliation transaction boundary.
+            fresh_account = (await session.execute(acct_stmt)).scalar_one()
+            fresh_state = (await session.execute(state_stmt)).scalar_one()
+            risk_cfg = risk_config_from_account(fresh_account.risk_config_json)
+
+        if proposal is None:
+            if fresh_state.ai_enabled and fresh_state.ai_requires_opinion and not ai_used:
+                hold_note = ai_fallback_reason or "Opini AI wajib tidak tersedia."
+                proposal = TradeProposal(
+                    symbol=symbol,
+                    side="PASS",
+                    entry_price=mark_px,
+                    thesis=redact_memory_text(f"HOLD wajib AI: {hold_note}"),
+                )
+            else:
+                proposal = evaluator(fresh_state.strategy_name, risk_cfg, snapshot, symbol)
+
+        tf_ind = snapshot.markets[symbol].timeframes.get(timeframe)
+        regime_label = tf_ind.regime if tf_ind is not None else None
 
         orm_positions = await port_repo.list_positions(user_id)
-        mark_px = float(closed_candles[-1].close)
         domain_positions = orm_positions_to_domain(orm_positions, {symbol: mark_px})
         equity_usd = compute_domain_isolated_equity(float(fresh_account.cash_balance), domain_positions)
 
@@ -424,6 +530,23 @@ async def evaluate_account_closed_candle(
             outcome = "BLOCKED_STOPPED"
             reason = f"Unsupported mode '{fresh_state.mode}'; execution blocked."
 
+        factors_payload = {
+            "mark_price": mark_px,
+            "spread_bps": spread_bps,
+            "funding_rate_hourly": funding_rate_hourly,
+            "atr_pct": tf_ind.atr_pct if tf_ind is not None else None,
+            "adx_14": tf_ind.adx_14 if tf_ind is not None else None,
+            "efficiency_ratio_20": tf_ind.efficiency_ratio_20 if tf_ind is not None else None,
+            "trend_bias": tf_ind.trend_bias if tf_ind is not None else None,
+            "equity_usd": equity_usd,
+            "risk_approved": risk_decision.approved,
+            "risk_rejection_reasons": list(risk_decision.rejection_reasons),
+            "ai_enabled": bool(fresh_state.ai_enabled),
+            "ai_used": ai_used,
+            "ai_usage_status": ai_usage_status,
+            "ai_fallback_reason": ai_fallback_reason,
+        }
+
         # 5. Persist final decision, event, and claim completion atomically with any ledger change.
         decision_row = await auto_repo.finalize_claim_and_record(
             state_row=fresh_state,
@@ -437,6 +560,9 @@ async def evaluate_account_closed_candle(
             order_position_id=order_position_id,
             next_evaluation_at=next_eval_utc,
             now_utc=now,
+            regime=regime_label,
+            factors=factors_payload,
+            ai_usage_id=ai_usage_id,
         )
 
         if before_commit_hook is not None:
@@ -450,6 +576,8 @@ async def evaluate_account_closed_candle(
             order_position_id=order_position_id,
             reason=decision_row.reason,
             closed_positions_count=len(closed_trades),
+            ai_used=ai_used,
+            ai_usage_status=ai_usage_status,
         )
     except StaleClaimOwnershipError as exc:
         await session.rollback()
@@ -463,6 +591,8 @@ async def evaluate_account_closed_candle(
 
 __all__ = [
     "PAPER_AUTOMATION_ONLY",
+    "AIAdviceOutcome",
+    "AIAdvisorTimeoutError",
     "CycleResult",
     "validate_closed_candles",
     "evaluate_account_closed_candle",

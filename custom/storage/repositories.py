@@ -11,6 +11,7 @@ Batas risiko server (tidak boleh diubah oleh user melalui API):
 - SL wajib (tidak boleh matikan), kill-switch tidak boleh dimatikan oleh user
 """
 
+from custom.storage.repos.ai_memory import AIMemoryRepository
 from custom.storage.repos.alerts import WatchlistAlertRepository
 from custom.storage.repos.automation import (
     AutomationConflictError,
@@ -35,6 +36,7 @@ __all__ = [
     "SnapshotRepository",
     "WatchlistAlertRepository",
     "JournalRepository",
+    "AIMemoryRepository",
     "AutomationRepository",
     "AutomationConflictError",
     "AutomationForbiddenError",

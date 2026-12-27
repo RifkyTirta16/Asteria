@@ -28,8 +28,8 @@ Status yang digunakan adalah Planned (antrean), In Progress (sedang dikerjakan),
 
 ## Setelah integrasi
 
-| Area | Codex | Gemini |
-| --- | --- | --- |
-| Jurnal dan AI | Penyimpanan, redaksi, batas biaya | Riwayat, filter dan detail alasan |
-| Arena, rezim dan replay | Dataset, simulasi dan metrik | Perbandingan, grafik dan kontrol waktu |
-| Operasi | Pemulihan, notifikasi dan pemantauan | PWA, status koneksi dan tampilan seluler |
+| Area | Status | Codex (Backend) | Gemini (Frontend) |
+| --- | --- | --- | --- |
+| Jurnal dan AI (M4) | Completed | Branch `tirta/ai-memory-m4` (2026-12-28). Migrasi `fb04`, `AIMemoryRepository`, redaksi rahasia/cookie/prompt/`<think>`, reservasi anggaran AI atomik (SQLite & PostgreSQL) + hold `UNCERTAIN_BILLING` + pergantian bulan UTC, evaluasi terpisah, kueri anti-look-ahead (`as_of`), gerbang AI worker (default nonaktif, fallback deterministik / `HOLD` wajib AI), ekspor & hapus memori anti-bypass kuota. Bukti: `ruff` bersih, AST audit lulus, `210/210` pytest offline lulus (`test_m4_ai_memory_and_budget.py` 5/5). | `DecisionJournalPanel` & upgrade `AiBudgetPanel` di `/mission-control` (ringkasan sampel transparan, filter hasil/rezim/simbol, detail alasan & faktor terukur, evaluasi terpisah, reservasi ditahan, ekspor JSON, konfirmasi hapus memori, dan pembersihan instan saat 401). Bukti: `typecheck`/`lint`/`format:check`/`build` (18/18 rute) bersih, `17/17` Playwright lulus, E2E live `M4_LIVE_E2E_PASSED`. |
+| Arena, rezim dan replay | Planned | Dataset, simulasi dan metrik | Perbandingan, grafik dan kontrol waktu |
+| Operasi | Planned | Pemulihan, notifikasi dan pemantauan | PWA, status koneksi dan tampilan seluler |
