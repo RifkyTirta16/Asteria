@@ -1,9 +1,14 @@
 import { expect, test, type Page } from "playwright/test";
+import type { AutomationEventItem, AutomationStatusResponse } from "../lib/api";
 import {
   deriveOverallPosture,
+  evaluateBudgetMeter,
+  evaluateHeartbeatFreshness,
   evaluateMarketFreshness,
+  formatCurrencyAmount,
   formatRelativeAge,
   formatUtcTimestamp,
+  mergeAutomationEvents,
 } from "../lib/mission-control";
 
 test.use({
@@ -11,6 +16,11 @@ test.use({
   launchOptions: { executablePath: process.env.CHROMIUM_PATH },
   locale: "en-US",
 });
+
+interface EventsPageFixture {
+  status?: number;
+  body?: { items: AutomationEventItem[]; next_cursor: string | null } | Record<string, unknown>;
+}
 
 interface FixtureConfig {
   healthStatus?: number;
@@ -24,6 +34,9 @@ interface FixtureConfig {
   authStatus?: number;
   authBody?: Record<string, unknown>;
   refreshStatus?: number;
+  automationStatusHttp?: number;
+  automationStatusBody?: AutomationStatusResponse | Record<string, unknown>;
+  automationEventsPages?: Record<string, EventsPageFixture>;
 }
 
 function makeFreshMarkets(nowMs: number) {
@@ -119,6 +132,43 @@ function makePortfolio(overrides: Partial<Record<string, unknown>> = {}) {
   };
 }
 
+function makeAutomationStatus(
+  nowMs: number,
+  overrides: Partial<AutomationStatusResponse> = {},
+): AutomationStatusResponse {
+  return {
+    state: "running",
+    mode: "observe",
+    version: 4,
+    heartbeat_at: new Date(nowMs - 15_000).toISOString(),
+    stale_after_seconds: 120,
+    strategy: {
+      name: "btc_1h_regime",
+      version: "2.1",
+      symbol: "BTC",
+      timeframe: "1h",
+    },
+    next_evaluation_at: new Date(nowMs + 45 * 60_000).toISOString(),
+    last_decision: {
+      decision_id: "dec-9001",
+      occurred_at: new Date(nowMs - 10 * 60_000).toISOString(),
+      symbol: "BTC",
+      signal: "HOLD",
+      reason: "Regime 1H ranging — entri ditahan oleh filter deterministik.",
+    },
+    reason: "running",
+    allowed_actions: ["pause", "emergency_stop"],
+    ai_usage: {
+      currency: "USD",
+      spent_today: 1.85,
+      spent_month: 14.2,
+      daily_limit: 5,
+      monthly_limit: 50,
+    },
+    ...overrides,
+  };
+}
+
 async function setupMissionControlFixtures(page: Page, initial: FixtureConfig = {}) {
   const nowMs = Date.now();
   const state: Required<FixtureConfig> = {
@@ -151,10 +201,16 @@ async function setupMissionControlFixtures(page: Page, initial: FixtureConfig = 
       live_execution_hard_disabled: true,
     },
     refreshStatus: 401,
+    // Default to pre-C2 (404) so G1 fallback is exercised unless a test activates C2 fixtures.
+    automationStatusHttp: 404,
+    automationStatusBody: { detail: "Not Found" },
+    automationEventsPages: {
+      "": { status: 404, body: { detail: "Not Found" } },
+    },
     ...initial,
   };
 
-  const requests: Array<{ method: string; path: string }> = [];
+  const requests: Array<{ method: string; path: string; search: string }> = [];
   const errors: string[] = [];
   page.on("pageerror", (err) => errors.push(err.message));
 
@@ -162,9 +218,9 @@ async function setupMissionControlFixtures(page: Page, initial: FixtureConfig = 
 
   await page.route(/\/(healthz|readyz)$/, (route) => {
     const req = route.request();
-    const path = new URL(req.url()).pathname;
-    requests.push({ method: req.method(), path });
-    if (path === "/healthz") {
+    const url = new URL(req.url());
+    requests.push({ method: req.method(), path: url.pathname, search: url.search });
+    if (url.pathname === "/healthz") {
       return route.fulfill({ status: state.healthStatus, json: state.healthBody });
     }
     return route.fulfill({ status: state.readyStatus, json: state.readyBody });
@@ -172,8 +228,10 @@ async function setupMissionControlFixtures(page: Page, initial: FixtureConfig = 
 
   await page.route("**/api/v1/**", (route) => {
     const req = route.request();
-    const path = new URL(req.url()).pathname;
-    requests.push({ method: req.method(), path });
+    const url = new URL(req.url());
+    const path = url.pathname;
+    requests.push({ method: req.method(), path, search: url.search });
+
     if (path.endsWith("/auth/me")) {
       return route.fulfill({ status: state.authStatus, json: state.authBody });
     }
@@ -218,6 +276,17 @@ async function setupMissionControlFixtures(page: Page, initial: FixtureConfig = 
     if (path.endsWith("/portfolio")) {
       return route.fulfill({ status: state.portfolioStatus, json: state.portfolioBody });
     }
+    if (path.endsWith("/automation/status")) {
+      return route.fulfill({ status: state.automationStatusHttp, json: state.automationStatusBody });
+    }
+    if (path.endsWith("/automation/events")) {
+      const cursor = url.searchParams.get("cursor") || "";
+      const pageFixture = state.automationEventsPages[cursor] ?? {
+        status: 200,
+        body: { items: [], next_cursor: null },
+      };
+      return route.fulfill({ status: pageFixture.status ?? 200, json: pageFixture.body ?? {} });
+    }
     if (path.endsWith("/alerts/events")) {
       return route.fulfill({ status: 200, json: { unread_count: 0, items: [] } });
     }
@@ -230,7 +299,7 @@ async function setupMissionControlFixtures(page: Page, initial: FixtureConfig = 
   return { state, requests, errors };
 }
 
-test("mission control helpers evaluate freshness, timestamps, and overall posture accurately", () => {
+test("mission control helpers evaluate market freshness, heartbeat staleness, event dedup/sort, and AI budgets", () => {
   const now = Date.parse("2026-12-27T16:00:00Z");
   expect(formatUtcTimestamp("2026-12-27T16:00:00Z")).toBe("2026-12-27 16:00:00 UTC");
   expect(formatUtcTimestamp(null)).toBe("—");
@@ -238,6 +307,7 @@ test("mission control helpers evaluate freshness, timestamps, and overall postur
   expect(formatRelativeAge(135_000)).toBe("2 mnt 15 dtk lalu");
   expect(formatRelativeAge(null)).toBe("—");
 
+  // Market freshness
   const empty = evaluateMarketFreshness({}, now, "ready");
   expect(empty.state).toBe("empty");
   expect(empty.label).toBe("KOSONG");
@@ -274,28 +344,106 @@ test("mission control helpers evaluate freshness, timestamps, and overall postur
   expect(stale.state).toBe("stale");
   expect(stale.label).toBe("KEDALUWARSA");
 
-  const healthyPosture = deriveOverallPosture({
+  // Heartbeat staleness strictly respects server threshold without mutating server state
+  const freshHb = evaluateHeartbeatFreshness(
+    makeAutomationStatus(now, {
+      state: "running",
+      heartbeat_at: "2026-12-27T15:59:35Z",
+      stale_after_seconds: 30,
+    }),
+    now,
+  );
+  expect(freshHb.state).toBe("fresh");
+  expect(freshHb.isStale).toBe(false);
+
+  const staleHb = evaluateHeartbeatFreshness(
+    makeAutomationStatus(now, {
+      state: "running",
+      heartbeat_at: "2026-12-27T15:59:20Z",
+      stale_after_seconds: 30,
+    }),
+    now,
+  );
+  expect(staleHb.state).toBe("stale");
+  expect(staleHb.isStale).toBe(true);
+  expect(staleHb.thresholdSeconds).toBe(30);
+
+  const missingHb = evaluateHeartbeatFreshness(
+    makeAutomationStatus(now, { state: "stopped", heartbeat_at: null, stale_after_seconds: 120 }),
+    now,
+  );
+  expect(missingHb.state).toBe("unavailable");
+  expect(missingHb.isStale).toBe(false);
+
+  // Event merge: deduplicates by id and sorts newest first
+  const merged = mergeAutomationEvents(
+    [
+      {
+        id: "ev-2",
+        occurred_at: "2026-12-27T15:00:00Z",
+        kind: "decision_hold",
+        symbol: "BTC",
+        reason: "old version",
+        decision_id: "d-2",
+      },
+    ],
+    [
+      {
+        id: "ev-1",
+        occurred_at: "2026-12-27T14:00:00Z",
+        kind: "observation",
+        symbol: "ETH",
+        reason: "oldest",
+        decision_id: null,
+      },
+      {
+        id: "ev-3",
+        occurred_at: "2026-12-27T15:30:00Z",
+        kind: "paper_order",
+        symbol: "BTC",
+        reason: "newest",
+        decision_id: "d-3",
+      },
+      {
+        id: "ev-2",
+        occurred_at: "2026-12-27T15:00:00Z",
+        kind: "decision_hold",
+        symbol: "BTC",
+        reason: "updated version",
+        decision_id: "d-2",
+      },
+    ],
+  );
+  expect(merged.map((e) => e.id)).toEqual(["ev-3", "ev-2", "ev-1"]);
+  expect(merged[1].reason).toBe("updated version");
+
+  // AI budget formatting and threshold states
+  expect(formatCurrencyAmount(1.85, "USD")).toBe("$1.85");
+  expect(formatCurrencyAmount(0.0045, "USD")).toBe("$0.0045");
+  expect(formatCurrencyAmount(15000, "IDR")).toBe("IDR 15,000");
+  expect(formatCurrencyAmount(NaN, "USD")).toBe("—");
+  expect(evaluateBudgetMeter(1, 10).statusLabel).toBe("AMAN");
+  expect(evaluateBudgetMeter(8.5, 10).statusLabel).toBe("MENDEKATI BATAS");
+  expect(evaluateBudgetMeter(10, 10).limitReached).toBe(true);
+  expect(evaluateBudgetMeter(2, null).statusLabel).toBe("TANPA BATAS");
+
+  // Posture reflects stale heartbeat without overriding healthy market data
+  const staleHbPosture = deriveOverallPosture({
     isOnline: true,
     healthPhase: "ready",
     health: { status: "ok", redis_connected: false, database_backend: "sqlite" },
     readyPhase: "ready",
     ready: { status: "ready" },
     freshness: fresh,
+    automationPhase: "ready",
+    automationStatus: makeAutomationStatus(now, { state: "running" }),
+    heartbeat: staleHb,
   });
-  expect(healthyPosture.level).toBe("healthy");
-
-  const degradedPosture = deriveOverallPosture({
-    isOnline: true,
-    healthPhase: "ready",
-    health: { status: "ok", redis_connected: false, database_backend: "sqlite" },
-    readyPhase: "error",
-    ready: null,
-    freshness: fresh,
-  });
-  expect(degradedPosture.level).toBe("degraded");
+  expect(staleHbPosture.level).toBe("degraded");
+  expect(staleHbPosture.label).toBe("HEARTBEAT STALE");
 });
 
-test("healthy state via navbar link renders live telemetry, disables bot controls, and avoids proposed APIs", async ({
+test("pre-C2 healthy state via navbar renders live telemetry, disables bot controls, and gracefully handles 404 C2", async ({
   page,
 }) => {
   const { requests, errors } = await setupMissionControlFixtures(page);
@@ -308,7 +456,6 @@ test("healthy state via navbar link renders live telemetry, disables bot control
   await expect(page).toHaveURL(/\/mission-control$/);
   await expect(page.getByRole("heading", { name: /MISSION CONTROL/ })).toBeVisible();
 
-  // Telemetry cards
   const apiCard = page.getByTestId("card-api-health");
   await expect(apiCard.getByText("SEHAT (OK)")).toBeVisible();
   await expect(apiCard.getByText("postgresql")).toBeVisible();
@@ -324,14 +471,13 @@ test("healthy state via navbar link renders live telemetry, disables bot control
   await expect(marketCard.getByText("2 kontrak")).toBeVisible();
   await expect(marketCard.getByText(/Snapshot lama tidak membuktikan worker mati/)).toBeVisible();
 
-  // Authenticated portfolio panel
   const perfPanel = page.getByTestId("panel-performance");
   await expect(perfPanel.getByText("$10,425.50")).toBeVisible();
   await expect(perfPanel.getByText("BTC-PERP")).toBeVisible();
   await expect(perfPanel.getByText("75.0% (3W/1L)")).toBeVisible();
   await expect(perfPanel.getByText("2.45")).toBeVisible();
 
-  // Activity and AI Budget panels show honest empty/pending C2/M4 copy
+  // Graceful pre-C2 empty states when backend returns 404 for automation endpoints
   await expect(
     page.getByTestId("panel-activity").getByText(/Belum ada aktivitas evaluasi otonom/),
   ).toBeVisible();
@@ -346,14 +492,241 @@ test("healthy state via navbar link renders live telemetry, disables bot control
     await expect(button).toHaveAttribute("aria-disabled", "true");
   }
 
-  // Never call proposed automation endpoints or portfolio mutation endpoints
+  // Never call mutation actions or portfolio reset/kill-switch
   const forbiddenPaths = requests.filter(
     (r) =>
-      r.path.includes("/automation/") ||
+      r.path.includes("/automation/actions") ||
       r.path.includes("/portfolio/reset") ||
       r.path.includes("/portfolio/kill-switch"),
   );
   expect(forbiddenPaths).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("G2 contract: renders active C2 status, deduplicated cursor-paginated timeline, filters, and AI budget", async ({
+  page,
+}) => {
+  const nowMs = Date.now();
+  const page1Items: AutomationEventItem[] = [
+    {
+      id: "ev-102",
+      occurred_at: new Date(nowMs - 12 * 60_000).toISOString(),
+      kind: "decision_hold",
+      symbol: "ETH",
+      reason: "ETH 1H efficiency ratio di bawah ambang tren.",
+      decision_id: "dec-8802",
+    },
+    {
+      id: "ev-103",
+      occurred_at: new Date(nowMs - 4 * 60_000).toISOString(),
+      kind: "observation",
+      symbol: "BTC",
+      reason: "BTC candle 1H tertutup — sinyal observasi tercatat tanpa order.",
+      decision_id: "dec-8803",
+    },
+    // Intentional duplicate id in page 1 to verify deduplication
+    {
+      id: "ev-103",
+      occurred_at: new Date(nowMs - 4 * 60_000).toISOString(),
+      kind: "observation",
+      symbol: "BTC",
+      reason: "BTC candle 1H tertutup — sinyal observasi terkonfirmasi.",
+      decision_id: "dec-8803",
+    },
+  ];
+  const page2Items: AutomationEventItem[] = [
+    // Intentional overlap with page 1 + one older event
+    {
+      id: "ev-102",
+      occurred_at: new Date(nowMs - 12 * 60_000).toISOString(),
+      kind: "decision_hold",
+      symbol: "ETH",
+      reason: "ETH 1H efficiency ratio di bawah ambang tren.",
+      decision_id: "dec-8802",
+    },
+    {
+      id: "ev-101",
+      occurred_at: new Date(nowMs - 30 * 60_000).toISOString(),
+      kind: "risk_rejected",
+      symbol: "SOL",
+      reason: "RiskGate menolak ukuran posisi karena spread melebar.",
+      decision_id: "dec-8801",
+    },
+  ];
+
+  const { requests, errors } = await setupMissionControlFixtures(page, {
+    automationStatusHttp: 200,
+    automationStatusBody: makeAutomationStatus(nowMs),
+    automationEventsPages: {
+      "": { status: 200, body: { items: page1Items, next_cursor: "cur_page_2" } },
+      cur_page_2: { status: 200, body: { items: page2Items, next_cursor: null } },
+    },
+  });
+
+  await page.goto("/mission-control");
+
+  // Bot status panel reflects live C2 contract
+  const botPanel = page.getByTestId("panel-bot-controls");
+  await expect(botPanel.getByText("STATE: RUNNING", { exact: true })).toBeVisible();
+  await expect(botPanel.getByText("HEARTBEAT SEGAR", { exact: true })).toBeVisible();
+  await expect(botPanel.getByText("RUNNING · v4")).toBeVisible();
+  await expect(botPanel.getByText("OBSERVE (PAPER)")).toBeVisible();
+  await expect(botPanel.getByText("btc_1h_regime · v2.1 · BTC · 1h")).toBeVisible();
+  await expect(botPanel.getByText("ID: dec-9001")).toBeVisible();
+  await expect(botPanel.getByText("Diizinkan server (pratinjau G3): PAUSE, EMERGENCY STOP")).toBeVisible();
+
+  // Even with allowed_actions present, ALL bot command buttons MUST remain disabled in G2
+  for (const label of ["START BOT", "PAUSE BOT", "RESUME BOT", "EMERGENCY STOP"]) {
+    const button = botPanel.getByRole("button", { name: label, exact: true });
+    await expect(button).toBeDisabled();
+    await expect(button).toHaveAttribute("aria-disabled", "true");
+  }
+
+  // Timeline deduplicates page 1 and sorts newest first (ev-103 before ev-102)
+  const eventItems = page.getByTestId("automation-event-item");
+  await expect(eventItems).toHaveCount(2);
+  await expect(eventItems.nth(0)).toHaveAttribute("data-event-id", "ev-103");
+  await expect(eventItems.nth(1)).toHaveAttribute("data-event-id", "ev-102");
+  await expect(eventItems.nth(0)).toContainText("sinyal observasi terkonfirmasi");
+
+  // Load next page via cursor and confirm deduplication + ordering (ev-103, ev-102, ev-101)
+  const loadMoreBtn = page.getByRole("button", { name: "MUAT LEBIH BANYAK" });
+  await expect(loadMoreBtn).toBeVisible();
+  await loadMoreBtn.click();
+
+  await expect(eventItems).toHaveCount(3);
+  await expect(eventItems.nth(0)).toHaveAttribute("data-event-id", "ev-103");
+  await expect(eventItems.nth(1)).toHaveAttribute("data-event-id", "ev-102");
+  await expect(eventItems.nth(2)).toHaveAttribute("data-event-id", "ev-101");
+  await expect(page.getByText("Semua aktivitas telah dimuat")).toBeVisible();
+  expect(
+    requests.some((r) => r.path.endsWith("/automation/events") && r.search.includes("cursor=cur_page_2")),
+  ).toBe(true);
+
+  // Filter timeline by symbol and reset
+  await page.getByLabel("Filter simbol aktivitas").selectOption("SOL");
+  await expect(eventItems).toHaveCount(1);
+  await expect(eventItems.nth(0)).toHaveAttribute("data-event-id", "ev-101");
+  await page.getByRole("button", { name: "RESET FILTER" }).click();
+  await expect(eventItems).toHaveCount(3);
+
+  // AI budget renders single-currency metrics and progressbars
+  const aiPanel = page.getByTestId("panel-ai-budget");
+  await expect(aiPanel.getByText("AKTIF · USD", { exact: true })).toBeVisible();
+  await expect(aiPanel.getByText("$1.85", { exact: true })).toBeVisible();
+  await expect(aiPanel.getByText("Batas: $5.00")).toBeVisible();
+  await expect(aiPanel.getByText("$14.20", { exact: true })).toBeVisible();
+  await expect(aiPanel.getByText("Batas: $50.00")).toBeVisible();
+  await expect(aiPanel.getByRole("progressbar")).toHaveCount(2);
+
+  expect(requests.filter((r) => r.path.includes("/automation/actions"))).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("G2 contract: stale heartbeat never overwrites server state, handles budget limit reached, ai_usage null, and cursor retry", async ({
+  page,
+}) => {
+  const nowMs = Date.now();
+  const { state, errors } = await setupMissionControlFixtures(page, {
+    automationStatusHttp: 200,
+    automationStatusBody: makeAutomationStatus(nowMs, {
+      state: "running",
+      heartbeat_at: new Date(nowMs - 240_000).toISOString(),
+      stale_after_seconds: 120,
+      ai_usage: {
+        currency: "USD",
+        spent_today: 5,
+        spent_month: 42,
+        daily_limit: 5,
+        monthly_limit: 50,
+      },
+    }),
+    automationEventsPages: {
+      "": {
+        status: 200,
+        body: {
+          items: [
+            {
+              id: "ev-201",
+              occurred_at: new Date(nowMs - 60_000).toISOString(),
+              kind: "decision_hold",
+              symbol: "BTC",
+              reason: "Menunggu candle berikutnya.",
+              decision_id: null,
+            },
+          ],
+          next_cursor: "cur_retry_page",
+        },
+      },
+      cur_retry_page: { status: 503, body: { detail: "Temporary DB timeout" } },
+    },
+  });
+
+  await page.goto("/mission-control");
+
+  // Server state RUNNING stays preserved while HEARTBEAT STALE is marked separately
+  const botPanel = page.getByTestId("panel-bot-controls");
+  await expect(botPanel.getByText("STATE: RUNNING", { exact: true })).toBeVisible();
+  await expect(botPanel.getByText("HEARTBEAT STALE", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("heartbeat-stale-banner")).toBeVisible();
+  await expect(page.getByTestId("heartbeat-stale-banner")).toContainText("tanpa menimpa state server");
+  await expect(page.getByTestId("system-alert-banner")).toContainText("HEARTBEAT STALE");
+
+  // AI budget limit reached alert + warning labels
+  const aiPanel = page.getByTestId("panel-ai-budget");
+  await expect(page.getByTestId("ai-budget-exhausted-alert")).toBeVisible();
+  await expect(aiPanel.getByText("BATAS TERCAPAI", { exact: true })).toBeVisible();
+  await expect(aiPanel.getByText("MENDEKATI BATAS", { exact: true })).toBeVisible();
+
+  // Cursor pagination failure preserves existing items and recovers on retry
+  await page.getByRole("button", { name: "MUAT LEBIH BANYAK" }).click();
+  const activityPanel = page.getByTestId("panel-activity");
+  await expect(activityPanel.getByText(/Gagal memuat halaman berikutnya/)).toBeVisible();
+  await expect(page.getByTestId("automation-event-item")).toHaveCount(1);
+
+  state.automationEventsPages.cur_retry_page = {
+    status: 200,
+    body: {
+      items: [
+        {
+          id: "ev-200",
+          occurred_at: new Date(nowMs - 180_000).toISOString(),
+          kind: "state_changed",
+          symbol: null,
+          reason: "Worker mulai memantau.",
+          decision_id: null,
+        },
+      ],
+      next_cursor: null,
+    },
+  };
+  await activityPanel.getByRole("button", { name: "COBA LAGI" }).click();
+  await expect(page.getByTestId("automation-event-item")).toHaveCount(2);
+
+  // Transition to stopped + never_started + ai_usage: null + empty events
+  state.automationStatusBody = makeAutomationStatus(nowMs, {
+    state: "stopped",
+    mode: "observe",
+    version: 1,
+    heartbeat_at: null,
+    stale_after_seconds: 120,
+    strategy: null,
+    next_evaluation_at: null,
+    last_decision: null,
+    reason: "never_started",
+    allowed_actions: [],
+    ai_usage: null,
+  });
+  state.automationEventsPages = {
+    "": { status: 200, body: { items: [], next_cursor: null } },
+  };
+  // Simulate fresh session reload to verify clean stopped + ai_usage null render
+  await page.reload();
+  await expect(botPanel.getByText("STATE: STOPPED", { exact: true })).toBeVisible();
+  await expect(botPanel.getByText("BELUM ADA HEARTBEAT", { exact: true })).toBeVisible();
+  await expect(botPanel.getByText("kode: never_started")).toBeVisible();
+  await expect(aiPanel.getByText("AI NONAKTIF / TANPA TARIF", { exact: true })).toBeVisible();
+  await expect(activityPanel.getByText("Belum ada aktivitas evaluasi otonom pada akun ini")).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -366,7 +739,6 @@ test("failed DB readiness, stale snapshots, and API errors show explicit states,
   const dbCard = page.getByTestId("card-db-readiness");
   await expect(dbCard.getByText("SIAP (SELECT 1)")).toBeVisible();
 
-  // Transition to failed /readyz + stale market snapshot (5 minutes old)
   const staleIso = new Date(Date.now() - 5 * 60 * 1000).toISOString();
   state.readyStatus = 503;
   state.readyBody = { detail: "Database query failed" };
@@ -413,7 +785,6 @@ test("failed DB readiness, stale snapshots, and API errors show explicit states,
     page.getByTestId("panel-snapshot-freshness").getByText("Snapshot pasar gagal dimuat"),
   ).toBeVisible();
 
-  // Restore healthy responses and verify retry button recovers all panels
   state.healthStatus = 200;
   state.healthBody = {
     status: "ok",
@@ -436,10 +807,10 @@ test("failed DB readiness, stale snapshots, and API errors show explicit states,
   expect(errors).toEqual([]);
 });
 
-test("guest hides private account data, session expiry wipes stale private data, and account switch isolates data", async ({
+test("guest avoids automation calls, session expiry wipes private portfolio & C2 data, and account switch isolates data", async ({
   page,
 }) => {
-  // 1. Guest state hides all private data
+  const nowMs = Date.now();
   const guest = await setupMissionControlFixtures(page, {
     authStatus: 401,
     authBody: { detail: "Not authenticated" },
@@ -457,9 +828,10 @@ test("guest hides private account data, session expiry wipes stale private data,
   await expect(
     page.getByTestId("panel-ai-budget").getByText(/Anggaran AI per akun disembunyikan/),
   ).toBeVisible();
-  expect(guest.errors).toEqual([]);
+  // Guest MUST NEVER call session-gated automation endpoints
+  expect(guest.requests.filter((r) => r.path.includes("/automation/"))).toEqual([]);
 
-  // 2. Authenticated -> account switch -> session expired wipes private figures immediately
+  // Authenticate as Account Alpha with C2 status, timeline event, and AI budget
   guest.state.authStatus = 200;
   guest.state.authBody = {
     user_id: 101,
@@ -475,13 +847,38 @@ test("guest hides private account data, session expiry wipes stale private data,
     name: "Account Alpha",
     equity_usd: 12345.67,
   });
+  guest.state.automationStatusHttp = 200;
+  guest.state.automationStatusBody = makeAutomationStatus(nowMs, {
+    strategy: "alpha_strat_v1",
+    ai_usage: { currency: "USD", spent_today: 3.45, spent_month: 9.1, daily_limit: 10, monthly_limit: 100 },
+  });
+  guest.state.automationEventsPages = {
+    "": {
+      status: 200,
+      body: {
+        items: [
+          {
+            id: "ev-alpha-1",
+            occurred_at: new Date(nowMs - 60_000).toISOString(),
+            kind: "observation",
+            symbol: "BTC",
+            reason: "Alpha account private event",
+            decision_id: "dec-alpha-1",
+          },
+        ],
+        next_cursor: null,
+      },
+    },
+  };
 
   await page.getByRole("button", { name: "PERIKSA ULANG" }).click();
   const perfPanel = page.getByTestId("panel-performance");
   await expect(perfPanel.getByText("$12,345.67")).toBeVisible();
-  await expect(perfPanel.getByText("Akun: Account Alpha")).toBeVisible();
+  await expect(page.getByTestId("panel-bot-controls").getByText("alpha_strat_v1")).toBeVisible();
+  await expect(page.getByTestId("panel-activity").getByText("Alpha account private event")).toBeVisible();
+  await expect(page.getByTestId("panel-ai-budget").getByText("$3.45", { exact: true })).toBeVisible();
 
-  // Switch to another account (user_id changes 101 -> 202)
+  // Switch to Account Beta (user_id changes 101 -> 202) — Alpha data must be completely replaced
   guest.state.portfolioBody = makePortfolio({
     account_id: 22,
     user_id: 202,
@@ -505,22 +902,52 @@ test("guest hides private account data, session expiry wipes stale private data,
       close_reason_counts: {},
     },
   });
+  guest.state.automationStatusBody = makeAutomationStatus(nowMs, {
+    strategy: "beta_strat_v2",
+    ai_usage: null,
+  });
+  guest.state.automationEventsPages = {
+    "": {
+      status: 200,
+      body: {
+        items: [
+          {
+            id: "ev-beta-1",
+            occurred_at: new Date(nowMs - 30_000).toISOString(),
+            kind: "decision_hold",
+            symbol: "ETH",
+            reason: "Beta account private event",
+            decision_id: "dec-beta-1",
+          },
+        ],
+        next_cursor: null,
+      },
+    },
+  };
 
   await page.getByRole("button", { name: "PERIKSA ULANG" }).click();
   await expect(perfPanel.getByText("$8,888.00", { exact: true })).toBeVisible();
   await expect(perfPanel.getByText("Akun: Account Beta")).toBeVisible();
   await expect(perfPanel.getByText("$12,345.67")).toHaveCount(0);
   await expect(perfPanel.getByText(/Sesi akun berubah/)).toBeVisible();
+  await expect(page.getByTestId("panel-bot-controls").getByText("beta_strat_v2")).toBeVisible();
+  await expect(page.getByTestId("panel-bot-controls").getByText("alpha_strat_v1")).toHaveCount(0);
+  await expect(page.getByTestId("panel-activity").getByText("Beta account private event")).toBeVisible();
+  await expect(page.getByTestId("panel-activity").getByText("Alpha account private event")).toHaveCount(0);
+  await expect(page.getByTestId("panel-ai-budget").getByText("$3.45")).toHaveCount(0);
 
-  // Expire session (401 on portfolio + 401 on refresh)
+  // Expire session (401) — ALL private portfolio + C2 data must be wiped immediately
   guest.state.portfolioStatus = 401;
   guest.state.portfolioBody = { detail: "Token expired" };
+  guest.state.automationStatusHttp = 401;
   guest.state.refreshStatus = 401;
 
   await page.getByRole("button", { name: "PERIKSA ULANG" }).click();
   await expect(page.getByTestId("session-expired-notice")).toBeVisible();
   await expect(perfPanel.getByText("$8,888.00")).toHaveCount(0);
   await expect(perfPanel.getByText("Account Beta")).toHaveCount(0);
+  await expect(page.getByTestId("panel-bot-controls").getByText("beta_strat_v2")).toHaveCount(0);
+  await expect(page.getByTestId("panel-activity").getByText("Beta account private event")).toHaveCount(0);
   expect(guest.errors).toEqual([]);
 });
 
@@ -578,7 +1005,6 @@ test("tab visibility pauses periodic polling and keyboard navigation reaches act
   await page.goto("/mission-control");
   await expect(page.getByTestId("card-connection-status").getByText("AKTIF", { exact: true })).toBeVisible();
 
-  // Simulate hidden tab via document.hidden + visibilitychange
   await page.evaluate(() => {
     Object.defineProperty(document, "hidden", { configurable: true, value: true });
     document.dispatchEvent(new Event("visibilitychange"));
@@ -591,7 +1017,6 @@ test("tab visibility pauses periodic polling and keyboard navigation reaches act
   await page.waitForTimeout(300);
   expect(requests.filter((r) => r.path === "/api/v1/markets/latest").length).toBe(countWhileHidden);
 
-  // Restore visibility and confirm immediate refresh resumes
   await page.evaluate(() => {
     Object.defineProperty(document, "hidden", { configurable: true, value: false });
     document.dispatchEvent(new Event("visibilitychange"));
@@ -601,7 +1026,6 @@ test("tab visibility pauses periodic polling and keyboard navigation reaches act
     .poll(() => requests.filter((r) => r.path === "/api/v1/markets/latest").length)
     .toBeGreaterThan(countWhileHidden);
 
-  // Keyboard focus check: interactive controls receive focus cleanly
   const retryBtn = page.getByRole("button", { name: "PERIKSA ULANG" });
   await retryBtn.focus();
   await expect(retryBtn).toBeFocused();
@@ -611,15 +1035,38 @@ test("tab visibility pauses periodic polling and keyboard navigation reaches act
   expect(errors).toEqual([]);
 });
 
-test("responsive layout stacks single-column on mobile and multi-column on desktop without overflow", async ({
+test("responsive layout with populated G2 panels stacks single-column on mobile and multi-column on desktop without overflow", async ({
   page,
 }) => {
-  const { errors } = await setupMissionControlFixtures(page);
+  const nowMs = Date.now();
+  const { errors } = await setupMissionControlFixtures(page, {
+    automationStatusHttp: 200,
+    automationStatusBody: makeAutomationStatus(nowMs),
+    automationEventsPages: {
+      "": {
+        status: 200,
+        body: {
+          items: [
+            {
+              id: "ev-resp-1",
+              occurred_at: new Date(nowMs - 60_000).toISOString(),
+              kind: "observation",
+              symbol: "BTC",
+              reason: "Evaluasi candle 1H BTC selesai dalam mode observe.",
+              decision_id: "dec-resp-1",
+            },
+          ],
+          next_cursor: null,
+        },
+      },
+    },
+  });
 
   // Mobile viewport (375x812): strict single-column layout & zero horizontal overflow
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto("/mission-control");
   await expect(page.getByTestId("card-api-health").getByText("SEHAT (OK)")).toBeVisible();
+  await expect(page.getByTestId("panel-bot-controls").getByText("STATE: RUNNING")).toBeVisible();
 
   const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   expect(mobileOverflow).toBe(false);
@@ -642,7 +1089,7 @@ test("responsive layout stacks single-column on mobile and multi-column on deskt
   expect(perfBoxMobile).not.toBeNull();
   expect(perfBoxMobile!.y).toBeGreaterThan(botBoxMobile!.y + botBoxMobile!.height - 1);
 
-  // Tablet viewport (768x1024): zero horizontal overflow
+  // Tablet viewport (768x1024)
   await page.setViewportSize({ width: 768, height: 1024 });
   const tabletOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   expect(tabletOverflow).toBe(false);

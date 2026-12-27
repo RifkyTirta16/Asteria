@@ -1,14 +1,116 @@
 "use client";
 
-import type { SessionAccessState } from "@/lib/mission-control";
+import type { AutomationStatusResponse } from "@/lib/api";
+import {
+  evaluateBudgetMeter,
+  formatCurrencyAmount,
+  type AutomationPhase,
+  type BadgeTone,
+  type BudgetMeterSummary,
+  type SessionAccessState,
+} from "@/lib/mission-control";
+import { Button } from "@/components/ui/button";
 import { StatusBadge } from "./status-badge";
 
 interface AiBudgetPanelProps {
   sessionState: SessionAccessState;
+  automationPhase: AutomationPhase;
+  automationStatus: AutomationStatusResponse | null;
+  automationError: string | null;
+  isRefreshing: boolean;
+  onRetry: () => Promise<void>;
 }
 
-export function AiBudgetPanel({ sessionState }: AiBudgetPanelProps) {
+function progressBarClass(tone: BadgeTone): string {
+  if (tone === "error") return "bg-red-500";
+  if (tone === "degraded") return "bg-amber-400";
+  if (tone === "healthy") return "bg-emerald-400";
+  return "bg-cyan-400";
+}
+
+function BudgetMeterCard({
+  title,
+  spent,
+  limit,
+  currency,
+  meter,
+}: {
+  title: string;
+  spent: number;
+  limit: number | null;
+  currency: string;
+  meter: BudgetMeterSummary;
+}) {
+  return (
+    <div className="p-2.5 bg-[#070a0f] border border-[#18202c] space-y-2 font-mono tabular-nums">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[9px] text-[#7c8da6]">{title}</span>
+        <StatusBadge tone={meter.tone} label={meter.statusLabel} />
+      </div>
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-sm font-bold text-[#e6edf3]">{formatCurrencyAmount(spent, currency)}</span>
+        <span className="text-[10px] text-[#8b9bb4]">
+          Batas: {limit !== null ? formatCurrencyAmount(limit, currency) : "Tidak ditetapkan"}
+        </span>
+      </div>
+      {meter.pct !== null && (
+        <div className="space-y-1">
+          <div
+            role="progressbar"
+            aria-label={title}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(meter.pct)}
+            className="h-1.5 w-full bg-[#141c28] overflow-hidden"
+          >
+            <div
+              className={`h-full transition-all ${progressBarClass(meter.tone)}`}
+              style={{ width: `${meter.pct.toFixed(1)}%` }}
+            />
+          </div>
+          <div className="text-[10px] text-[#7c8da6] text-right">
+            {meter.rawPct !== null ? `${meter.rawPct.toFixed(1)}% terpakai` : "—"}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function AiBudgetPanel({
+  sessionState,
+  automationPhase,
+  automationStatus,
+  automationError,
+  isRefreshing,
+  onRetry,
+}: AiBudgetPanelProps) {
   const isPrivateHidden = sessionState === "unauthenticated" || sessionState === "expired";
+  const hasC2 = !isPrivateHidden && automationPhase === "ready" && automationStatus !== null;
+  const usage = hasC2 ? automationStatus.ai_usage : null;
+
+  const dailyMeter = usage ? evaluateBudgetMeter(usage.spent_today, usage.daily_limit) : null;
+  const monthlyMeter = usage ? evaluateBudgetMeter(usage.spent_month, usage.monthly_limit) : null;
+  const anyLimitReached = Boolean(dailyMeter?.limitReached || monthlyMeter?.limitReached);
+
+  const headerBadge: { tone: BadgeTone; label: string } = isPrivateHidden
+    ? { tone: "neutral", label: "PERLU LOGIN" }
+    : sessionState === "loading" || automationPhase === "loading"
+      ? { tone: "loading", label: "MEMUAT" }
+      : automationPhase === "error"
+        ? { tone: "error", label: "GAGAL MEMUAT" }
+        : hasC2
+          ? usage
+            ? {
+                tone: anyLimitReached
+                  ? "error"
+                  : dailyMeter?.tone === "degraded" || monthlyMeter?.tone === "degraded"
+                    ? "degraded"
+                    : "healthy",
+                label: `AKTIF · ${(usage.currency || "USD").toUpperCase()}`,
+              }
+            : { tone: "neutral", label: "AI NONAKTIF / TANPA TARIF" }
+          : { tone: "neutral", label: "BELUM TERSEDIA · C2/M4" };
 
   return (
     <section aria-labelledby="ai-budget-heading" className="terminal-panel" data-testid="panel-ai-budget">
@@ -16,14 +118,14 @@ export function AiBudgetPanel({ sessionState }: AiBudgetPanelProps) {
         <h2 id="ai-budget-heading" className="text-[11px] font-bold tracking-wider uppercase text-amber-400">
           ANGGARAN &amp; KUOTA AI
         </h2>
-        <StatusBadge tone="neutral" label={isPrivateHidden ? "PERLU LOGIN" : "BELUM TERSEDIA · C2/M4"} />
+        <StatusBadge tone={headerBadge.tone} label={headerBadge.label} />
       </div>
 
       <div className="p-3 space-y-2.5">
-        {sessionState === "loading" ? (
+        {sessionState === "loading" || automationPhase === "loading" ? (
           <div className="space-y-2 py-2 animate-pulse motion-reduce:animate-none">
             <div className="h-4 w-2/3 bg-[#151c27]" />
-            <div className="h-3 w-full bg-[#111722]" />
+            <div className="h-10 w-full bg-[#111722]" />
           </div>
         ) : isPrivateHidden ? (
           <div className="p-3 bg-[#070a0f] border border-[#18202c] space-y-1.5">
@@ -31,10 +133,59 @@ export function AiBudgetPanel({ sessionState }: AiBudgetPanelProps) {
               Anggaran AI per akun disembunyikan
             </div>
             <p className="font-sans text-xs text-[#8b9bb4] leading-relaxed">
-              Kuota dan pemakaian biaya AI bersifat privat per akun dan menunggu implementasi backend C2/M4.
-              Mode deterministik Asteria tetap dapat digunakan tanpa kunci AI.
+              Kuota dan pemakaian biaya AI bersifat privat per akun. Login untuk memeriksa batas anggaran AI
+              akun Anda. Mode deterministik Asteria tetap dapat digunakan tanpa kunci AI.
             </p>
           </div>
+        ) : automationPhase === "error" ? (
+          <div role="alert" className="p-3 bg-red-950/25 border border-red-500/40 space-y-2">
+            <div className="font-mono text-xs font-bold text-red-300">Data anggaran AI gagal dimuat</div>
+            <p className="font-sans text-xs text-[#cbd5e1]">
+              {automationError || "Endpoint status otomasi tidak merespons."}
+            </p>
+            <Button variant="outline" size="sm" onClick={() => void onRetry()} disabled={isRefreshing}>
+              COBA LAGI
+            </Button>
+          </div>
+        ) : hasC2 && usage && dailyMeter && monthlyMeter ? (
+          <>
+            {anyLimitReached && (
+              <div
+                role="alert"
+                data-testid="ai-budget-exhausted-alert"
+                className="p-2.5 bg-red-950/35 border border-red-500/50 font-sans text-xs text-red-200 leading-relaxed"
+              >
+                <strong className="font-mono text-[11px] uppercase text-red-300">
+                  KUOTA ANGGARAN AI TERCAPAI:
+                </strong>{" "}
+                Panggilan AI berbayar ditahan oleh server. Mode deterministik tetap dapat beroperasi bila
+                diizinkan strategi.
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-2">
+              <BudgetMeterCard
+                title="PEMAKAIAN HARI INI"
+                spent={usage.spent_today}
+                limit={usage.daily_limit}
+                currency={usage.currency}
+                meter={dailyMeter}
+              />
+              <BudgetMeterCard
+                title="PEMAKAIAN BULAN INI"
+                spent={usage.spent_month}
+                limit={usage.monthly_limit}
+                currency={usage.currency}
+                meter={monthlyMeter}
+              />
+            </div>
+
+            <p className="p-2.5 bg-[#080c12] border border-[#1c2533] font-sans text-[11px] text-[#8b9bb4] leading-relaxed">
+              Seluruh angka biaya dilaporkan server dalam satu mata uang (
+              <strong className="font-mono text-[#e6edf3]">{usage.currency.toUpperCase()}</strong>). Asteria
+              tidak menaksir biaya di browser tanpa tarif resmi server.
+            </p>
+          </>
         ) : (
           <>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono text-[11px] tabular-nums">
@@ -50,10 +201,9 @@ export function AiBudgetPanel({ sessionState }: AiBudgetPanelProps) {
               </div>
             </div>
             <p className="p-2.5 bg-[#080c12] border border-[#1c2533] font-sans text-[11px] text-[#8b9bb4] leading-relaxed">
-              Field <code className="font-mono text-[10px] text-cyan-300">ai_usage</code> (mata uang,
-              pemakaian harian/bulanan, dan batas anggaran) belum tersedia dari backend (target C2/M4).
-              Asteria tidak menaksir biaya tanpa tarif resmi server. Mode deterministik tetap berfungsi tanpa
-              biaya API AI.
+              {hasC2
+                ? "Server mengembalikan ai_usage = null (mode deterministik tanpa biaya AI atau tarif belum aktif). Asteria tidak menaksir biaya tanpa tarif resmi dari server."
+                : "Field ai_usage (mata uang, pemakaian harian/bulanan, dan batas anggaran) belum tersedia dari backend (menunggu C2/M4). Asteria tidak menaksir biaya tanpa tarif resmi server. Mode deterministik tetap berfungsi tanpa biaya API AI."}
             </p>
           </>
         )}

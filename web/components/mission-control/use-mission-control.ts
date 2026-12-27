@@ -2,21 +2,30 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
+  apiAutomationEvents,
+  apiAutomationStatus,
   apiErrorDetail,
   apiErrorStatus,
   apiHealth,
   apiMarketsLatest,
   apiPortfolio,
   apiReady,
+  type AutomationEventItem,
+  type AutomationStatusResponse,
   type HealthResponse,
   type MarketQuote,
   type Portfolio,
   type ReadyResponse,
 } from "@/lib/api";
 import {
+  AUTOMATION_EVENTS_PAGE_LIMIT,
   deriveOverallPosture,
+  evaluateHeartbeatFreshness,
   evaluateMarketFreshness,
+  mergeAutomationEvents,
   MISSION_CONTROL_POLL_MS,
+  type AutomationPhase,
+  type HeartbeatFreshnessSummary,
   type MarketFreshnessSummary,
   type OverallPosture,
   type ProbePhase,
@@ -72,6 +81,10 @@ function describeProbeError(err: unknown, routeLabel: string): string {
   return `Tidak dapat menjangkau ${routeLabel}.`;
 }
 
+function isUnsupportedC2Status(status: number | undefined): boolean {
+  return status === 404 || status === 501;
+}
+
 export interface MissionControlState {
   isOnline: boolean;
   isTabHidden: boolean;
@@ -95,8 +108,19 @@ export interface MissionControlState {
   portfolioVerifiedAt: string | null;
   sessionState: SessionAccessState;
   accountSwitchedNotice: string | null;
+  automationPhase: AutomationPhase;
+  automationStatus: AutomationStatusResponse | null;
+  automationError: string | null;
+  heartbeat: HeartbeatFreshnessSummary;
+  eventsPhase: AutomationPhase;
+  events: AutomationEventItem[];
+  eventsNextCursor: string | null;
+  eventsError: string | null;
+  isLoadingMoreEvents: boolean;
+  loadMoreEventsError: string | null;
   posture: OverallPosture;
   refreshNow: () => Promise<void>;
+  loadMoreEvents: () => Promise<void>;
 }
 
 export function useMissionControl(): MissionControlState {
@@ -127,10 +151,26 @@ export function useMissionControl(): MissionControlState {
   const [sessionState, setSessionState] = useState<SessionAccessState>("loading");
   const [accountSwitchedNotice, setAccountSwitchedNotice] = useState<string | null>(null);
 
+  const [automationPhase, setAutomationPhase] = useState<AutomationPhase>("idle");
+  const [automationStatus, setAutomationStatus] = useState<AutomationStatusResponse | null>(null);
+  const [automationError, setAutomationError] = useState<string | null>(null);
+
+  const [eventsPhase, setEventsPhase] = useState<AutomationPhase>("idle");
+  const [events, setEvents] = useState<AutomationEventItem[]>([]);
+  const [eventsNextCursor, setEventsNextCursor] = useState<string | null>(null);
+  const [eventsError, setEventsError] = useState<string | null>(null);
+  const [isLoadingMoreEvents, setIsLoadingMoreEvents] = useState(false);
+  const [loadMoreEventsError, setLoadMoreEventsError] = useState<string | null>(null);
+
   const inFlightRef = useRef(false);
+  const loadingMoreRef = useRef(false);
   const mountedRef = useRef(true);
   const hadAuthSessionRef = useRef(false);
   const activeUserIdRef = useRef<number | null>(null);
+  const sessionGenerationRef = useRef(0);
+  const c2UnavailableRef = useRef(false);
+  const hasLoadedMoreRef = useRef(false);
+  const automationLoadedOnceRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -139,17 +179,37 @@ export function useMissionControl(): MissionControlState {
     };
   }, []);
 
-  const clearPrivateAccountData = useCallback((nextSession: "unauthenticated" | "expired") => {
-    activeUserIdRef.current = null;
-    setPortfolio(null);
-    setPortfolioVerifiedAt(null);
-    setPortfolioError(null);
-    setPortfolioPhase("ready");
-    setAccountSwitchedNotice(null);
-    setSessionState(nextSession);
+  const clearAutomationData = useCallback((nextPhase: AutomationPhase) => {
+    hasLoadedMoreRef.current = false;
+    automationLoadedOnceRef.current = false;
+    setAutomationStatus(null);
+    setAutomationError(null);
+    setAutomationPhase(nextPhase);
+    setEvents([]);
+    setEventsNextCursor(null);
+    setEventsError(null);
+    setEventsPhase(nextPhase);
+    setLoadMoreEventsError(null);
+    setIsLoadingMoreEvents(false);
   }, []);
 
-  // Immediately clear private account data when session expires globally
+  const clearPrivateAccountData = useCallback(
+    (nextSession: "unauthenticated" | "expired") => {
+      sessionGenerationRef.current += 1;
+      activeUserIdRef.current = null;
+      c2UnavailableRef.current = false;
+      setPortfolio(null);
+      setPortfolioVerifiedAt(null);
+      setPortfolioError(null);
+      setPortfolioPhase("ready");
+      setAccountSwitchedNotice(null);
+      setSessionState(nextSession);
+      clearAutomationData("idle");
+    },
+    [clearAutomationData],
+  );
+
+  // Immediately clear all private account + automation data when session expires globally
   useEffect(() => {
     const onSessionExpired = () => {
       if (!mountedRef.current) return;
@@ -170,109 +230,218 @@ export function useMissionControl(): MissionControlState {
     return () => clearInterval(id);
   }, [isTabHidden]);
 
-  const refreshAll = useCallback(async () => {
-    if (inFlightRef.current) return;
-    inFlightRef.current = true;
-    setIsRefreshing(true);
-    try {
-      const [healthRes, readyRes, marketsRes, portfolioRes] = await Promise.allSettled([
-        apiHealth(),
-        apiReady(),
-        apiMarketsLatest(),
-        apiPortfolio(),
-      ]);
+  const runRefresh = useCallback(
+    async (forceC2Probe: boolean) => {
+      if (inFlightRef.current) return;
+      inFlightRef.current = true;
+      setIsRefreshing(true);
+      try {
+        const [healthRes, readyRes, marketsRes, portfolioRes] = await Promise.allSettled([
+          apiHealth(),
+          apiReady(),
+          apiMarketsLatest(),
+          apiPortfolio(),
+        ]);
 
-      if (!mountedRef.current) return;
-      const checkedMs = Date.now();
-      const checkedIso = new Date(checkedMs).toISOString();
-      setNowMs(checkedMs);
-      setLastCheckedAt(checkedIso);
+        if (!mountedRef.current) return;
+        const checkedMs = Date.now();
+        const checkedIso = new Date(checkedMs).toISOString();
+        setNowMs(checkedMs);
+        setLastCheckedAt(checkedIso);
 
-      // 1. GET /healthz
-      if (healthRes.status === "fulfilled") {
-        setHealth(healthRes.value);
-        setHealthError(null);
-        setHealthPhase("ready");
-      } else {
-        setHealth(null);
-        setHealthError(describeProbeError(healthRes.reason, "/healthz"));
-        setHealthPhase("error");
-      }
-
-      // 2. GET /readyz
-      if (readyRes.status === "fulfilled" && readyRes.value.status === "ready") {
-        setReady(readyRes.value);
-        setReadyError(null);
-        setReadyPhase("ready");
-        setLastReadySuccessAt(checkedIso);
-      } else if (readyRes.status === "fulfilled") {
-        setReady(readyRes.value);
-        setReadyError(`Status kesiapan tidak terduga: ${readyRes.value.status || "unknown"}.`);
-        setReadyPhase("error");
-      } else {
-        setReady(null);
-        setReadyError(describeProbeError(readyRes.reason, "/readyz"));
-        setReadyPhase("error");
-      }
-
-      // 3. GET /api/v1/markets/latest
-      if (marketsRes.status === "fulfilled") {
-        setMarkets(marketsRes.value);
-        setMarketsError(null);
-        setMarketsPhase("ready");
-      } else {
-        setMarkets(null);
-        setMarketsError(describeProbeError(marketsRes.reason, "/api/v1/markets/latest"));
-        setMarketsPhase("error");
-      }
-
-      // 4. GET /api/v1/portfolio (private, auth-gated, wiped on session change/expiry)
-      if (portfolioRes.status === "fulfilled") {
-        const nextPortfolio = portfolioRes.value;
-        const prevUserId = activeUserIdRef.current;
-        if (prevUserId !== null && nextPortfolio.user_id !== prevUserId) {
-          setPortfolio(null);
-          setAccountSwitchedNotice(
-            "Sesi akun berubah — data akun sebelumnya dibersihkan dan diganti dengan sesi aktif.",
-          );
+        // 1. GET /healthz
+        if (healthRes.status === "fulfilled") {
+          setHealth(healthRes.value);
+          setHealthError(null);
+          setHealthPhase("ready");
         } else {
-          setAccountSwitchedNotice(null);
+          setHealth(null);
+          setHealthError(describeProbeError(healthRes.reason, "/healthz"));
+          setHealthPhase("error");
         }
-        hadAuthSessionRef.current = true;
-        activeUserIdRef.current = nextPortfolio.user_id;
-        setPortfolio(nextPortfolio);
-        setPortfolioVerifiedAt(checkedIso);
-        setPortfolioError(null);
-        setPortfolioPhase("ready");
-        setSessionState("authenticated");
-      } else {
-        const status = apiErrorStatus(portfolioRes.reason);
-        if (status === 401) {
-          clearPrivateAccountData(hadAuthSessionRef.current ? "expired" : "unauthenticated");
+
+        // 2. GET /readyz
+        if (readyRes.status === "fulfilled" && readyRes.value.status === "ready") {
+          setReady(readyRes.value);
+          setReadyError(null);
+          setReadyPhase("ready");
+          setLastReadySuccessAt(checkedIso);
+        } else if (readyRes.status === "fulfilled") {
+          setReady(readyRes.value);
+          setReadyError(`Status kesiapan tidak terduga: ${readyRes.value.status || "unknown"}.`);
+          setReadyPhase("error");
         } else {
-          setPortfolio(null);
-          setPortfolioVerifiedAt(null);
-          setPortfolioError(describeProbeError(portfolioRes.reason, "/api/v1/portfolio"));
-          setPortfolioPhase("error");
-          if (hadAuthSessionRef.current) {
-            setSessionState("authenticated");
+          setReady(null);
+          setReadyError(describeProbeError(readyRes.reason, "/readyz"));
+          setReadyPhase("error");
+        }
+
+        // 3. GET /api/v1/markets/latest
+        if (marketsRes.status === "fulfilled") {
+          setMarkets(marketsRes.value);
+          setMarketsError(null);
+          setMarketsPhase("ready");
+        } else {
+          setMarkets(null);
+          setMarketsError(describeProbeError(marketsRes.reason, "/api/v1/markets/latest"));
+          setMarketsPhase("error");
+        }
+
+        // 4. GET /api/v1/portfolio (private, auth-gated, wiped on session change/expiry)
+        let authenticatedUserReady = false;
+        let accountSwitched = false;
+        if (portfolioRes.status === "fulfilled") {
+          const nextPortfolio = portfolioRes.value;
+          const prevUserId = activeUserIdRef.current;
+          if (prevUserId !== null && nextPortfolio.user_id !== prevUserId) {
+            accountSwitched = true;
+            sessionGenerationRef.current += 1;
+            c2UnavailableRef.current = false;
+            clearAutomationData("loading");
+            setPortfolio(null);
+            setAccountSwitchedNotice(
+              "Sesi akun berubah — data akun sebelumnya dibersihkan dan diganti dengan sesi aktif.",
+            );
+          } else {
+            setAccountSwitchedNotice(null);
+          }
+          hadAuthSessionRef.current = true;
+          activeUserIdRef.current = nextPortfolio.user_id;
+          setPortfolio(nextPortfolio);
+          setPortfolioVerifiedAt(checkedIso);
+          setPortfolioError(null);
+          setPortfolioPhase("ready");
+          setSessionState("authenticated");
+          authenticatedUserReady = true;
+        } else {
+          const status = apiErrorStatus(portfolioRes.reason);
+          if (status === 401) {
+            clearPrivateAccountData(hadAuthSessionRef.current ? "expired" : "unauthenticated");
+          } else {
+            setPortfolio(null);
+            setPortfolioVerifiedAt(null);
+            setPortfolioError(describeProbeError(portfolioRes.reason, "/api/v1/portfolio"));
+            setPortfolioPhase("error");
+            if (hadAuthSessionRef.current) {
+              setSessionState("authenticated");
+            }
           }
         }
+
+        // 5. G2 Automation contract endpoints (strictly session-gated, auto-latched on 404/501)
+        if (!authenticatedUserReady) return;
+        if (c2UnavailableRef.current && !forceC2Probe && !accountSwitched) return;
+
+        const generation = sessionGenerationRef.current;
+        if (!automationLoadedOnceRef.current) {
+          automationLoadedOnceRef.current = true;
+          setAutomationPhase("loading");
+          setEventsPhase("loading");
+        }
+
+        const [autoStatusRes, autoEventsRes] = await Promise.allSettled([
+          apiAutomationStatus(),
+          apiAutomationEvents({ limit: AUTOMATION_EVENTS_PAGE_LIMIT }),
+        ]);
+
+        if (!mountedRef.current || generation !== sessionGenerationRef.current) return;
+
+        const statusErrCode =
+          autoStatusRes.status === "rejected" ? apiErrorStatus(autoStatusRes.reason) : undefined;
+        const eventsErrCode =
+          autoEventsRes.status === "rejected" ? apiErrorStatus(autoEventsRes.reason) : undefined;
+
+        if (statusErrCode === 401 || eventsErrCode === 401) {
+          clearPrivateAccountData("expired");
+          return;
+        }
+
+        // Handle GET /api/v1/automation/status
+        if (autoStatusRes.status === "fulfilled") {
+          c2UnavailableRef.current = false;
+          setAutomationStatus(autoStatusRes.value);
+          setAutomationError(null);
+          setAutomationPhase("ready");
+        } else if (isUnsupportedC2Status(statusErrCode)) {
+          c2UnavailableRef.current = true;
+          clearAutomationData("unavailable");
+          return;
+        } else {
+          setAutomationStatus(null);
+          setAutomationError(describeProbeError(autoStatusRes.reason, "/api/v1/automation/status"));
+          setAutomationPhase("error");
+        }
+
+        // Handle GET /api/v1/automation/events
+        if (autoEventsRes.status === "fulfilled") {
+          const incoming = Array.isArray(autoEventsRes.value.items) ? autoEventsRes.value.items : [];
+          if (hasLoadedMoreRef.current && !accountSwitched) {
+            setEvents((prev) => mergeAutomationEvents(prev, incoming));
+          } else {
+            setEvents(mergeAutomationEvents([], incoming));
+            setEventsNextCursor(autoEventsRes.value.next_cursor ?? null);
+          }
+          setEventsError(null);
+          setEventsPhase("ready");
+        } else if (isUnsupportedC2Status(eventsErrCode)) {
+          setEvents([]);
+          setEventsNextCursor(null);
+          setEventsError(null);
+          setEventsPhase("unavailable");
+        } else {
+          setEventsError(describeProbeError(autoEventsRes.reason, "/api/v1/automation/events"));
+          setEventsPhase("error");
+        }
+      } finally {
+        inFlightRef.current = false;
+        if (mountedRef.current) {
+          setIsRefreshing(false);
+        }
       }
+    },
+    [clearAutomationData, clearPrivateAccountData],
+  );
+
+  const refreshPeriodic = useCallback(() => runRefresh(false), [runRefresh]);
+  const refreshNow = useCallback(() => runRefresh(true), [runRefresh]);
+
+  const loadMoreEvents = useCallback(async () => {
+    if (loadingMoreRef.current || !eventsNextCursor || sessionState !== "authenticated") return;
+    loadingMoreRef.current = true;
+    setIsLoadingMoreEvents(true);
+    setLoadMoreEventsError(null);
+    const generation = sessionGenerationRef.current;
+    try {
+      const res = await apiAutomationEvents({
+        limit: AUTOMATION_EVENTS_PAGE_LIMIT,
+        cursor: eventsNextCursor,
+      });
+      if (!mountedRef.current || generation !== sessionGenerationRef.current) return;
+      hasLoadedMoreRef.current = true;
+      const incoming = Array.isArray(res.items) ? res.items : [];
+      setEvents((prev) => mergeAutomationEvents(prev, incoming));
+      setEventsNextCursor(res.next_cursor ?? null);
+    } catch (err: unknown) {
+      if (!mountedRef.current || generation !== sessionGenerationRef.current) return;
+      if (apiErrorStatus(err) === 401) {
+        clearPrivateAccountData("expired");
+        return;
+      }
+      setLoadMoreEventsError(describeProbeError(err, "/api/v1/automation/events"));
     } finally {
-      inFlightRef.current = false;
+      loadingMoreRef.current = false;
       if (mountedRef.current) {
-        setIsRefreshing(false);
+        setIsLoadingMoreEvents(false);
       }
     }
-  }, [clearPrivateAccountData]);
+  }, [clearPrivateAccountData, eventsNextCursor, sessionState]);
 
-  useDataRefresh(refreshAll, MISSION_CONTROL_POLL_MS);
+  useDataRefresh(refreshPeriodic, MISSION_CONTROL_POLL_MS);
 
   const handleStreamSnapshot = useCallback(() => {
     if (typeof document !== "undefined" && document.hidden) return;
-    void refreshAll();
-  }, [refreshAll]);
+    void refreshPeriodic();
+  }, [refreshPeriodic]);
 
   const wsConnected = useMarketStream(handleStreamSnapshot);
 
@@ -280,17 +449,22 @@ export function useMissionControl(): MissionControlState {
   useEffect(() => {
     const onOnline = () => {
       if (typeof document !== "undefined" && document.hidden) return;
-      void refreshAll();
+      void refreshPeriodic();
     };
     window.addEventListener("online", onOnline);
     return () => {
       window.removeEventListener("online", onOnline);
     };
-  }, [refreshAll]);
+  }, [refreshPeriodic]);
 
   const freshness = useMemo(
     () => evaluateMarketFreshness(markets, nowMs, marketsPhase),
     [markets, nowMs, marketsPhase],
+  );
+
+  const heartbeat = useMemo(
+    () => evaluateHeartbeatFreshness(automationStatus, nowMs),
+    [automationStatus, nowMs],
   );
 
   const posture = useMemo(
@@ -302,8 +476,21 @@ export function useMissionControl(): MissionControlState {
         readyPhase,
         ready,
         freshness,
+        automationPhase,
+        automationStatus,
+        heartbeat,
       }),
-    [isOnline, healthPhase, health, readyPhase, ready, freshness],
+    [
+      isOnline,
+      healthPhase,
+      health,
+      readyPhase,
+      ready,
+      freshness,
+      automationPhase,
+      automationStatus,
+      heartbeat,
+    ],
   );
 
   return {
@@ -329,7 +516,18 @@ export function useMissionControl(): MissionControlState {
     portfolioVerifiedAt,
     sessionState,
     accountSwitchedNotice,
+    automationPhase,
+    automationStatus,
+    automationError,
+    heartbeat,
+    eventsPhase,
+    events,
+    eventsNextCursor,
+    eventsError,
+    isLoadingMoreEvents,
+    loadMoreEventsError,
     posture,
-    refreshNow: refreshAll,
+    refreshNow,
+    loadMoreEvents,
   };
 }

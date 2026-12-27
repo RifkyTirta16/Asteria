@@ -21,7 +21,9 @@ export function MissionControlView() {
     mc.healthPhase === "error" ||
     mc.readyPhase === "error" ||
     mc.freshness.state === "error" ||
-    mc.freshness.state === "stale";
+    mc.freshness.state === "stale" ||
+    (mc.automationPhase === "ready" &&
+      (mc.heartbeat.isStale || mc.automationStatus?.state.toLowerCase() === "degraded"));
 
   return (
     <div className="min-h-screen flex flex-col bg-[#05070a] text-[#e6edf3]">
@@ -88,7 +90,9 @@ export function MissionControlView() {
                       ? "Kesiapan belum terverifikasi — pemeriksaan /readyz gagal."
                       : mc.marketsError
                         ? mc.marketsError
-                        : "Snapshot pasar melebihi ambang 90 detik (kedaluwarsa). Snapshot lama tidak membuktikan worker mati."}
+                        : mc.freshness.state === "stale"
+                          ? "Snapshot pasar melebihi ambang 90 detik (kedaluwarsa). Snapshot lama tidak membuktikan worker mati."
+                          : mc.posture.summary}
               </p>
             </div>
             <Button
@@ -126,14 +130,37 @@ export function MissionControlView() {
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-3 items-start">
           {/* Primary Operations & Telemetry Column (7 cols on xl) */}
           <div className="xl:col-span-7 space-y-3">
-            <BotControlPanel readyPhase={mc.readyPhase} readyOk={readyOk} freshness={mc.freshness} />
+            <BotControlPanel
+              readyPhase={mc.readyPhase}
+              readyOk={readyOk}
+              freshness={mc.freshness}
+              sessionState={mc.sessionState}
+              automationPhase={mc.automationPhase}
+              automationStatus={mc.automationStatus}
+              automationError={mc.automationError}
+              heartbeat={mc.heartbeat}
+              isRefreshing={mc.isRefreshing}
+              onRetry={mc.refreshNow}
+            />
             <SnapshotFreshnessPanel
               freshness={mc.freshness}
               error={mc.marketsError}
               isRefreshing={mc.isRefreshing}
               onRetry={mc.refreshNow}
             />
-            <ActivityPanel sessionState={mc.sessionState} />
+            <ActivityPanel
+              sessionState={mc.sessionState}
+              eventsPhase={mc.eventsPhase}
+              events={mc.events}
+              nextCursor={mc.eventsNextCursor}
+              eventsError={mc.eventsError}
+              isLoadingMore={mc.isLoadingMoreEvents}
+              loadMoreError={mc.loadMoreEventsError}
+              isRefreshing={mc.isRefreshing}
+              nowMs={mc.nowMs}
+              onRetry={mc.refreshNow}
+              onLoadMore={mc.loadMoreEvents}
+            />
           </div>
 
           {/* Account Performance & AI Budget Column (5 cols on xl) */}
@@ -148,7 +175,14 @@ export function MissionControlView() {
               isRefreshing={mc.isRefreshing}
               onRetry={mc.refreshNow}
             />
-            <AiBudgetPanel sessionState={mc.sessionState} />
+            <AiBudgetPanel
+              sessionState={mc.sessionState}
+              automationPhase={mc.automationPhase}
+              automationStatus={mc.automationStatus}
+              automationError={mc.automationError}
+              isRefreshing={mc.isRefreshing}
+              onRetry={mc.refreshNow}
+            />
           </div>
         </div>
       </main>
