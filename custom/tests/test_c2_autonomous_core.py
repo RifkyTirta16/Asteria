@@ -374,7 +374,7 @@ def test_c2_automation_api_contract_cursor_pagination_and_two_account_isolation(
                 "next_evaluation_at": None,
                 "last_decision": None,
                 "reason": "never_started",
-                "allowed_actions": [],
+                "allowed_actions": ["start"],
                 "ai_usage": None,
             }
 
