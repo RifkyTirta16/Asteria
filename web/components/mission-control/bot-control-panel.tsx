@@ -1,6 +1,7 @@
 "use client";
 
-import type { AutomationStatusResponse } from "@/lib/api";
+import { useState } from "react";
+import type { AutomationAction, AutomationStatusResponse } from "@/lib/api";
 import {
   DISABLED_BOT_COMMANDS_G1,
   formatAutomationReason,
@@ -17,7 +18,9 @@ import {
   type SessionAccessState,
 } from "@/lib/mission-control";
 import { Button } from "@/components/ui/button";
+import { EmergencyStopDialog } from "./emergency-stop-dialog";
 import { StatusBadge } from "./status-badge";
+import type { ActionFeedback, PendingAutomationAction } from "./use-mission-control";
 
 interface BotControlPanelProps {
   readyPhase: ProbePhase;
@@ -28,8 +31,19 @@ interface BotControlPanelProps {
   automationStatus: AutomationStatusResponse | null;
   automationError: string | null;
   heartbeat: HeartbeatFreshnessSummary;
+  openPositionsCount: number;
   isRefreshing: boolean;
+  actionBusy: boolean;
+  activeAction: AutomationAction | null;
+  pendingAction: PendingAutomationAction | null;
+  actionFeedback: ActionFeedback | null;
+  forbiddenActions: readonly AutomationAction[];
   onRetry: () => Promise<void>;
+  onExecuteAction: (
+    action: AutomationAction,
+    options?: { acknowledgeEmergencyStop?: boolean },
+  ) => Promise<boolean>;
+  onRetryPendingAction: () => Promise<boolean>;
 }
 
 function heartbeatTone(state: HeartbeatFreshnessSummary["state"]): BadgeTone {
@@ -47,11 +61,30 @@ export function BotControlPanel({
   automationStatus,
   automationError,
   heartbeat,
+  openPositionsCount,
   isRefreshing,
+  actionBusy,
+  activeAction,
+  pendingAction,
+  actionFeedback,
+  forbiddenActions,
   onRetry,
+  onExecuteAction,
+  onRetryPendingAction,
 }: BotControlPanelProps) {
+  const [emergencyDialogOpen, setEmergencyDialogOpen] = useState(false);
+  const [ackCheckedVersion, setAckCheckedVersion] = useState<number | null>(null);
+
   const isPrivateHidden = sessionState === "unauthenticated" || sessionState === "expired";
   const hasC2Status = !isPrivateHidden && automationPhase === "ready" && automationStatus !== null;
+  const serverSupportsControls = hasC2Status && automationStatus.allowed_actions.length > 0;
+  const requiresEmergencyAck =
+    hasC2Status &&
+    automationStatus.state.toLowerCase() === "stopped" &&
+    (automationStatus.reason || "").toLowerCase() === "emergency_stop" &&
+    automationStatus.allowed_actions.includes("start");
+  const emergencyAckChecked =
+    hasC2Status && ackCheckedVersion !== null && ackCheckedVersion === automationStatus.version;
 
   const dataFreshAnswer =
     freshness.state === "loading" || readyPhase === "loading"
@@ -92,10 +125,25 @@ export function BotControlPanel({
           ? lastDecisionInfo.detail
           : "Belum tersedia — riwayat keputusan otomatis akan aktif setelah integrasi C2.";
 
-  const allowedActionsText =
-    hasC2Status && automationStatus.allowed_actions.length > 0
-      ? automationStatus.allowed_actions.map((a) => a.replace(/_/g, " ").toUpperCase()).join(", ")
-      : null;
+  const allowedActionsText = serverSupportsControls
+    ? automationStatus.allowed_actions.map((a) => a.replace(/_/g, " ").toUpperCase()).join(", ")
+    : null;
+
+  const handleCommandClick = (action: AutomationAction) => {
+    if (actionBusy) return;
+    if (action === "emergency_stop") {
+      setEmergencyDialogOpen(true);
+      return;
+    }
+    void onExecuteAction(action, {
+      acknowledgeEmergencyStop: action === "start" && requiresEmergencyAck && emergencyAckChecked,
+    });
+  };
+
+  const handleConfirmEmergencyStop = async () => {
+    await onExecuteAction("emergency_stop");
+    setEmergencyDialogOpen(false);
+  };
 
   return (
     <section aria-labelledby="bot-panel-heading" className="terminal-panel" data-testid="panel-bot-controls">
@@ -259,63 +307,171 @@ export function BotControlPanel({
           </div>
         </div>
 
-        {/* Strictly Disabled Command Deck (G3/C3 pending) */}
+        {/* G3 Server-Confirmed Command Deck */}
         <div className="pt-2.5 border-t border-[#18202c] space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2 font-mono">
             <span className="text-[10px] font-bold uppercase tracking-wider text-[#9fb0c7]">
-              PERINTAH BOT (TERKUNCI HINGGA G3/C3)
+              {serverSupportsControls
+                ? "PERINTAH BOT (TERKONFIRMASI SERVER · IDEMPOTEN)"
+                : "PERINTAH BOT (TERKUNCI — TIDAK ADA TINDAKAN DIIZINKAN)"}
             </span>
             <span className="text-[10px] text-[#697991]">
-              {allowedActionsText
-                ? `Diizinkan server (pratinjau G3): ${allowedActionsText}`
-                : "Target kontrak: POST /api/v1/automation/actions (C3)"}
+              {allowedActionsText && automationStatus
+                ? `Diizinkan server (v${automationStatus.version}): ${allowedActionsText}`
+                : "Kontrak: POST /api/v1/automation/actions"}
             </span>
           </div>
 
+          {/* Explicit acknowledgement gate before restarting after emergency_stop */}
+          {requiresEmergencyAck && (
+            <label
+              data-testid="emergency-ack-box"
+              className="flex items-start gap-2.5 p-2.5 bg-amber-950/30 border border-amber-500/45 cursor-pointer"
+            >
+              <input
+                type="checkbox"
+                checked={emergencyAckChecked}
+                onChange={(e) => setAckCheckedVersion(e.target.checked ? automationStatus.version : null)}
+                disabled={actionBusy}
+                className="mt-0.5 h-3.5 w-3.5 accent-amber-500"
+              />
+              <span className="font-sans text-xs text-amber-100 leading-snug">
+                Saya telah memeriksa penyebab{" "}
+                <strong className="font-mono text-amber-300">emergency_stop</strong> dan menyetujui
+                pengaktifan ulang bot dalam mode paper-only.
+              </span>
+            </label>
+          )}
+
+          {/* Command Action Feedback (200 ok / 403 forbidden / 409 conflict / 5xx-timeout unknown) */}
+          {actionFeedback && (
+            <div
+              role={actionFeedback.tone === "ok" ? "status" : "alert"}
+              data-testid="action-feedback-banner"
+              className={[
+                "p-2.5 border space-y-2",
+                actionFeedback.tone === "ok"
+                  ? "bg-emerald-950/35 border-emerald-500/45 text-emerald-200"
+                  : actionFeedback.tone === "error"
+                    ? "bg-red-950/35 border-red-500/45 text-red-200"
+                    : "bg-amber-950/35 border-amber-500/50 text-amber-100",
+              ].join(" ")}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] font-bold uppercase tracking-wider">
+                <span>{actionFeedback.title}</span>
+                {actionFeedback.requestId && (
+                  <span className="text-[10px] opacity-80">REQ {actionFeedback.requestId}</span>
+                )}
+              </div>
+              <p className="font-sans text-xs leading-relaxed">{actionFeedback.detail}</p>
+              {(actionFeedback.canRetrySameId || actionFeedback.needsReload) && (
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  {actionFeedback.canRetrySameId && pendingAction && (
+                    <Button size="sm" onClick={() => void onRetryPendingAction()} disabled={actionBusy}>
+                      {actionBusy ? "MENGIRIM ULANG…" : "KIRIM ULANG (ID SAMA)"}
+                    </Button>
+                  )}
+                  {actionFeedback.needsReload && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void onRetry()}
+                      disabled={isRefreshing || actionBusy}
+                    >
+                      MUAT ULANG STATUS
+                    </Button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-            {DISABLED_BOT_COMMANDS_G1.map((cmd) => (
-              <button
-                key={cmd.id}
-                type="button"
-                disabled
-                aria-disabled="true"
-                aria-describedby="bot-commands-disabled-note"
-                title={cmd.detail}
-                className={[
-                  "w-full h-9 px-3 border border-dashed font-mono text-[11px] font-bold uppercase tracking-wider",
-                  "flex items-center justify-center gap-1.5 rounded-[2px] cursor-not-allowed opacity-55",
-                  cmd.intent === "danger"
-                    ? "bg-[#190c0f] border-red-500/45 text-red-300"
-                    : cmd.intent === "primary"
-                      ? "bg-[#1a150b] border-amber-500/45 text-amber-300"
-                      : "bg-[#0d121a] border-[#2b384d] text-[#9fb0c7]",
-                ].join(" ")}
-              >
-                <svg
-                  aria-hidden="true"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  className="h-3 w-3 shrink-0 opacity-80"
+            {DISABLED_BOT_COMMANDS_G1.map((cmd) => {
+              const isAllowed = hasC2Status && automationStatus.allowed_actions.includes(cmd.id);
+              const isForbidden = forbiddenActions.includes(cmd.id);
+              const blockedByAck = cmd.id === "start" && requiresEmergencyAck && !emergencyAckChecked;
+              const isEnabled = isAllowed && !isForbidden && !actionBusy && !blockedByAck;
+              const isSubmittingThis = actionBusy && activeAction === cmd.id;
+
+              return (
+                <button
+                  key={cmd.id}
+                  type="button"
+                  disabled={!isEnabled}
+                  aria-disabled={!isEnabled}
+                  aria-describedby="bot-commands-safety-note"
+                  title={
+                    isForbidden
+                      ? "Tindakan dinonaktifkan oleh respons server (HTTP 403)."
+                      : blockedByAck
+                        ? "Centang pengakuan emergency_stop terlebih dahulu sebelum menyalakan ulang."
+                        : cmd.detail
+                  }
+                  onClick={() => handleCommandClick(cmd.id)}
+                  className={[
+                    "w-full h-9 px-3 border font-mono text-[11px] font-bold uppercase tracking-wider",
+                    "flex items-center justify-center gap-1.5 rounded-[2px] transition-colors",
+                    "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400",
+                    isEnabled
+                      ? cmd.intent === "danger"
+                        ? "bg-red-950/70 border-red-500/70 text-red-200 hover:bg-red-900/80 hover:border-red-400 cursor-pointer"
+                        : cmd.intent === "primary"
+                          ? "bg-amber-500 border-amber-400 text-[#05070a] hover:bg-amber-400 cursor-pointer"
+                          : "bg-[#141c28] border-[#33445e] text-[#e6edf3] hover:bg-[#1b2636] hover:border-amber-500/60 cursor-pointer"
+                      : cmd.intent === "danger"
+                        ? "border-dashed bg-[#190c0f] border-red-500/40 text-red-300 cursor-not-allowed opacity-50"
+                        : cmd.intent === "primary"
+                          ? "border-dashed bg-[#1a150b] border-amber-500/40 text-amber-300 cursor-not-allowed opacity-50"
+                          : "border-dashed bg-[#0d121a] border-[#2b384d] text-[#9fb0c7] cursor-not-allowed opacity-50",
+                  ].join(" ")}
                 >
-                  <rect x="3" y="7" width="10" height="7" rx="1" stroke="currentColor" strokeWidth="1.4" />
-                  <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" stroke="currentColor" strokeWidth="1.4" />
-                </svg>
-                <span>{cmd.label}</span>
-              </button>
-            ))}
+                  {!isEnabled && (
+                    <svg
+                      aria-hidden="true"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      className="h-3 w-3 shrink-0 opacity-80"
+                    >
+                      <rect
+                        x="3"
+                        y="7"
+                        width="10"
+                        height="7"
+                        rx="1"
+                        stroke="currentColor"
+                        strokeWidth="1.4"
+                      />
+                      <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" stroke="currentColor" strokeWidth="1.4" />
+                    </svg>
+                  )}
+                  <span>{isSubmittingThis ? "MENGIRIM…" : cmd.label}</span>
+                </button>
+              );
+            })}
           </div>
 
           <p
-            id="bot-commands-disabled-note"
+            id="bot-commands-safety-note"
             className="p-2.5 bg-[#080c12] border border-[#1c2533] font-sans text-[11px] text-[#8b9bb4] leading-relaxed"
           >
-            Seluruh perintah bot dinonaktifkan hingga tahap G3/C3 (idempotensi{" "}
-            <code className="font-mono text-[10px] text-cyan-300">request_id</code>, penguncian versi, dan
-            konfirmasi server). Tombol ini tidak memanggil endpoint mutasi dan tidak menggunakan reset akun
-            atau kill-switch portofolio sebagai pengganti.
+            Status baru hanya ditampilkan setelah konfirmasi server dengan{" "}
+            <code className="font-mono text-[10px] text-cyan-300">request_id</code> idempoten dan{" "}
+            <code className="font-mono text-[10px] text-cyan-300">expected_version</code>. Tombol
+            dinonaktifkan saat permintaan berlangsung atau tidak tercantum di{" "}
+            <code className="font-mono text-[10px] text-cyan-300">allowed_actions</code>, dan tidak pernah
+            menggunakan reset akun atau kill-switch portofolio.
           </p>
         </div>
       </div>
+
+      <EmergencyStopDialog
+        open={emergencyDialogOpen}
+        openPositionsCount={openPositionsCount}
+        busy={actionBusy}
+        onCancel={() => setEmergencyDialogOpen(false)}
+        onConfirm={handleConfirmEmergencyStop}
+      />
     </section>
   );
 }

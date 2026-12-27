@@ -63,6 +63,23 @@ export interface AutomationEventsResponse {
   next_cursor: string | null;
 }
 
+export interface AutomationActionRequest {
+  action: AutomationAction;
+  request_id: string;
+  expected_version: number;
+  acknowledge_emergency_stop?: boolean;
+  mode?: AutomationMode;
+}
+
+export const AUTOMATION_ACTION_TIMEOUT_MS = 12_000;
+
+export function createAutomationRequestId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `mc-${crypto.randomUUID()}`;
+  }
+  return `mc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export async function apiAutomationStatus(): Promise<AutomationStatusResponse> {
   return apiRequest<AutomationStatusResponse>("/api/v1/automation/status");
 }
@@ -77,4 +94,22 @@ export async function apiAutomationEvents(
     query.set("cursor", params.cursor);
   }
   return apiRequest<AutomationEventsResponse>(`/api/v1/automation/events?${query.toString()}`);
+}
+
+export async function apiAutomationAction(
+  req: AutomationActionRequest,
+  options: { timeoutMs?: number } = {},
+): Promise<AutomationStatusResponse> {
+  const timeoutMs = options.timeoutMs ?? AUTOMATION_ACTION_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await apiRequest<AutomationStatusResponse>("/api/v1/automation/actions", {
+      method: "POST",
+      body: req,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 }

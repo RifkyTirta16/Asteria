@@ -573,14 +573,13 @@ test("G2 contract: renders active C2 status, deduplicated cursor-paginated timel
   await expect(botPanel.getByText("OBSERVE (PAPER)")).toBeVisible();
   await expect(botPanel.getByText("btc_1h_regime · v2.1 · BTC · 1h")).toBeVisible();
   await expect(botPanel.getByText("ID: dec-9001")).toBeVisible();
-  await expect(botPanel.getByText("Diizinkan server (pratinjau G3): PAUSE, EMERGENCY STOP")).toBeVisible();
+  await expect(botPanel.getByText("Diizinkan server (v4): PAUSE, EMERGENCY STOP")).toBeVisible();
 
-  // Even with allowed_actions present, ALL bot command buttons MUST remain disabled in G2
-  for (const label of ["START BOT", "PAUSE BOT", "RESUME BOT", "EMERGENCY STOP"]) {
-    const button = botPanel.getByRole("button", { name: label, exact: true });
-    await expect(button).toBeDisabled();
-    await expect(button).toHaveAttribute("aria-disabled", "true");
-  }
+  // Only server-permitted actions (PAUSE, EMERGENCY STOP) are enabled; START & RESUME stay disabled
+  await expect(botPanel.getByRole("button", { name: "START BOT", exact: true })).toBeDisabled();
+  await expect(botPanel.getByRole("button", { name: "RESUME BOT", exact: true })).toBeDisabled();
+  await expect(botPanel.getByRole("button", { name: "PAUSE BOT", exact: true })).toBeEnabled();
+  await expect(botPanel.getByRole("button", { name: "EMERGENCY STOP", exact: true })).toBeEnabled();
 
   // Timeline deduplicates page 1 and sorts newest first (ev-103 before ev-102)
   const eventItems = page.getByTestId("automation-event-item");
@@ -1129,4 +1128,278 @@ test("regression: existing core routes render cleanly with Mission Control navig
     await expect(page.getByRole("link", { name: "MISSION CONTROL", exact: true })).toBeVisible();
   }
   expect(errors).toEqual([]);
+});
+
+test("G3 commands: server-confirmed transitions, double-click guard, Emergency Stop modal, and restart acknowledgement", async ({
+  page,
+}) => {
+  const nowMs = Date.now();
+  const actionPayloads: Array<Record<string, unknown>> = [];
+  const { state, requests, errors } = await setupMissionControlFixtures(page, {
+    automationStatusHttp: 200,
+    automationStatusBody: makeAutomationStatus(nowMs, {
+      state: "stopped",
+      mode: "observe",
+      version: 1,
+      heartbeat_at: null,
+      strategy: null,
+      next_evaluation_at: null,
+      last_decision: null,
+      reason: "never_started",
+      allowed_actions: ["start"],
+      ai_usage: null,
+    }),
+    automationEventsPages: {
+      "": { status: 200, body: { items: [], next_cursor: null } },
+    },
+  });
+
+  await page.route("**/api/v1/automation/actions", async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    actionPayloads.push(body);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    if (body.action === "start" && body.expected_version === 1) {
+      const next = makeAutomationStatus(Date.now(), {
+        state: "running",
+        mode: "observe",
+        version: 2,
+        reason: "running",
+        allowed_actions: ["pause", "emergency_stop"],
+      });
+      state.automationStatusBody = next;
+      return route.fulfill({ status: 200, json: next });
+    }
+    if (body.action === "emergency_stop" && body.expected_version === 2) {
+      const next = makeAutomationStatus(Date.now(), {
+        state: "stopped",
+        mode: "observe",
+        version: 3,
+        reason: "emergency_stop",
+        allowed_actions: ["start"],
+      });
+      state.automationStatusBody = next;
+      return route.fulfill({ status: 200, json: next });
+    }
+    if (body.action === "start" && body.expected_version === 3 && body.acknowledge_emergency_stop === true) {
+      const next = makeAutomationStatus(Date.now(), {
+        state: "running",
+        mode: "observe",
+        version: 4,
+        reason: "running",
+        allowed_actions: ["pause", "emergency_stop"],
+      });
+      state.automationStatusBody = next;
+      return route.fulfill({ status: 200, json: next });
+    }
+    return route.fulfill({ status: 403, json: { detail: "Unexpected action" } });
+  });
+
+  await page.goto("/mission-control");
+  const botPanel = page.getByTestId("panel-bot-controls");
+  const startBtn = botPanel.getByRole("button", { name: "START BOT", exact: true });
+  await expect(startBtn).toBeEnabled();
+  await expect(botPanel.getByRole("button", { name: "PAUSE BOT", exact: true })).toBeDisabled();
+
+  // Rapid double-click sends strictly ONE POST and keeps state STOPPED until server confirms
+  await startBtn.click();
+  await expect(botPanel.getByText("STATE: STOPPED", { exact: true })).toBeVisible();
+  await startBtn.click({ force: true });
+
+  await expect(botPanel.getByText("STATE: RUNNING", { exact: true })).toBeVisible();
+  await expect(botPanel.getByText("RUNNING · v2")).toBeVisible();
+  await expect(page.getByTestId("action-feedback-banner")).toContainText(
+    "PERINTAH START DIKONFIRMASI SERVER",
+  );
+  expect(actionPayloads).toHaveLength(1);
+
+  // Emergency Stop opens confirmation dialog explaining impact on open positions; cancel sends zero POST
+  await botPanel.getByRole("button", { name: "EMERGENCY STOP", exact: true }).click();
+  const dialog = page.getByTestId("emergency-stop-dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("Posisi terbuka TIDAK dilikuidasi atau ditutup otomatis");
+  await dialog.getByRole("button", { name: "BATALKAN" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(actionPayloads).toHaveLength(1);
+
+  // Confirm Emergency Stop -> state becomes STOPPED (v3) with restart acknowledgement gate
+  await botPanel.getByRole("button", { name: "EMERGENCY STOP", exact: true }).click();
+  await page
+    .getByTestId("emergency-stop-dialog")
+    .getByRole("button", { name: "KONFIRMASI EMERGENCY STOP" })
+    .click();
+  await expect(botPanel.getByText("STATE: STOPPED", { exact: true })).toBeVisible();
+  await expect(botPanel.getByText("STOPPED · v3")).toBeVisible();
+  await expect(page.getByTestId("emergency-ack-box")).toBeVisible();
+
+  // START BOT stays disabled until explicit emergency_stop acknowledgement is checked
+  const startAfterStop = botPanel.getByRole("button", { name: "START BOT", exact: true });
+  await expect(startAfterStop).toBeDisabled();
+  await page.getByTestId("emergency-ack-box").locator("input[type='checkbox']").check();
+  await expect(startAfterStop).toBeEnabled();
+  await startAfterStop.click();
+  await expect(botPanel.getByText("STATE: RUNNING", { exact: true })).toBeVisible();
+  await expect(botPanel.getByText("RUNNING · v4")).toBeVisible();
+  expect(actionPayloads[2].acknowledge_emergency_stop).toBe(true);
+
+  // Never uses portfolio reset or kill-switch endpoints
+  expect(
+    requests.filter((r) => r.path.includes("/portfolio/reset") || r.path.includes("/portfolio/kill-switch")),
+  ).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("G3 error handling: 5xx retries with exact same request_id, 403 disables action, and 401 wipes private data", async ({
+  page,
+}) => {
+  const nowMs = Date.now();
+  const actionPayloads: Array<Record<string, unknown>> = [];
+  let mode: "fail_503" | "ok_start" | "forbid_pause" | "unauth_estop" = "fail_503";
+
+  const { state, errors } = await setupMissionControlFixtures(page, {
+    automationStatusHttp: 200,
+    automationStatusBody: makeAutomationStatus(nowMs, {
+      state: "stopped",
+      version: 1,
+      reason: "never_started",
+      allowed_actions: ["start"],
+    }),
+    automationEventsPages: {
+      "": { status: 200, body: { items: [], next_cursor: null } },
+    },
+  });
+
+  await page.route("**/api/v1/automation/actions", (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    actionPayloads.push(body);
+    if (mode === "fail_503") {
+      return route.fulfill({ status: 503, json: { detail: "Gateway timeout" } });
+    }
+    if (mode === "ok_start") {
+      const next = makeAutomationStatus(Date.now(), {
+        state: "running",
+        version: 2,
+        reason: "running",
+        allowed_actions: ["pause", "emergency_stop"],
+      });
+      state.automationStatusBody = next;
+      return route.fulfill({ status: 200, json: next });
+    }
+    if (mode === "forbid_pause") {
+      return route.fulfill({ status: 403, json: { detail: "Pause forbidden by policy" } });
+    }
+    return route.fulfill({ status: 401, json: { detail: "Session expired" } });
+  });
+
+  await page.goto("/mission-control");
+  const botPanel = page.getByTestId("panel-bot-controls");
+
+  // 1. 503 unknown outcome -> retry sends the EXACT same request_id
+  await botPanel.getByRole("button", { name: "START BOT", exact: true }).click();
+  const feedback = page.getByTestId("action-feedback-banner");
+  await expect(feedback).toContainText("HASIL BELUM DIKETAHUI");
+  await expect(botPanel.getByText("STATE: STOPPED", { exact: true })).toBeVisible();
+
+  mode = "ok_start";
+  await feedback.getByRole("button", { name: "KIRIM ULANG (ID SAMA)" }).click();
+  await expect(botPanel.getByText("STATE: RUNNING", { exact: true })).toBeVisible();
+  expect(actionPayloads).toHaveLength(2);
+  expect(actionPayloads[1].request_id).toBe(actionPayloads[0].request_id);
+  expect(actionPayloads[1].expected_version).toBe(1);
+
+  // 2. 403 Forbidden -> disables the rejected action button
+  mode = "forbid_pause";
+  const pauseBtn = botPanel.getByRole("button", { name: "PAUSE BOT", exact: true });
+  await pauseBtn.click();
+  await expect(feedback).toContainText("HTTP 403");
+  await expect(pauseBtn).toBeDisabled();
+
+  // 3. 401 Unauthorized -> wipes ALL private portfolio + automation data immediately
+  mode = "unauth_estop";
+  state.refreshStatus = 401;
+  state.portfolioStatus = 401;
+  await botPanel.getByRole("button", { name: "EMERGENCY STOP", exact: true }).click();
+  await page
+    .getByTestId("emergency-stop-dialog")
+    .getByRole("button", { name: "KONFIRMASI EMERGENCY STOP" })
+    .click();
+  await expect(page.getByTestId("session-expired-notice")).toBeVisible();
+  await expect(page.getByTestId("panel-performance").getByText("$10,425.50")).toHaveCount(0);
+  await expect(botPanel.getByText("STATE: RUNNING")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("G3 two-tab version conflict (409) prompts status reload and syncs cleanly", async ({ context }) => {
+  const nowMs = Date.now();
+  let sharedStatus = makeAutomationStatus(nowMs, {
+    state: "stopped",
+    version: 1,
+    reason: "never_started",
+    allowed_actions: ["start"],
+  });
+
+  async function wireTab(tab: Page) {
+    const fixtures = await setupMissionControlFixtures(tab, {
+      automationStatusHttp: 200,
+      automationStatusBody: sharedStatus,
+      automationEventsPages: {
+        "": { status: 200, body: { items: [], next_cursor: null } },
+      },
+    });
+    await tab.route("**/api/v1/automation/status", (route) =>
+      route.fulfill({ status: 200, json: sharedStatus }),
+    );
+    await tab.route("**/api/v1/automation/actions", (route) => {
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      if (body.expected_version !== sharedStatus.version) {
+        return route.fulfill({
+          status: 409,
+          json: {
+            detail: `Version conflict: expected ${String(body.expected_version)}, server is ${sharedStatus.version}`,
+          },
+        });
+      }
+      sharedStatus = makeAutomationStatus(Date.now(), {
+        state: "running",
+        version: sharedStatus.version + 1,
+        reason: "running",
+        allowed_actions: ["pause", "emergency_stop"],
+      });
+      return route.fulfill({ status: 200, json: sharedStatus });
+    });
+    return fixtures;
+  }
+
+  const tab1 = await context.newPage();
+  const tab2 = await context.newPage();
+  const f1 = await wireTab(tab1);
+  const f2 = await wireTab(tab2);
+
+  await tab1.goto("/mission-control");
+  await tab2.goto("/mission-control");
+  await expect(tab1.getByTestId("panel-bot-controls").getByText("STOPPED · v1")).toBeVisible();
+  await expect(tab2.getByTestId("panel-bot-controls").getByText("STOPPED · v1")).toBeVisible();
+
+  // Tab 1 starts bot (v1 -> v2)
+  await tab1
+    .getByTestId("panel-bot-controls")
+    .getByRole("button", { name: "START BOT", exact: true })
+    .click();
+  await expect(tab1.getByTestId("panel-bot-controls").getByText("RUNNING · v2")).toBeVisible();
+
+  // Tab 2 still at stale v1 clicks START BOT -> 409 Conflict -> clicks MUAT ULANG STATUS -> syncs to v2
+  await tab2
+    .getByTestId("panel-bot-controls")
+    .getByRole("button", { name: "START BOT", exact: true })
+    .click();
+  const conflictBanner = tab2.getByTestId("action-feedback-banner");
+  await expect(conflictBanner).toContainText("HTTP 409");
+  await expect(tab2.getByTestId("panel-bot-controls").getByText("STOPPED · v1")).toBeVisible();
+
+  await conflictBanner.getByRole("button", { name: "MUAT ULANG STATUS" }).click();
+  await expect(tab2.getByTestId("panel-bot-controls").getByText("RUNNING · v2")).toBeVisible();
+  expect(f1.errors).toEqual([]);
+  expect(f2.errors).toEqual([]);
+  await tab1.close();
+  await tab2.close();
 });

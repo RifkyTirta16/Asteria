@@ -139,8 +139,16 @@ export function MissionControlView() {
               automationStatus={mc.automationStatus}
               automationError={mc.automationError}
               heartbeat={mc.heartbeat}
+              openPositionsCount={mc.portfolio?.positions?.length ?? 0}
               isRefreshing={mc.isRefreshing}
+              actionBusy={mc.actionBusy}
+              activeAction={mc.activeAction}
+              pendingAction={mc.pendingAction}
+              actionFeedback={mc.actionFeedback}
+              forbiddenActions={mc.forbiddenActions}
               onRetry={mc.refreshNow}
+              onExecuteAction={mc.executeAction}
+              onRetryPendingAction={mc.retryPendingAction}
             />
             <SnapshotFreshnessPanel
               freshness={mc.freshness}

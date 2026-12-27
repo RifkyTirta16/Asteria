@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
+  apiAutomationAction,
   apiAutomationEvents,
   apiAutomationStatus,
   apiErrorDetail,
@@ -10,7 +11,10 @@ import {
   apiMarketsLatest,
   apiPortfolio,
   apiReady,
+  createAutomationRequestId,
+  type AutomationAction,
   type AutomationEventItem,
+  type AutomationMode,
   type AutomationStatusResponse,
   type HealthResponse,
   type MarketQuote,
@@ -85,6 +89,27 @@ function isUnsupportedC2Status(status: number | undefined): boolean {
   return status === 404 || status === 501;
 }
 
+function isAbortOrTimeout(err: unknown): boolean {
+  return err instanceof Error && (err.name === "AbortError" || err.name === "TimeoutError");
+}
+
+export interface PendingAutomationAction {
+  action: AutomationAction;
+  requestId: string;
+  expectedVersion: number;
+  acknowledgeEmergencyStop: boolean;
+  mode?: AutomationMode;
+}
+
+export interface ActionFeedback {
+  tone: "ok" | "degraded" | "error";
+  title: string;
+  detail: string;
+  requestId?: string;
+  canRetrySameId?: boolean;
+  needsReload?: boolean;
+}
+
 export interface MissionControlState {
   isOnline: boolean;
   isTabHidden: boolean;
@@ -118,9 +143,19 @@ export interface MissionControlState {
   eventsError: string | null;
   isLoadingMoreEvents: boolean;
   loadMoreEventsError: string | null;
+  actionBusy: boolean;
+  activeAction: AutomationAction | null;
+  pendingAction: PendingAutomationAction | null;
+  actionFeedback: ActionFeedback | null;
+  forbiddenActions: readonly AutomationAction[];
   posture: OverallPosture;
   refreshNow: () => Promise<void>;
   loadMoreEvents: () => Promise<void>;
+  executeAction: (
+    action: AutomationAction,
+    options?: { acknowledgeEmergencyStop?: boolean; mode?: AutomationMode },
+  ) => Promise<boolean>;
+  retryPendingAction: () => Promise<boolean>;
 }
 
 export function useMissionControl(): MissionControlState {
@@ -162,8 +197,15 @@ export function useMissionControl(): MissionControlState {
   const [isLoadingMoreEvents, setIsLoadingMoreEvents] = useState(false);
   const [loadMoreEventsError, setLoadMoreEventsError] = useState<string | null>(null);
 
+  const [actionBusy, setActionBusy] = useState(false);
+  const [activeAction, setActiveAction] = useState<AutomationAction | null>(null);
+  const [pendingAction, setPendingAction] = useState<PendingAutomationAction | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<ActionFeedback | null>(null);
+  const [forbiddenActions, setForbiddenActions] = useState<AutomationAction[]>([]);
+
   const inFlightRef = useRef(false);
   const loadingMoreRef = useRef(false);
+  const actionInFlightRef = useRef(false);
   const mountedRef = useRef(true);
   const hadAuthSessionRef = useRef(false);
   const activeUserIdRef = useRef<number | null>(null);
@@ -171,6 +213,7 @@ export function useMissionControl(): MissionControlState {
   const c2UnavailableRef = useRef(false);
   const hasLoadedMoreRef = useRef(false);
   const automationLoadedOnceRef = useRef(false);
+  const lastStatusVersionRef = useRef<number | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -182,6 +225,7 @@ export function useMissionControl(): MissionControlState {
   const clearAutomationData = useCallback((nextPhase: AutomationPhase) => {
     hasLoadedMoreRef.current = false;
     automationLoadedOnceRef.current = false;
+    lastStatusVersionRef.current = null;
     setAutomationStatus(null);
     setAutomationError(null);
     setAutomationPhase(nextPhase);
@@ -191,6 +235,12 @@ export function useMissionControl(): MissionControlState {
     setEventsPhase(nextPhase);
     setLoadMoreEventsError(null);
     setIsLoadingMoreEvents(false);
+    setPendingAction(null);
+    setActionFeedback(null);
+    setForbiddenActions([]);
+    setActiveAction(null);
+    setActionBusy(false);
+    actionInFlightRef.current = false;
   }, []);
 
   const clearPrivateAccountData = useCallback(
@@ -328,7 +378,7 @@ export function useMissionControl(): MissionControlState {
           }
         }
 
-        // 5. G2 Automation contract endpoints (strictly session-gated, auto-latched on 404/501)
+        // 5. G2/G3 Automation contract endpoints (strictly session-gated, auto-latched on 404/501)
         if (!authenticatedUserReady) return;
         if (c2UnavailableRef.current && !forceC2Probe && !accountSwitched) return;
 
@@ -359,7 +409,16 @@ export function useMissionControl(): MissionControlState {
         // Handle GET /api/v1/automation/status
         if (autoStatusRes.status === "fulfilled") {
           c2UnavailableRef.current = false;
-          setAutomationStatus(autoStatusRes.value);
+          const nextStatus = autoStatusRes.value;
+          if (lastStatusVersionRef.current !== null && lastStatusVersionRef.current !== nextStatus.version) {
+            setForbiddenActions([]);
+            setPendingAction(null);
+            setActionFeedback((prev) => (prev?.needsReload ? null : prev));
+          } else if (forceC2Probe) {
+            setActionFeedback((prev) => (prev?.needsReload ? null : prev));
+          }
+          lastStatusVersionRef.current = nextStatus.version;
+          setAutomationStatus(nextStatus);
           setAutomationError(null);
           setAutomationPhase("ready");
         } else if (isUnsupportedC2Status(statusErrCode)) {
@@ -404,6 +463,159 @@ export function useMissionControl(): MissionControlState {
 
   const refreshPeriodic = useCallback(() => runRefresh(false), [runRefresh]);
   const refreshNow = useCallback(() => runRefresh(true), [runRefresh]);
+
+  const submitCommand = useCallback(
+    async (cmd: PendingAutomationAction): Promise<boolean> => {
+      if (actionInFlightRef.current || sessionState !== "authenticated") return false;
+      actionInFlightRef.current = true;
+      setActionBusy(true);
+      setActiveAction(cmd.action);
+      setPendingAction(cmd);
+      setActionFeedback(null);
+
+      const generation = sessionGenerationRef.current;
+      try {
+        const confirmed = await apiAutomationAction({
+          action: cmd.action,
+          request_id: cmd.requestId,
+          expected_version: cmd.expectedVersion,
+          acknowledge_emergency_stop: cmd.acknowledgeEmergencyStop || undefined,
+          mode: cmd.mode,
+        });
+
+        if (!mountedRef.current || generation !== sessionGenerationRef.current) return false;
+
+        // Only display new status AFTER server confirmation
+        lastStatusVersionRef.current = confirmed.version;
+        setAutomationStatus(confirmed);
+        setAutomationError(null);
+        setAutomationPhase("ready");
+        setPendingAction(null);
+        setForbiddenActions([]);
+        setActionFeedback({
+          tone: "ok",
+          title: `PERINTAH ${cmd.action.replace(/_/g, " ").toUpperCase()} DIKONFIRMASI SERVER`,
+          detail: `State server kini ${confirmed.state.toUpperCase()} (v${confirmed.version}, mode ${confirmed.mode.toUpperCase()}).`,
+          requestId: cmd.requestId,
+        });
+
+        // Refresh timeline events cleanly to reflect the confirmed state transition
+        try {
+          const evRes = await apiAutomationEvents({ limit: AUTOMATION_EVENTS_PAGE_LIMIT });
+          if (mountedRef.current && generation === sessionGenerationRef.current) {
+            const incoming = Array.isArray(evRes.items) ? evRes.items : [];
+            if (hasLoadedMoreRef.current) {
+              setEvents((prev) => mergeAutomationEvents(prev, incoming));
+            } else {
+              setEvents(mergeAutomationEvents([], incoming));
+              setEventsNextCursor(evRes.next_cursor ?? null);
+            }
+            setEventsPhase("ready");
+            setEventsError(null);
+          }
+        } catch {
+          // Non-fatal: timeline will update on next refresh without erasing confirmed status
+        }
+        return true;
+      } catch (err: unknown) {
+        if (!mountedRef.current || generation !== sessionGenerationRef.current) return false;
+
+        const status = apiErrorStatus(err);
+        const detail = apiErrorDetail(err);
+
+        if (status === 401) {
+          clearPrivateAccountData("expired");
+          return false;
+        }
+
+        if (status === 403) {
+          setPendingAction(null);
+          setForbiddenActions((prev) => (prev.includes(cmd.action) ? prev : [...prev, cmd.action]));
+          setActionFeedback({
+            tone: "error",
+            title: `TINDAKAN ${cmd.action.replace(/_/g, " ").toUpperCase()} DINONAKTIFKAN SERVER (HTTP 403)`,
+            detail:
+              detail ||
+              "Server menolak izin transisi untuk tindakan ini. Tindakan dinonaktifkan hingga status berubah.",
+            requestId: cmd.requestId,
+          });
+          return false;
+        }
+
+        if (status === 409) {
+          setPendingAction(null);
+          setActionFeedback({
+            tone: "degraded",
+            title: "KONFLIK VERSI STATUS BOT (HTTP 409)",
+            detail:
+              detail ||
+              "Versi status bot di server sudah berubah (kemungkinan dari tab atau sesi lain). Muat ulang status sebelum mengulang perintah.",
+            requestId: cmd.requestId,
+            needsReload: true,
+          });
+          return false;
+        }
+
+        // 5xx, timeout, or network interruption: outcome UNKNOWN -> preserve exact request_id for idempotent retry
+        const isTimeout = isAbortOrTimeout(err);
+        setActionFeedback({
+          tone: "degraded",
+          title: "HASIL BELUM DIKETAHUI — PERIKSA ATAU KIRIM ULANG DENGAN ID SAMA",
+          detail: isTimeout
+            ? `Permintaan ${cmd.action.toUpperCase()} timeout sebelum konfirmasi server tiba. Kirim ulang dengan request_id yang sama (${cmd.requestId}) agar aman dari duplikasi.`
+            : `Koneksi terputus atau server mengembalikan kesalahan (${status ?? "jaringan"}${detail ? `: ${detail}` : ""}). Status eksekusi belum diketahui; kirim ulang dengan request_id yang sama atau muat ulang status.`,
+          requestId: cmd.requestId,
+          canRetrySameId: true,
+          needsReload: true,
+        });
+        return false;
+      } finally {
+        actionInFlightRef.current = false;
+        if (mountedRef.current) {
+          setActionBusy(false);
+          setActiveAction(null);
+        }
+      }
+    },
+    [clearPrivateAccountData, sessionState],
+  );
+
+  const executeAction = useCallback(
+    async (
+      action: AutomationAction,
+      options: { acknowledgeEmergencyStop?: boolean; mode?: AutomationMode } = {},
+    ): Promise<boolean> => {
+      if (
+        actionInFlightRef.current ||
+        sessionState !== "authenticated" ||
+        automationPhase !== "ready" ||
+        !automationStatus
+      ) {
+        return false;
+      }
+      if (!automationStatus.allowed_actions.includes(action)) {
+        return false;
+      }
+      if (forbiddenActions.includes(action)) {
+        return false;
+      }
+
+      const cmd: PendingAutomationAction = {
+        action,
+        requestId: createAutomationRequestId(),
+        expectedVersion: automationStatus.version,
+        acknowledgeEmergencyStop: Boolean(options.acknowledgeEmergencyStop),
+        mode: options.mode,
+      };
+      return submitCommand(cmd);
+    },
+    [automationPhase, automationStatus, forbiddenActions, sessionState, submitCommand],
+  );
+
+  const retryPendingAction = useCallback(async (): Promise<boolean> => {
+    if (!pendingAction) return false;
+    return submitCommand(pendingAction);
+  }, [pendingAction, submitCommand]);
 
   const loadMoreEvents = useCallback(async () => {
     if (loadingMoreRef.current || !eventsNextCursor || sessionState !== "authenticated") return;
@@ -526,8 +738,15 @@ export function useMissionControl(): MissionControlState {
     eventsError,
     isLoadingMoreEvents,
     loadMoreEventsError,
+    actionBusy,
+    activeAction,
+    pendingAction,
+    actionFeedback,
+    forbiddenActions,
     posture,
     refreshNow,
     loadMoreEvents,
+    executeAction,
+    retryPendingAction,
   };
 }
