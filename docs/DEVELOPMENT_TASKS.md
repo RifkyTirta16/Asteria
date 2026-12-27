@@ -9,7 +9,7 @@ Rencana per 27 Desember 2026. Dokumentasi siap. Belum ada pekerjaan implementasi
 | ID | Penanggung jawab | Status | Hasil dan bukti yang diminta |
 | --- | --- | --- | --- |
 | C1 | Codex | Planned | Tambah tes [risiko](RISK_MANAGEMENT.md) sebelum mengubah mesin. Catat perbedaan CLI dan web, perbaiki kasus yang terkonfirmasi, jalankan regresi. |
-| G1 | Gemini | Planned | Buat halaman /mission-control, navigasi, status API dan kesiapan DB. Tampilkan kondisi kosong untuk bot. Uji layar ponsel, desktop dan kegagalan jaringan. |
+| G1 | Gemini | Completed | Branch `tirta/mission-control` (2026-12-27, base `febc9d6`). Halaman `/mission-control`, tautan navigasi, telemetri `/healthz`, `/readyz`, `/api/v1/markets/latest`, `/api/v1/portfolio`, panel bot nonaktif, aktivitas, performa, anggaran AI, dan jeda polling saat tab tersembunyi selesai. Bukti: `typecheck`, `lint`, `format:check`, `build` (18/18 rute), Playwright 10/10 lulus (`mission-control.spec.ts` 8/8 + regresi `terminal-offline.spec.ts` 2/2), verifikasi proxy lokal `/healthz` & `/readyz` HTTP 200. |
 | C2 | Codex | Planned | Setelah C1, buat migrasi, worker observasi dan API status per akun. Buktikan pemulihan dan isolasi dua akun. |
 | G2 | Gemini | Planned | Setelah G1, gunakan tipe kontrak untuk timeline, biaya dan status kedaluwarsa. Uji fixture di Playwright. Hubungkan API saat C2 tersedia. |
 | C3 | Codex | Planned | Setelah C2, uji idempotensi, penguncian, kontrol dan order simulasi pada database sementara. Pertahankan default nonaktif. |
