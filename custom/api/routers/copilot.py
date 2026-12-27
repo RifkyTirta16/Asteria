@@ -15,6 +15,7 @@ from custom.api.services.accounts import (
     MAX_DRIFT_BPS,
     SLIPPAGE_BPS,
     TAKER_FEE_BPS,
+    compute_domain_isolated_equity,
     ensure_utc,
     orm_positions_to_domain,
     repo_create_audit,
@@ -102,9 +103,7 @@ async def copilot_prepare(
         atr_value=atr,
         thesis=f"1-Click Paper Copilot {req.side} {sym}",
     )
-    equity_usd = float(account.cash_balance) + sum(
-        p.margin_used_usd + p.unrealized_pnl_usd for p in domain_positions
-    )
+    equity_usd = compute_domain_isolated_equity(float(account.cash_balance), domain_positions)
     decision = RiskGate(risk_cfg).evaluate(
         proposal=proposal,
         equity_usd=max(1.0, equity_usd),
@@ -222,9 +221,7 @@ async def copilot_confirm(
     orm_positions = await port_repo.list_positions(current_user.id)
     domain_positions = orm_positions_to_domain(orm_positions, {existing.symbol: current_mark})
     risk_cfg = risk_config_from_account(account.risk_config_json)
-    equity_usd = float(account.cash_balance) + sum(
-        p.margin_used_usd + p.unrealized_pnl_usd for p in domain_positions
-    )
+    equity_usd = compute_domain_isolated_equity(float(account.cash_balance), domain_positions)
 
     if account.kill_switch_active:
         raise HTTPException(
@@ -257,6 +254,17 @@ async def copilot_confirm(
             detail="RiskGate rejected at confirm: " + "; ".join(decision.rejection_reasons),
         )
 
+    # Atomically claim the pending ticket BEFORE mutating account cash/positions so
+    # double-confirmations yield at most one balance mutation.
+    ticket = await copilot_repo.confirm_ticket(req.ticket_id, account.id, req.confirm_token)
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ticket already claimed or invalid")
+    if ticket.status == "EXPIRED":
+        await session.commit()
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail="Ticket expired")
+    if ticket.status != "CONFIRMED_PAPER":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Ticket confirmation failed")
+
     entry_fee = decision.notional_usd * (TAKER_FEE_BPS / 10_000.0)
     try:
         position = await port_repo.open_position(
@@ -272,11 +280,8 @@ async def copilot_confirm(
             entry_fee_usd=entry_fee,
         )
     except ValueError as exc:
+        await session.rollback()
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
-
-    ticket = await copilot_repo.confirm_ticket(req.ticket_id, account.id, req.confirm_token)
-    if ticket is None or ticket.status != "CONFIRMED_PAPER":
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Ticket confirmation failed")
 
     await repo_create_audit(
         session,

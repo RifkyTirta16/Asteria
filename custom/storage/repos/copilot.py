@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, select, update
 
 from custom.storage.models import CopilotTicket, DebateRun, PaperAccount
 from custom.storage.repos.base import RepositoryBase, _token_hex, _utc_now
@@ -47,22 +47,47 @@ class CopilotRepository(RepositoryBase):
     async def confirm_ticket(
         self, ticket_id: str, account_id: int, confirm_token: str
     ) -> Optional[CopilotTicket]:
+        """Atomically claim a pending ticket so concurrent confirmations yield at most one winner."""
         ticket = await self.get_ticket(ticket_id, account_id)
-        if ticket is None:
+        if ticket is None or ticket.confirm_token != confirm_token:
             return None
         if ticket.status != "PENDING_CONFIRMATION":
-            return ticket
-        if ticket.confirm_token != confirm_token:
             return None
+
+        now = _utc_now()
         expires_at = ticket.expires_at
         if expires_at.tzinfo is None:
             expires_at = expires_at.replace(tzinfo=timezone.utc)
-        if _utc_now() > expires_at:
-            ticket.status = "EXPIRED"
+        if now > expires_at:
+            await self.session.execute(
+                update(CopilotTicket)
+                .where(
+                    and_(
+                        CopilotTicket.ticket_id == ticket_id,
+                        CopilotTicket.account_id == account_id,
+                        CopilotTicket.status == "PENDING_CONFIRMATION",
+                    )
+                )
+                .values(status="EXPIRED")
+            )
             await self.session.flush()
+            await self.session.refresh(ticket)
             return ticket
-        ticket.status = "CONFIRMED_PAPER"
-        ticket.confirmed_at_utc = _utc_now()
+
+        claim_res = await self.session.execute(
+            update(CopilotTicket)
+            .where(
+                and_(
+                    CopilotTicket.ticket_id == ticket_id,
+                    CopilotTicket.account_id == account_id,
+                    CopilotTicket.confirm_token == confirm_token,
+                    CopilotTicket.status == "PENDING_CONFIRMATION",
+                )
+            )
+            .values(status="CONFIRMED_PAPER", confirmed_at_utc=now)
+        )
+        if claim_res.rowcount != 1:
+            return None
         await self.session.flush()
         await self.session.refresh(ticket)
         return ticket

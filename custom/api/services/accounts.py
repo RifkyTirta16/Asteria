@@ -39,62 +39,75 @@ def risk_config_from_account(account_cfg: Optional[dict[str, Any]]) -> RiskConfi
     return base.model_copy(update=updates)
 
 
+def compute_domain_isolated_equity(
+    cash_balance: float,
+    domain_positions: list[DomainPaperPosition],
+) -> float:
+    """Compute total isolated-margin equity where each open position is floored at 0.0."""
+    positions_equity = sum(
+        max(0.0, float(p.margin_locked_usd) + float(p.unrealized_pnl_usd)) for p in domain_positions
+    )
+    return float(cash_balance) + positions_equity
+
+
 def orm_positions_to_domain(
     orm_positions: list[Any],
     mark_prices: dict[str, float],
 ) -> list[DomainPaperPosition]:
     domain_positions: list[DomainPaperPosition] = []
+    upper_marks = {k.upper(): v for k, v in mark_prices.items()}
     for pos in orm_positions:
         sym = pos.symbol.upper()
-        mark = mark_prices.get(sym, float(pos.entry_price))
-        notional = float(pos.entry_price) * float(pos.size_coins)
+        entry_px = float(pos.entry_price)
+        raw_mark = upper_marks.get(sym)
+        mark = (
+            float(raw_mark)
+            if (raw_mark is not None and math.isfinite(float(raw_mark)) and float(raw_mark) > 0.0)
+            else entry_px
+        )
+        size = float(pos.size_coins)
+        notional = entry_px * size
         margin = max(1e-6, float(pos.margin_locked_usd))
         lev = max(1.0, min(10.0, notional / margin))
         sl = (
             float(pos.stop_loss)
             if pos.stop_loss is not None
-            else (
-                float(pos.entry_price) * 0.98 if pos.side.upper() == "LONG" else float(pos.entry_price) * 1.02
-            )
+            else (entry_px * 0.98 if pos.side.upper() == "LONG" else entry_px * 1.02)
         )
         tp = (
             float(pos.take_profit)
             if pos.take_profit is not None
-            else (
-                float(pos.entry_price) * 1.04 if pos.side.upper() == "LONG" else float(pos.entry_price) * 0.96
-            )
+            else (entry_px * 1.04 if pos.side.upper() == "LONG" else entry_px * 0.96)
         )
         liq = (
             float(pos.liquidation_price)
             if pos.liquidation_price is not None
-            else (
-                float(pos.entry_price) * (1.0 - 0.9 / lev)
-                if pos.side.upper() == "LONG"
-                else float(pos.entry_price) * (1.0 + 0.9 / lev)
-            )
+            else (entry_px * (1.0 - 0.9 / lev) if pos.side.upper() == "LONG" else entry_px * (1.0 + 0.9 / lev))
         )
         if pos.side.upper() == "LONG":
-            upnl = (mark - float(pos.entry_price)) * float(pos.size_coins)
+            upnl = (mark - entry_px) * size
         else:
-            upnl = (float(pos.entry_price) - mark) * float(pos.size_coins)
+            upnl = (entry_px - mark) * size
+        opened = ensure_utc(pos.opened_at_utc)
         domain_positions.append(
             DomainPaperPosition(
                 position_id=f"POS-{pos.id}",
                 symbol=sym,
                 side="LONG" if pos.side.upper() == "LONG" else "SHORT",
-                entry_price=float(pos.entry_price),
-                size_coins=float(pos.size_coins),
+                entry_price=entry_px,
+                entry_fill_price=entry_px,
+                size_coins=size,
                 notional_usd=max(1e-6, notional),
                 leverage=lev,
-                margin_used_usd=margin,
+                margin_locked_usd=margin,
                 stop_loss=sl,
                 take_profit=tp,
                 liquidation_price=max(1e-6, liq),
-                opened_at_utc=ensure_utc(pos.opened_at_utc),
+                opened_at_utc=opened,
+                updated_at_utc=opened,
                 mark_price=mark,
                 unrealized_pnl_usd=upnl,
                 entry_fee_usd=notional * (TAKER_FEE_BPS / 10_000.0),
-                entry_slippage_usd=0.0,
             )
         )
     return domain_positions

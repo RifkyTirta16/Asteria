@@ -8,7 +8,7 @@ Rencana per 27 Desember 2026. Dokumentasi siap. Belum ada pekerjaan implementasi
 
 | ID | Penanggung jawab | Status | Hasil dan bukti yang diminta |
 | --- | --- | --- | --- |
-| C1 | Codex | Planned | Tambah tes [risiko](RISK_MANAGEMENT.md) sebelum mengubah mesin. Catat perbedaan CLI dan web, perbaiki kasus yang terkonfirmasi, jalankan regresi. |
+| C1 | Codex | Completed | Branch `tirta/autonomous-core` (2026-12-27). Menambah `test_c1_risk_ledger_matrix.py` (8 skenario matriks risiko CLI & web) sebelum perbaikan; memperbaiki bug false drawdown saat margin terkunci, lantai ekuitas isolated & bankruptcy cap pada web ledger, `orm_positions_to_domain`, validasi non-finite, dan klaim atomik tiket Copilot. Bukti: `ruff check custom` bersih, 50/50 tes terarah lulus. |
 | G1 | Gemini | Planned | Buat halaman /mission-control, navigasi, status API dan kesiapan DB. Tampilkan kondisi kosong untuk bot. Uji layar ponsel, desktop dan kegagalan jaringan. |
 | C2 | Codex | Planned | Setelah C1, buat migrasi, worker observasi dan API status per akun. Buktikan pemulihan dan isolasi dua akun. |
 | G2 | Gemini | Planned | Setelah G1, gunakan tipe kontrak untuk timeline, biaya dan status kedaluwarsa. Uji fixture di Playwright. Hubungkan API saat C2 tersedia. |
