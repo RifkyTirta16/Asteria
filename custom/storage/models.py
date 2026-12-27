@@ -723,6 +723,32 @@ class AutomationCommand(Base):
     )
 
 
+class ArenaRun(Base):
+    """Persisted frozen-manifest Strategy Arena experiment isolated per user (M5)."""
+
+    __tablename__ = "arena_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="completed")
+    symbols_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    profiles_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    dataset_hash: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    assumptions_fingerprint: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    incomplete: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    manifest_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    result_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    dataset_json: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True, nullable=False
+    )
+
+    __table_args__ = (Index("ix_arena_runs_user_created", "user_id", "created_at"),)
+
+
 __all__ = [
     "Base",
     "User",
@@ -745,6 +771,7 @@ __all__ = [
     "AIUsageRecord",
     "AutomationEvent",
     "AutomationCommand",
+    "ArenaRun",
     "MarketSnapshot",
     "OrderbookL2Snapshot",
     "WhalePositionSnapshot",

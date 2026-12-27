@@ -29,7 +29,7 @@ npm run format:check --prefix web
 npm run build --prefix web
 ```
 
-Ikuti [langkah Chromium](../README.md#tes-browser) untuk menjalankan Playwright. CI saat ini menjalankan `terminal-offline.spec.ts` dan `mission-control.spec.ts`. Saat menambah spec baru, jalankan secara lokal dan perbarui cakupan CI bersama.
+Ikuti [langkah Chromium](../README.md#tes-browser) untuk menjalankan Playwright. CI saat ini menjalankan `terminal-offline.spec.ts`, `mission-control.spec.ts`, dan `arena.spec.ts`. Saat menambah spec baru, jalankan secara lokal dan perbarui cakupan CI bersama.
 
 ## Sebelum menggabungkan perubahan
 

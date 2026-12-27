@@ -53,12 +53,15 @@ jobs:
           import ast, pathlib, sys
           from custom.engine.paper_trader import PAPER_TRADING_ONLY
           from custom.engine.copilot import PAPER_COPILOT_ONLY, LIVE_EXECUTION_HARD_DISABLED
+          from custom.engine.arena import PAPER_ARENA_ONLY, NO_AUTO_PROMOTION
           from custom.workers.autonomous_core import PAPER_AUTOMATION_ONLY
 
           assert PAPER_TRADING_ONLY is True
           assert PAPER_COPILOT_ONLY is True
           assert LIVE_EXECUTION_HARD_DISABLED is True
           assert PAPER_AUTOMATION_ONLY is True
+          assert PAPER_ARENA_ONLY is True
+          assert NO_AUTO_PROMOTION is True
 
           root = pathlib.Path("custom")
           errors = []
@@ -129,7 +132,7 @@ jobs:
         working-directory: web
         run: npm run build
 
-      - name: Verify production terminal and Mission Control in Chromium with offline fixtures
+      - name: Verify production terminal, Mission Control, and Strategy Arena in Chromium with offline fixtures
         working-directory: web
         env:
           ASTERIA_TEST_URL: http://127.0.0.1:3317
@@ -140,4 +143,5 @@ jobs:
           trap 'kill "$server" 2>/dev/null || true' EXIT
           curl --fail --retry 8 --retry-connrefused --retry-delay 1 --silent --show-error --output /dev/null "$ASTERIA_TEST_URL/terminal"
           curl --fail --retry 8 --retry-connrefused --retry-delay 1 --silent --show-error --output /dev/null "$ASTERIA_TEST_URL/mission-control"
-          npm run test:e2e -- tests/terminal-offline.spec.ts tests/mission-control.spec.ts --workers=1
+          curl --fail --retry 8 --retry-connrefused --retry-delay 1 --silent --show-error --output /dev/null "$ASTERIA_TEST_URL/arena"
+          npm run test:e2e -- tests/terminal-offline.spec.ts tests/mission-control.spec.ts tests/arena.spec.ts --workers=1
