@@ -130,3 +130,36 @@ class AutomationActionRequest(BaseModel):
     expected_version: int = Field(ge=1)
     acknowledge_emergency_stop: bool = False
     mode: Optional[Literal["observe", "paper"]] = None
+
+
+class DecisionEvaluationCreateRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    evaluated_at: Optional[str] = None
+    horizon: str = Field(default="closed", min_length=1, max_length=24)
+    position_status: Literal[
+        "HOLD_NO_TRADE",
+        "OBSERVED_NO_TRADE",
+        "REJECTED_NO_TRADE",
+        "OPEN",
+        "CLOSED_TP",
+        "CLOSED_SL",
+        "CLOSED_MANUAL",
+        "CLOSED_LIQ",
+        "CLOSED",
+    ]
+    pnl_after_fees_usd: Optional[float] = None
+    funding_usd: Optional[float] = None
+    fees_usd: Optional[float] = None
+    method_version: str = Field(default="eval_v1", min_length=1, max_length=32)
+    notes: str = Field(default="", max_length=240)
+
+
+class AIPolicyUpdateRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    ai_enabled: Optional[bool] = None
+    ai_requires_opinion: Optional[bool] = None
+    daily_limit: Optional[float] = Field(default=None, ge=0.0)
+    monthly_limit: Optional[float] = Field(default=None, ge=0.0)
+    clear_daily_limit: bool = False
+    clear_monthly_limit: bool = False
+    retention_days: Optional[int] = Field(default=None, ge=7, le=365)

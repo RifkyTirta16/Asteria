@@ -287,6 +287,14 @@ async function setupMissionControlFixtures(page: Page, initial: FixtureConfig = 
       };
       return route.fulfill({ status: pageFixture.status ?? 200, json: pageFixture.body ?? {} });
     }
+    if (
+      path.includes("/automation/decisions") ||
+      path.endsWith("/automation/ai-usage") ||
+      path.endsWith("/automation/memory/export") ||
+      path.endsWith("/automation/memory")
+    ) {
+      return route.fulfill({ status: 404, json: { detail: "Not Found" } });
+    }
     if (path.endsWith("/alerts/events")) {
       return route.fulfill({ status: 200, json: { unread_count: 0, items: [] } });
     }
@@ -1402,4 +1410,371 @@ test("G3 two-tab version conflict (409) prompts status reload and syncs cleanly"
   expect(f2.errors).toEqual([]);
   await tab1.close();
   await tab2.close();
+});
+
+test("M4 decision journal renders sample limitations, regime/outcome filters, expandable factors & separate evaluations, and held AI reservations", async ({
+  page,
+}) => {
+  const nowMs = Date.now();
+  const { errors } = await setupMissionControlFixtures(page, {
+    automationStatusHttp: 200,
+    automationStatusBody: makeAutomationStatus(nowMs, {
+      state: "running",
+      mode: "paper",
+      version: 4,
+      allowed_actions: ["pause", "emergency_stop"],
+      ai_usage: {
+        currency: "USD",
+        spent_today: 0.0024,
+        spent_month: 0.0048,
+        daily_limit: 0.01,
+        monthly_limit: 0.1,
+      },
+    }),
+    automationEventsPages: {
+      "": { status: 200, body: { items: [], next_cursor: null } },
+    },
+  });
+
+  const allDecisions = [
+    {
+      decision_id: "dec-m4-trade-1",
+      bot_id: "btc-1h-observer",
+      symbol: "BTC",
+      timeframe: "1h",
+      candle_close_at: "2026-12-27T12:00:00Z",
+      strategy_name: "regime_filtered",
+      strategy_version: "1.0",
+      mode: "paper",
+      regime: "TRENDING",
+      snapshot_recorded_at: "2026-12-27T12:00:00Z",
+      signal: "LONG",
+      outcome: "PAPER_ORDER",
+      risk_approved: true,
+      reason: "Paper LONG BTC opened @ 96500.00 (paper-only).",
+      order_position_id: 701,
+      factors: {
+        mark_price: 96500,
+        adx_14: 31.4,
+        ai_used: false,
+        ai_fallback_reason: "Provider AI timeout; reservasi ditahan.",
+      },
+      ai_usage: {
+        usage_id: "aiu-m4-1",
+        request_id: "cycle-1",
+        provider: "gemini",
+        model: "gemini-2.5-flash",
+        tariff_version: "tariff_2026_12_v1",
+        currency: "USD",
+        input_tokens: 0,
+        output_tokens: 0,
+        reserved_cost: 0.0024,
+        actual_cost: null,
+        effective_cost: 0.0024,
+        status: "UNCERTAIN_BILLING",
+        billing_day_utc: "2026-12-27",
+        billing_month_utc: "2026-12",
+        reason: "Provider AI timeout; reservasi ditahan.",
+        created_at: "2026-12-27T12:00:05Z",
+        reconciled_at: "2026-12-27T12:00:35Z",
+      },
+      evaluations: [
+        {
+          evaluation_id: "eval-m4-1",
+          decision_id: "dec-m4-trade-1",
+          evaluated_at: "2026-12-27T15:00:00Z",
+          horizon: "closed",
+          position_status: "CLOSED_TP",
+          pnl_after_fees_usd: 145.5,
+          funding_usd: -1.1,
+          fees_usd: 4.2,
+          method_version: "eval_v1",
+          notes: "TP tercapai bersih setelah biaya.",
+          created_at: "2026-12-27T15:00:01Z",
+        },
+      ],
+      created_at: "2026-12-27T12:00:40Z",
+    },
+    {
+      decision_id: "dec-m4-hold-2",
+      bot_id: "btc-1h-observer",
+      symbol: "ETH",
+      timeframe: "1h",
+      candle_close_at: "2026-12-27T11:00:00Z",
+      strategy_name: "regime_filtered",
+      strategy_version: "1.0",
+      mode: "observe",
+      regime: "RANGING",
+      snapshot_recorded_at: "2026-12-27T11:00:00Z",
+      signal: "HOLD",
+      outcome: "HOLD",
+      risk_approved: false,
+      reason: "HOLD wajib AI: kuota harian tercapai.",
+      order_position_id: null,
+      factors: {
+        mark_price: 3420,
+        adx_14: 14.2,
+        ai_used: false,
+      },
+      ai_usage: null,
+      evaluations: [
+        {
+          evaluation_id: "eval-m4-2",
+          decision_id: "dec-m4-hold-2",
+          evaluated_at: "2026-12-27T12:00:00Z",
+          horizon: "1h",
+          position_status: "HOLD_NO_TRADE",
+          pnl_after_fees_usd: null,
+          funding_usd: null,
+          fees_usd: null,
+          method_version: "eval_v1",
+          notes: "HOLD tidak dieksekusi.",
+          created_at: "2026-12-27T12:00:01Z",
+        },
+      ],
+      created_at: "2026-12-27T11:00:05Z",
+    },
+  ];
+
+  await page.route("**/api/v1/automation/decisions*", (route) => {
+    const url = new URL(route.request().url());
+    const outcome = url.searchParams.get("outcome");
+    const regime = url.searchParams.get("regime");
+    const symbol = url.searchParams.get("symbol");
+    const filtered = allDecisions.filter((d) => {
+      if (outcome && d.outcome !== outcome) return false;
+      if (regime && d.regime !== regime) return false;
+      if (symbol && d.symbol !== symbol) return false;
+      return true;
+    });
+    const tradeEvalCount = filtered.filter((d) => d.outcome === "PAPER_ORDER").length;
+    return route.fulfill({
+      status: 200,
+      json: {
+        items: filtered,
+        next_cursor: null,
+        summary: {
+          total_decisions: filtered.length,
+          evaluated_decisions: filtered.length,
+          missing_evaluations_count: 0,
+          paper_order_count: tradeEvalCount,
+          hold_count: filtered.filter((d) => d.outcome === "HOLD").length,
+          observed_count: 0,
+          rejected_count: 0,
+          trade_evaluated_count: tradeEvalCount,
+          trade_win_count: tradeEvalCount,
+          trade_loss_count: 0,
+          trade_win_rate_pct: tradeEvalCount > 0 ? 100 : null,
+          trade_net_pnl_usd: tradeEvalCount > 0 ? 145.5 : null,
+          min_sample_size: 5,
+          sufficient_sample: false,
+          period_start_utc: "2026-12-27T11:00:00Z",
+          period_end_utc: "2026-12-27T12:00:00Z",
+          as_of_utc: null,
+          limitations: [
+            `Sampel transaksi terevaluasi belum cukup (${tradeEvalCount} < 5); statistik belum representatif.`,
+            "Keputusan HOLD dan OBSERVED tidak pernah dihitung sebagai transaksi menguntungkan.",
+          ],
+        },
+      },
+    });
+  });
+
+  await page.route("**/api/v1/automation/ai-usage*", (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        policy: {
+          ai_enabled: true,
+          ai_requires_opinion: false,
+          currency: "USD",
+          daily_limit: 0.01,
+          monthly_limit: 0.1,
+          retention_days: 90,
+          tariff_version: "tariff_2026_12_v1",
+          registered_models: ["gemini-2.5-flash"],
+        },
+        spend: {
+          billing_day_utc: "2026-12-27",
+          billing_month_utc: "2026-12",
+          spent_today: 0.0024,
+          spent_month: 0.0048,
+          held_reservations_count: 1,
+          held_reservations_cost: 0.0024,
+        },
+        items: [allDecisions[0].ai_usage],
+      },
+    }),
+  );
+
+  await page.goto("/mission-control");
+
+  const journal = page.getByTestId("panel-decision-journal");
+  await expect(journal.getByText("2 KEPUTUSAN")).toBeVisible();
+  await expect(journal.getByTestId("decision-sample-limitations")).toContainText(
+    "HOLD dan OBSERVED tidak pernah dihitung sebagai transaksi menguntungkan",
+  );
+  await expect(journal.getByText("+$145.50")).toBeVisible();
+
+  // Held reservation banner & tariff metadata on AI Budget panel
+  const aiPanel = page.getByTestId("panel-ai-budget");
+  await expect(aiPanel.getByTestId("ai-held-reservations-banner")).toContainText("RESERVASI DITAHAN (1)");
+  await expect(aiPanel.getByText("TARIF: tariff_2026_12_v1")).toBeVisible();
+  await expect(aiPanel.getByText("gemini-2.5-flash (UNCERTAIN_BILLING)")).toBeVisible();
+
+  // Expand decision detail -> measurable factors, separate evaluation, and linked AI usage
+  await journal.getByTestId("decision-row-dec-m4-trade-1").getByRole("button").click();
+  const detail = journal.getByTestId("decision-detail-dec-m4-trade-1");
+  await expect(detail).toContainText("FAKTOR TERUKUR");
+  await expect(detail).toContainText("96500");
+  await expect(detail).toContainText("CLOSED_TP");
+  await expect(detail).toContainText("gemini/gemini-2.5-flash");
+
+  // Filter by outcome=HOLD & regime=RANGING -> displays ETH HOLD decision cleanly
+  await journal.getByLabel("Filter hasil keputusan").selectOption("HOLD");
+  await journal.getByLabel("Filter rezim pasar").selectOption("RANGING");
+  await expect(journal.getByTestId("decision-row-dec-m4-hold-2")).toBeVisible();
+  await expect(journal.getByTestId("decision-row-dec-m4-trade-1")).toHaveCount(0);
+
+  await journal.getByTestId("decision-row-dec-m4-hold-2").getByRole("button").click();
+  await expect(journal.getByTestId("decision-detail-dec-m4-hold-2")).toContainText("N/A (non-trade)");
+  expect(errors).toEqual([]);
+});
+
+test("M4 memory export, two-step delete preserving active billing records, and session expiry wipe", async ({
+  page,
+}) => {
+  const nowMs = Date.now();
+  const { state, errors } = await setupMissionControlFixtures(page, {
+    automationStatusHttp: 200,
+    automationStatusBody: makeAutomationStatus(nowMs, { state: "stopped", version: 1 }),
+    automationEventsPages: {
+      "": { status: 200, body: { items: [], next_cursor: null } },
+    },
+  });
+
+  let cleared = false;
+  let exportCalled = 0;
+  let deleteCalled = 0;
+
+  await page.route("**/api/v1/automation/decisions*", (route) => {
+    if (state.portfolioStatus === 401) {
+      return route.fulfill({ status: 401, json: { detail: "Unauthorized" } });
+    }
+    const items = cleared
+      ? []
+      : [
+          {
+            decision_id: "dec-del-1",
+            bot_id: "btc-1h-observer",
+            symbol: "BTC",
+            timeframe: "1h",
+            candle_close_at: "2026-12-27T12:00:00Z",
+            strategy_name: "regime_filtered",
+            strategy_version: "1.0",
+            mode: "observe",
+            regime: "TRENDING",
+            snapshot_recorded_at: "2026-12-27T12:00:00Z",
+            signal: "LONG",
+            outcome: "OBSERVED",
+            risk_approved: true,
+            reason: "Observe LONG BTC",
+            order_position_id: null,
+            factors: { mark_price: 96500 },
+            ai_usage: null,
+            evaluations: [],
+            created_at: "2026-12-27T12:00:05Z",
+          },
+        ];
+    return route.fulfill({
+      status: 200,
+      json: {
+        items,
+        next_cursor: null,
+        summary: {
+          total_decisions: items.length,
+          evaluated_decisions: 0,
+          missing_evaluations_count: items.length,
+          paper_order_count: 0,
+          hold_count: 0,
+          observed_count: items.length,
+          rejected_count: 0,
+          trade_evaluated_count: 0,
+          trade_win_count: 0,
+          trade_loss_count: 0,
+          trade_win_rate_pct: null,
+          trade_net_pnl_usd: null,
+          min_sample_size: 5,
+          sufficient_sample: false,
+          period_start_utc: items.length ? "2026-12-27T12:00:00Z" : null,
+          period_end_utc: items.length ? "2026-12-27T12:00:00Z" : null,
+          as_of_utc: null,
+          limitations: items.length
+            ? ["Keputusan HOLD dan OBSERVED tidak pernah dihitung sebagai transaksi menguntungkan."]
+            : ["Belum ada rekaman keputusan untuk filter ini."],
+        },
+      },
+    });
+  });
+
+  await page.route("**/api/v1/automation/memory/export", (route) => {
+    exportCalled += 1;
+    return route.fulfill({
+      status: 200,
+      json: {
+        exported_at_utc: "2026-12-27T16:00:00Z",
+        retention_days: 90,
+        tariff_version: "tariff_2026_12_v1",
+        currency: "USD",
+        ai_enabled: false,
+        ai_requires_opinion: false,
+        summary: { total_decisions: 1 },
+        decisions: [{ decision_id: "dec-del-1" }],
+        ai_usage_records: [],
+      },
+    });
+  });
+
+  await page.route("**/api/v1/automation/memory", (route) => {
+    if (route.request().method() === "DELETE") {
+      deleteCalled += 1;
+      cleared = true;
+      return route.fulfill({
+        status: 200,
+        json: {
+          deleted_decisions: 1,
+          deleted_evaluations: 0,
+          deleted_ai_usage: 0,
+          preserved_active_billing_records: 1,
+        },
+      });
+    }
+    return route.fallback();
+  });
+
+  await page.goto("/mission-control");
+  const journal = page.getByTestId("panel-decision-journal");
+  await expect(journal.getByTestId("decision-row-dec-del-1")).toBeVisible();
+
+  // 1. Export JSON
+  await journal.getByRole("button", { name: "EKSPOR JSON" }).click();
+  await expect(journal.getByTestId("memory-action-notice")).toContainText("Ekspor memori teredaksi berhasil");
+  expect(exportCalled).toBe(1);
+
+  // 2. Two-step delete confirmation -> preserves active billing records
+  await journal.getByRole("button", { name: "HAPUS MEMORI" }).click();
+  await expect(journal.getByTestId("memory-delete-confirm")).toBeVisible();
+  await journal.getByRole("button", { name: "YA, HAPUS MEMORI" }).click();
+  expect(deleteCalled).toBe(1);
+  await expect(journal.getByTestId("memory-action-notice")).toContainText(
+    "1 catatan penagihan AI bulan berjalan tetap dijaga",
+  );
+  await expect(journal.getByTestId("decision-row-dec-del-1")).toHaveCount(0);
+
+  // 3. Session expiry wipes private journal view immediately
+  state.portfolioStatus = 401;
+  state.refreshStatus = 401;
+  await page.getByRole("button", { name: "PERIKSA ULANG" }).click();
+  await expect(journal.getByText("PERLU LOGIN")).toBeVisible();
+  expect(errors).toEqual([]);
 });

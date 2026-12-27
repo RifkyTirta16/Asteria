@@ -1,6 +1,12 @@
 "use client";
 
-import type { AutomationStatusResponse } from "@/lib/api";
+import { useEffect, useState } from "react";
+import {
+  apiAutomationAiUsage,
+  apiErrorStatus,
+  type AutomationAiUsageDetailResponse,
+  type AutomationStatusResponse,
+} from "@/lib/api";
 import {
   evaluateBudgetMeter,
   formatCurrencyAmount,
@@ -14,6 +20,8 @@ import { StatusBadge } from "./status-badge";
 
 interface AiBudgetPanelProps {
   sessionState: SessionAccessState;
+  userId?: number | null;
+  refreshSignal?: string | null;
   automationPhase: AutomationPhase;
   automationStatus: AutomationStatusResponse | null;
   automationError: string | null;
@@ -79,6 +87,8 @@ function BudgetMeterCard({
 
 export function AiBudgetPanel({
   sessionState,
+  userId = null,
+  refreshSignal = null,
   automationPhase,
   automationStatus,
   automationError,
@@ -88,6 +98,45 @@ export function AiBudgetPanel({
   const isPrivateHidden = sessionState === "unauthenticated" || sessionState === "expired";
   const hasC2 = !isPrivateHidden && automationPhase === "ready" && automationStatus !== null;
   const usage = hasC2 ? automationStatus.ai_usage : null;
+
+  const [usageDetailRecord, setUsageDetailRecord] = useState<{
+    userId: number | null;
+    data: AutomationAiUsageDetailResponse;
+  } | null>(null);
+
+  useEffect(() => {
+    if (sessionState !== "authenticated" || automationPhase !== "ready") {
+      return;
+    }
+    let cancelled = false;
+    void apiAutomationAiUsage(5)
+      .then((res) => {
+        if (cancelled) return;
+        if (res && res.policy && res.spend && Array.isArray(res.items)) {
+          setUsageDetailRecord({ userId, data: res });
+        } else {
+          setUsageDetailRecord(null);
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const code = apiErrorStatus(err);
+        if (code === 401 || code === 404 || code === 501) {
+          setUsageDetailRecord(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionState, userId, automationPhase, refreshSignal]);
+
+  const usageDetail =
+    sessionState === "authenticated" &&
+    automationPhase === "ready" &&
+    usageDetailRecord !== null &&
+    usageDetailRecord.userId === userId
+      ? usageDetailRecord.data
+      : null;
 
   const dailyMeter = usage ? evaluateBudgetMeter(usage.spent_today, usage.daily_limit) : null;
   const monthlyMeter = usage ? evaluateBudgetMeter(usage.spent_month, usage.monthly_limit) : null;
@@ -185,6 +234,49 @@ export function AiBudgetPanel({
               <strong className="font-mono text-[#e6edf3]">{usage.currency.toUpperCase()}</strong>). Asteria
               tidak menaksir biaya di browser tanpa tarif resmi server.
             </p>
+
+            {usageDetail && usageDetail.spend.held_reservations_count > 0 && (
+              <div
+                role="status"
+                data-testid="ai-held-reservations-banner"
+                className="p-2.5 bg-amber-950/25 border border-amber-500/40 font-sans text-[11px] text-amber-200 leading-relaxed"
+              >
+                <strong className="font-mono text-[10px] uppercase text-amber-300">
+                  RESERVASI DITAHAN ({usageDetail.spend.held_reservations_count}):
+                </strong>{" "}
+                {formatCurrencyAmount(usageDetail.spend.held_reservations_cost, usage.currency)} sedang
+                ditahan (status <code>RESERVED</code>/<code>UNCERTAIN_BILLING</code>) hingga penagihan
+                provider jelas.
+              </div>
+            )}
+
+            {usageDetail && (
+              <div className="p-2.5 bg-[#070a0f] border border-[#18202c] space-y-2 font-mono text-[10px]">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[#8b9bb4]">
+                  <span>TARIF: {usageDetail.policy.tariff_version}</span>
+                  <span>RETENSI: {usageDetail.policy.retention_days} HARI</span>
+                  <span>
+                    FALLBACK: {usageDetail.policy.ai_requires_opinion ? "HOLD WAJIB AI" : "DETERMINISTIK"}
+                  </span>
+                </div>
+                {usageDetail.items.length > 0 && (
+                  <div className="space-y-1 border-t border-[#18202c] pt-1.5">
+                    <div className="text-[9px] text-[#7c8da6] uppercase">RIWAYAT PEMAKAIAN AI TERBARU</div>
+                    {usageDetail.items.slice(0, 3).map((rec) => (
+                      <div
+                        key={rec.usage_id}
+                        className="flex flex-wrap items-center justify-between gap-1 text-[#cbd5e1] tabular-nums"
+                      >
+                        <span className="truncate">
+                          {rec.model} ({rec.status})
+                        </span>
+                        <span>{formatCurrencyAmount(rec.effective_cost, rec.currency)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </>
         ) : (
           <>

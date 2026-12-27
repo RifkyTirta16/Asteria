@@ -474,9 +474,12 @@ class AutomationState(Base):
     reason: Mapped[str] = mapped_column(String(128), nullable=False, default="never_started")
     emergency_stop_ack_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     ai_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    ai_requires_opinion: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     ai_currency: Mapped[str] = mapped_column(String(12), nullable=False, default="USD")
     ai_daily_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     ai_monthly_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    ai_budget_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    ai_retention_days: Mapped[int] = mapped_column(Integer, nullable=False, default=90)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
@@ -553,6 +556,9 @@ class AutomationDecision(Base):
     risk_approved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     reason: Mapped[str] = mapped_column(String(240), nullable=False)
     order_position_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    regime: Mapped[Optional[str]] = mapped_column(String(24), nullable=True)
+    factors_json: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    ai_usage_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), index=True, nullable=False
     )
@@ -567,6 +573,100 @@ class AutomationDecision(Base):
             "candle_close_at",
             unique=True,
         ),
+        Index(
+            "ix_automation_decisions_lookup",
+            "user_id",
+            "symbol",
+            "timeframe",
+            "regime",
+            "strategy_version",
+            "candle_close_at",
+        ),
+    )
+
+
+class AutomationDecisionEvaluation(Base):
+    """Separate post-hoc evaluation record linked to an immutable AutomationDecision (M4)."""
+
+    __tablename__ = "automation_decision_evaluations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    evaluation_id: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    decision_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("automation_decisions.decision_id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    account_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("paper_accounts.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    evaluated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), index=True, nullable=False
+    )
+    horizon: Mapped[str] = mapped_column(String(24), nullable=False)
+    position_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    pnl_after_fees_usd: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    funding_usd: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    fees_usd: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    method_version: Mapped[str] = mapped_column(String(32), nullable=False, default="eval_v1")
+    notes: Mapped[str] = mapped_column(String(240), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        Index(
+            "uq_decision_eval_slot",
+            "decision_id",
+            "horizon",
+            "method_version",
+            unique=True,
+        ),
+        Index("ix_decision_eval_user_eval_at", "user_id", "evaluated_at"),
+    )
+
+
+class AIUsageRecord(Base):
+    """Atomic per-account AI cost reservation, reconciliation, and uncertain-billing ledger (M4)."""
+
+    __tablename__ = "ai_usage_records"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    usage_id: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    request_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    account_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("paper_accounts.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    model: Mapped[str] = mapped_column(String(64), nullable=False)
+    tariff_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    currency: Mapped[str] = mapped_column(String(12), nullable=False, default="USD")
+    input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reserved_cost: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    actual_cost: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    effective_cost: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="RESERVED")
+    billing_day_utc: Mapped[str] = mapped_column(String(10), nullable=False)
+    billing_month_utc: Mapped[str] = mapped_column(String(7), nullable=False)
+    reason: Mapped[str] = mapped_column(String(240), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True, nullable=False
+    )
+    reconciled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index("uq_ai_usage_account_request", "account_id", "request_id", unique=True),
+        Index("ix_ai_usage_account_day", "account_id", "billing_day_utc"),
+        Index("ix_ai_usage_account_month", "account_id", "billing_month_utc"),
+        Index("ix_ai_usage_user_created", "user_id", "created_at"),
     )
 
 
@@ -641,6 +741,8 @@ __all__ = [
     "AutomationState",
     "AutomationClaim",
     "AutomationDecision",
+    "AutomationDecisionEvaluation",
+    "AIUsageRecord",
     "AutomationEvent",
     "AutomationCommand",
     "MarketSnapshot",
