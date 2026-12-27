@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test:e2e": "playwright test",
-    "format:check": "prettier --check lib/api lib/formatters.ts lib/use-data-refresh.ts components/terminal app/terminal tests"
+    "format:check": "prettier --check lib/api lib/formatters.ts lib/use-data-refresh.ts lib/mission-control.ts components/terminal components/mission-control app/terminal app/mission-control tests"
   },
   "dependencies": {
     "lightweight-charts": "^4.2.0",

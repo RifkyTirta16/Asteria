@@ -28,9 +28,9 @@ Nomor berikut menandai urutan prioritas baru. M1 dan M3 dapat dimulai bersamaan.
 | Target | Hasil yang ingin dicapai | Syarat selesai |
 | --- | --- | --- |
 | M0 · Selesai | Refactor, README dan CI | [CI acuan](https://github.com/RifkyTirta16/Asteria/actions/runs/52131379734) lulus |
-| M1 | [Risiko dan konsistensi ledger](docs/RISK_MANAGEMENT.md) | Kasus margin terkunci, pergantian hari dan penolakan order diuji di web dan CLI |
-| M2 | [Autonomous Core](docs/AUTONOMOUS_CORE.md) | Keputusan bertahan setelah restart. Dua worker tidak menggandakan order simulasi. |
-| M3 | [Mission Control](docs/MISSION_CONTROL.md) | Pengguna melihat data nyata, penyebab jeda dan status perintah yang dikonfirmasi server |
+| M1 · Selesai | [Risiko dan konsistensi ledger](docs/RISK_MANAGEMENT.md) | C1 (`3df908a`): matriks margin terkunci, lantai ekuitas isolated, pergantian hari, penolakan order & klaim atomik diuji di web & CLI (`205/205` pytest offline lulus) |
+| M2 · Selesai | [Autonomous Core](docs/AUTONOMOUS_CORE.md) | C2 (`4f20a8b`) & C3 (`6dc8673`) + I1: migrasi `fb03`, keputusan bertahan setelah restart FastAPI, lease dua worker tanpa duplikasi, kontrol idempoten & default `stopped`/`observe` (operasi 24 jam tetap dinilai terpisah di M9) |
+| M3 · Selesai | [Mission Control](docs/MISSION_CONTROL.md) | G1 (`bb2f365`), G2 (`f8a338e`), G3 (`cbab599`) & I1: telemetri nyata, staleness heartbeat, timeline dedup cursor, kontrol terkonfirmasi server, `409` multi-tab & modal `Emergency Stop` (`15/15` Playwright + integrasi live lulus) |
 | M4 | [Jurnal dan memori AI](docs/AI_MEMORY.md) | Riwayat terisolasi per akun, anggaran ditegakkan dan mode tanpa AI berfungsi |
 | M5 | [Strategy Arena](docs/STRATEGY_ARENA.md) | Dua profil dapat dibandingkan ulang dengan input dan biaya identik |
 | M6 | Analisis rezim lanjutan | Bandingkan filter yang ada dengan kebijakan baru pada periode terpisah, termasuk data tipis dan lonjakan volatilitas |
