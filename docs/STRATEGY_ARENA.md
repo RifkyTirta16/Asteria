@@ -1,4 +1,4 @@
-# Strategy Arena · rencana M5–M7
+# Strategy Arena · M5–M7
 
 [Roadmap](../ROADMAP.md) · [Backtester](../custom/engine/backtester.py) · [Laporan pembanding](../custom/reports/strategy_research_v2_180d_report.md)
 
@@ -12,7 +12,11 @@ Pertanyaan pertama adalah apakah filter rezim memperbaiki hasil setelah biaya di
 4. Simpan kurva ekuitas, return neto, drawdown maksimum, biaya, jumlah transaksi, win rate dan eksposur. Sajikan per periode dan per rezim. Tampilkan sampel kecil secara eksplisit. Hindari peringkat tunggal untuk run dengan asumsi berbeda.
 5. Jalankan ulang dari manifest dan cocokkan waktu, alasan keputusan, order serta metrik. Gunakan pemetaan konsisten untuk ID acak. Jika memakai AI, rekam keluaran yang diizinkan untuk replay dan laporkan biaya terpisah.
 
-## Tampilan dan replay
+## Studi rezim M6
+
+Gunakan [kontrak studi rezim](REGIME_STUDY.md) untuk membandingkan filter lama dan kandidat pada dataset run yang sama. Hasil pengujian [30 dan 180 hari](../custom/reports/regime_study_180d.md) disimpan terpisah dari portofolio.
+
+## Tampilan dan replay M7 (rencana)
 
 Gemini menyiapkan tabel perbandingan, grafik tersinkronisasi dan rincian per keputusan. Codex menyediakan manifest, validasi kesetaraan run serta data replay. Kecepatan pemutaran hanya memengaruhi tampilan. Melompat mundur memulihkan snapshot sebelum waktu tujuan dan memutar ulang kejadian sampai batas tersebut.
 

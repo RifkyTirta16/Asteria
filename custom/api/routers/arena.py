@@ -1,4 +1,4 @@
-"""M5 Strategy Arena HTTP endpoints: frozen-manifest comparison, persistence, replay, and comparability."""
+"""Strategy Arena HTTP endpoints for simulation, persistence, replay and regime studies."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ from custom.engine.arena import (
 from custom.engine.copilot import LIVE_EXECUTION_HARD_DISABLED, PAPER_COPILOT_ONLY
 from custom.engine.paper_trader import PAPER_TRADING_ONLY
 from custom.logging import get_logger
+from custom.research.regime_study import RegimeStudy, run_regime_study
 from custom.storage.repositories import ArenaRepository, PortfolioRepository
 
 logger = get_logger(__name__)
@@ -191,6 +192,44 @@ async def verify_arena_run_replay(
 
     verification = verify_arena_replay_equivalence(original, replayed)
     return verification.model_dump(mode="json")
+
+
+@router.post(
+    "/api/v1/arena/runs/{run_id}/regime-study",
+    responses={
+        401: {"description": "Authentication required"},
+        403: {"description": "Invalid CSRF token"},
+        404: {"description": "Arena run not found for this account"},
+        409: {"description": "Incomplete or inconsistent frozen run"},
+        429: {"description": "Study rate limit exceeded"},
+    },
+)
+async def study_arena_regimes(
+    run_id: str,
+    request: Request,
+    current_user: CurrentUser,
+    session: DBSession,
+) -> RegimeStudy:
+    """Compare the reference and guarded policies without changing the saved run."""
+    enforce_csrf(request)
+    if not await rate_limiter.is_allowed(f"regime-study:{current_user.id}", limit=3, window_seconds=60):
+        raise HTTPException(status_code=429, detail="Batas studi rezim tercapai. Coba lagi nanti.")
+    row = await ArenaRepository(session).get_run(current_user.id, run_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Arena run not found.")
+    if not row.dataset_json:
+        raise HTTPException(status_code=409, detail="Dataset beku tidak tersedia untuk studi rezim.")
+
+    try:
+        manifest = ArenaManifest.model_validate(row.manifest_json)
+        dataset = deserialize_dataset_payload(row.dataset_json)
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise HTTPException(status_code=409, detail="Data Arena tidak valid.") from exc
+
+    try:
+        return await asyncio.to_thread(run_regime_study, manifest, dataset)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/api/v1/arena/compare")

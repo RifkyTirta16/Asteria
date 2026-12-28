@@ -1,0 +1,170 @@
+{
+  "run_id": "arena-f5e227a280cd",
+  "dataset_hash": "4b01fcbfdee3e6571ba69ac090c3fef4105cb9a01e81feeae3069f48e51713db",
+  "assumptions_fingerprint": "9a578af2d4f7f4ca665f5f4a7c327def24d4a9af475b216256ce79e4d8cdd5f8",
+  "symbols": [
+    "BTC",
+    "ETH",
+    "SOL"
+  ],
+  "baseline_profile": "regime_filtered",
+  "policy": {
+    "version": "volume_range_v1",
+    "reference_hours": 24,
+    "min_turnover_ratio": 0.25,
+    "max_true_range_ratio": 3.0
+  },
+  "in_sample": {
+    "baseline": {
+      "window_name": "in_sample",
+      "start_utc": "2026-11-30T19:00:00Z",
+      "end_utc": "2026-12-17T10:00:00Z",
+      "bars_evaluated": 399,
+      "total_trades": 12,
+      "wins": 5,
+      "losses": 7,
+      "win_rate_pct": 41.66666666666667,
+      "profit_factor": 1.3687090430284325,
+      "profit_factor_note": "computed",
+      "expectancy_usd": 24.704858655585497,
+      "net_return_pct": 2.964583038670189,
+      "max_drawdown_pct": 4.2605427065135935,
+      "total_fees_usd": 36.19265292807112,
+      "total_funding_usd": 4.94157462719493,
+      "buy_and_hold_return_pct": -18.587884683637032,
+      "excess_return_vs_bh_pct": 21.55246772230722,
+      "sharpe_ratio": 2.580438133306522,
+      "sortino_ratio": 4.48208212767373,
+      "warnings": [
+        "LOW_SAMPLE_SIZE: 12 closed trade(s) in in_sample window (< 20 minimum for statistical significance)."
+      ]
+    },
+    "candidate": {
+      "window_name": "in_sample",
+      "start_utc": "2026-11-30T19:00:00Z",
+      "end_utc": "2026-12-17T10:00:00Z",
+      "bars_evaluated": 399,
+      "total_trades": 11,
+      "wins": 4,
+      "losses": 7,
+      "win_rate_pct": 36.36363636363637,
+      "profit_factor": 1.0611909229967962,
+      "profit_factor_note": "computed",
+      "expectancy_usd": 4.279025394454119,
+      "net_return_pct": 0.4706927933897532,
+      "max_drawdown_pct": 3.9371306690102803,
+      "total_fees_usd": 33.946743771475084,
+      "total_funding_usd": 4.182788742995934,
+      "buy_and_hold_return_pct": -18.587884683637032,
+      "excess_return_vs_bh_pct": 19.058577477026784,
+      "sharpe_ratio": 0.5607087231572845,
+      "sortino_ratio": 0.9000348758187862,
+      "warnings": [
+        "LOW_SAMPLE_SIZE: 11 closed trade(s) in in_sample window (< 20 minimum for statistical significance)."
+      ]
+    },
+    "delta_return_pp": -2.49389,
+    "delta_drawdown_pp": -0.323412,
+    "low_sample_size": true,
+    "market_counts": {
+      "normal": 1141,
+      "volatility_spike": 31,
+      "thin_volume": 25
+    },
+    "veto_counts": {
+      "volatility_spike": 4
+    },
+    "blocked_entries": [
+      {
+        "symbol": "BTC",
+        "bar_close_utc": "2026-12-03T16:00:00Z",
+        "regime_1h": "trending",
+        "side": "SHORT",
+        "reason": "volatility_spike"
+      },
+      {
+        "symbol": "BTC",
+        "bar_close_utc": "2026-12-05T00:00:00Z",
+        "regime_1h": "trending",
+        "side": "SHORT",
+        "reason": "volatility_spike"
+      },
+      {
+        "symbol": "ETH",
+        "bar_close_utc": "2026-12-05T00:00:00Z",
+        "regime_1h": "trending",
+        "side": "SHORT",
+        "reason": "volatility_spike"
+      },
+      {
+        "symbol": "SOL",
+        "bar_close_utc": "2026-12-05T00:00:00Z",
+        "regime_1h": "trending",
+        "side": "SHORT",
+        "reason": "volatility_spike"
+      }
+    ]
+  },
+  "out_of_sample": {
+    "baseline": {
+      "window_name": "out_of_sample",
+      "start_utc": "2026-12-17T10:00:00Z",
+      "end_utc": "2026-12-28T12:00:00Z",
+      "bars_evaluated": 266,
+      "total_trades": 7,
+      "wins": 0,
+      "losses": 7,
+      "win_rate_pct": 0.0,
+      "profit_factor": 0.0,
+      "profit_factor_note": "computed",
+      "expectancy_usd": -111.18459024773003,
+      "net_return_pct": -7.558833423739387,
+      "max_drawdown_pct": 7.919740872122752,
+      "total_fees_usd": 30.534414480294068,
+      "total_funding_usd": -5.499076119899243,
+      "buy_and_hold_return_pct": 5.426505071796558,
+      "excess_return_vs_bh_pct": -12.985338495535945,
+      "sharpe_ratio": -10.922232579065053,
+      "sortino_ratio": -12.648084843891237,
+      "warnings": [
+        "LOW_SAMPLE_SIZE: 7 closed trade(s) in out_of_sample window (< 20 minimum for statistical significance)."
+      ]
+    },
+    "candidate": {
+      "window_name": "out_of_sample",
+      "start_utc": "2026-12-17T10:00:00Z",
+      "end_utc": "2026-12-28T12:00:00Z",
+      "bars_evaluated": 266,
+      "total_trades": 7,
+      "wins": 0,
+      "losses": 7,
+      "win_rate_pct": 0.0,
+      "profit_factor": 0.0,
+      "profit_factor_note": "computed",
+      "expectancy_usd": -108.4916043989922,
+      "net_return_pct": -7.558833423739573,
+      "max_drawdown_pct": 7.919740872122938,
+      "total_fees_usd": 29.794844851879596,
+      "total_funding_usd": -5.365883794065013,
+      "buy_and_hold_return_pct": 5.426505071796558,
+      "excess_return_vs_bh_pct": -12.98533849553613,
+      "sharpe_ratio": -10.922232579065309,
+      "sortino_ratio": -12.648084843891505,
+      "warnings": [
+        "LOW_SAMPLE_SIZE: 7 closed trade(s) in out_of_sample window (< 20 minimum for statistical significance)."
+      ]
+    },
+    "delta_return_pp": -0.0,
+    "delta_drawdown_pp": 0.0,
+    "low_sample_size": true,
+    "market_counts": {
+      "normal": 760,
+      "volatility_spike": 27,
+      "thin_volume": 11
+    },
+    "veto_counts": {},
+    "blocked_entries": []
+  },
+  "paper_only": true,
+  "no_auto_promotion": true
+}

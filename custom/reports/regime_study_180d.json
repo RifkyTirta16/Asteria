@@ -1,0 +1,235 @@
+{
+  "run_id": "arena-a9b148264e87",
+  "dataset_hash": "3d5e90c2ef4a147b1215dfd9f44ea37dd2a91a80fd6e1dc8a2f8382dca6fce31",
+  "assumptions_fingerprint": "a482ea551732a0acd8646cd71775c5ad7b75c7ff1c005e8d3f96a1be13df1fd8",
+  "symbols": [
+    "BTC",
+    "ETH",
+    "SOL"
+  ],
+  "baseline_profile": "regime_filtered",
+  "policy": {
+    "version": "volume_range_v1",
+    "reference_hours": 24,
+    "min_turnover_ratio": 0.25,
+    "max_true_range_ratio": 3.0
+  },
+  "in_sample": {
+    "baseline": {
+      "window_name": "in_sample",
+      "start_utc": "2026-07-03T19:00:00Z",
+      "end_utc": "2026-10-18T10:00:00Z",
+      "bars_evaluated": 2559,
+      "total_trades": 61,
+      "wins": 18,
+      "losses": 43,
+      "win_rate_pct": 29.508196721311474,
+      "profit_factor": 0.6851525829118876,
+      "profit_factor_note": "computed",
+      "expectancy_usd": -23.698242848819906,
+      "net_return_pct": -14.455928137780175,
+      "max_drawdown_pct": 20.72665846392998,
+      "total_fees_usd": 386.80611344314735,
+      "total_funding_usd": -37.898362538452204,
+      "buy_and_hold_return_pct": 32.26086217454405,
+      "excess_return_vs_bh_pct": -46.71679031232423,
+      "sharpe_ratio": -2.103181590795352,
+      "sortino_ratio": -2.9758046731960293,
+      "warnings": []
+    },
+    "candidate": {
+      "window_name": "in_sample",
+      "start_utc": "2026-07-03T19:00:00Z",
+      "end_utc": "2026-10-18T10:00:00Z",
+      "bars_evaluated": 2559,
+      "total_trades": 61,
+      "wins": 18,
+      "losses": 43,
+      "win_rate_pct": 29.508196721311474,
+      "profit_factor": 0.6837973114450601,
+      "profit_factor_note": "computed",
+      "expectancy_usd": -23.834205088098766,
+      "net_return_pct": -14.538865103740353,
+      "max_drawdown_pct": 20.857039777307797,
+      "total_fees_usd": 386.1764068467935,
+      "total_funding_usd": -37.82312995281601,
+      "buy_and_hold_return_pct": 32.26086217454405,
+      "excess_return_vs_bh_pct": -46.79972727828441,
+      "sharpe_ratio": -2.1172210968457996,
+      "sortino_ratio": -2.9960065163971543,
+      "warnings": []
+    },
+    "delta_return_pp": -0.082937,
+    "delta_drawdown_pp": 0.130381,
+    "low_sample_size": false,
+    "market_counts": {
+      "normal": 7047,
+      "thin_volume": 315,
+      "volatility_spike": 315
+    },
+    "veto_counts": {
+      "volatility_spike": 4
+    },
+    "blocked_entries": [
+      {
+        "symbol": "ETH",
+        "bar_close_utc": "2026-07-05T23:00:00Z",
+        "regime_1h": "trending",
+        "side": "LONG",
+        "reason": "volatility_spike"
+      },
+      {
+        "symbol": "SOL",
+        "bar_close_utc": "2026-08-21T10:00:00Z",
+        "regime_1h": "trending",
+        "side": "LONG",
+        "reason": "volatility_spike"
+      },
+      {
+        "symbol": "ETH",
+        "bar_close_utc": "2026-09-11T16:00:00Z",
+        "regime_1h": "trending",
+        "side": "LONG",
+        "reason": "volatility_spike"
+      },
+      {
+        "symbol": "BTC",
+        "bar_close_utc": "2026-10-08T16:00:00Z",
+        "regime_1h": "trending",
+        "side": "SHORT",
+        "reason": "volatility_spike"
+      }
+    ]
+  },
+  "out_of_sample": {
+    "baseline": {
+      "window_name": "out_of_sample",
+      "start_utc": "2026-10-18T10:00:00Z",
+      "end_utc": "2026-12-28T12:00:00Z",
+      "bars_evaluated": 1706,
+      "total_trades": 46,
+      "wins": 13,
+      "losses": 33,
+      "win_rate_pct": 28.26086956521739,
+      "profit_factor": 0.7470856054793922,
+      "profit_factor_note": "computed",
+      "expectancy_usd": -17.134701866085464,
+      "net_return_pct": -9.213920598839724,
+      "max_drawdown_pct": 10.611054422020883,
+      "total_fees_usd": 170.43079235158046,
+      "total_funding_usd": 23.78498048738824,
+      "buy_and_hold_return_pct": -40.626072090245266,
+      "excess_return_vs_bh_pct": 31.41215149140554,
+      "sharpe_ratio": -1.8141673457287373,
+      "sortino_ratio": -2.574640898433749,
+      "warnings": []
+    },
+    "candidate": {
+      "window_name": "out_of_sample",
+      "start_utc": "2026-10-18T10:00:00Z",
+      "end_utc": "2026-12-28T12:00:00Z",
+      "bars_evaluated": 1706,
+      "total_trades": 45,
+      "wins": 12,
+      "losses": 33,
+      "win_rate_pct": 26.666666666666668,
+      "profit_factor": 0.6819500354842591,
+      "profit_factor_note": "computed",
+      "expectancy_usd": -21.71267892753316,
+      "net_return_pct": -11.432922730607755,
+      "max_drawdown_pct": 12.767545344884612,
+      "total_fees_usd": 163.8473236940704,
+      "total_funding_usd": 22.46283585588081,
+      "buy_and_hold_return_pct": -40.626072090245266,
+      "excess_return_vs_bh_pct": 29.19314935963751,
+      "sharpe_ratio": -2.3985478644893905,
+      "sortino_ratio": -3.3235360638710976,
+      "warnings": []
+    },
+    "delta_return_pp": -2.219002,
+    "delta_drawdown_pp": 2.156491,
+    "low_sample_size": false,
+    "market_counts": {
+      "normal": 4781,
+      "volatility_spike": 217,
+      "thin_volume": 120
+    },
+    "veto_counts": {
+      "volatility_spike": 10
+    },
+    "blocked_entries": [
+      {
+        "symbol": "BTC",
+        "bar_close_utc": "2026-10-24T15:00:00Z",
+        "regime_1h": "trending",
+        "side": "SHORT",
+        "reason": "volatility_spike"
+      },
+      {
+        "symbol": "ETH",
+        "bar_close_utc": "2026-10-24T15:00:00Z",
+        "regime_1h": "trending",
+        "side": "SHORT",
+        "reason": "volatility_spike"
+      },
+      {
+        "symbol": "BTC",
+        "bar_close_utc": "2026-10-24T16:00:00Z",
+        "regime_1h": "trending",
+        "side": "SHORT",
+        "reason": "volatility_spike"
+      },
+      {
+        "symbol": "SOL",
+        "bar_close_utc": "2026-10-24T16:00:00Z",
+        "regime_1h": "trending",
+        "side": "SHORT",
+        "reason": "volatility_spike"
+      },
+      {
+        "symbol": "BTC",
+        "bar_close_utc": "2026-10-24T17:00:00Z",
+        "regime_1h": "trending",
+        "side": "SHORT",
+        "reason": "volatility_spike"
+      },
+      {
+        "symbol": "SOL",
+        "bar_close_utc": "2026-11-21T04:00:00Z",
+        "regime_1h": "trending",
+        "side": "SHORT",
+        "reason": "volatility_spike"
+      },
+      {
+        "symbol": "BTC",
+        "bar_close_utc": "2026-12-03T16:00:00Z",
+        "regime_1h": "trending",
+        "side": "SHORT",
+        "reason": "volatility_spike"
+      },
+      {
+        "symbol": "BTC",
+        "bar_close_utc": "2026-12-05T00:00:00Z",
+        "regime_1h": "trending",
+        "side": "SHORT",
+        "reason": "volatility_spike"
+      },
+      {
+        "symbol": "ETH",
+        "bar_close_utc": "2026-12-05T00:00:00Z",
+        "regime_1h": "trending",
+        "side": "SHORT",
+        "reason": "volatility_spike"
+      },
+      {
+        "symbol": "SOL",
+        "bar_close_utc": "2026-12-05T00:00:00Z",
+        "regime_1h": "trending",
+        "side": "SHORT",
+        "reason": "volatility_spike"
+      }
+    ]
+  },
+  "paper_only": true,
+  "no_auto_promotion": true
+}

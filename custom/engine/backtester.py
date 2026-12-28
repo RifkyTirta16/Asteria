@@ -22,6 +22,7 @@ from __future__ import annotations
 import bisect
 import json
 import math
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any, Optional, Sequence
 
@@ -87,6 +88,7 @@ class WalkForwardBacktester:
         enable_trailing_stop: Optional[bool] = None,
         snapshot_store: Optional[SnapshotStore] = None,
         snapshot_staleness_ms: Optional[int] = None,
+        entry_veto: Callable[[Sequence[Candle]], str | None] | None = None,
     ) -> None:
         if not math.isfinite(initial_balance_usd) or initial_balance_usd <= 0.0:
             raise ValueError(f"initial_balance_usd must be finite and > 0, got {initial_balance_usd}")
@@ -133,6 +135,7 @@ class WalkForwardBacktester:
             if enable_trailing_stop is None
             else bool(enable_trailing_stop)
         )
+        self.entry_veto = entry_veto
         self.snapshot_store: Optional[SnapshotStore] = snapshot_store
         self.snapshot_staleness_ms: Optional[int] = (
             None if snapshot_staleness_ms is None else int(snapshot_staleness_ms)
@@ -352,6 +355,9 @@ class WalkForwardBacktester:
         )
         gate = RiskGate(config=self.risk_config)
 
+        # Within a run, consecutive hourly decisions often see the same closed 4h slice.
+        # Keep only the latest slice per symbol, never across datasets or simulations.
+        last_4h: dict[str, tuple[int, TimeframeIndicators]] = {}
         bar_equities: list[float] = []
         bar_close_dts: list[datetime] = []
         forced_end_closes = 0
@@ -428,10 +434,17 @@ class WalkForwardBacktester:
                         end_pos = bisect.bisect_right(tf_ts, max_open_ts)
                         if end_pos == 0:
                             continue
+                        if tf_key == "4h":
+                            cached = last_4h.get(sym)
+                            if cached is not None and cached[0] == end_pos:
+                                tfs[tf_key] = cached[1]
+                                continue
                         start_pos = max(0, end_pos - _MAX_INDICATOR_LOOKBACK)
                         closed_slice = candles_by_sym_tf[sym][tf_key][start_pos:end_pos]
                         if closed_slice:
                             tfs[tf_key] = compute_timeframe_indicators(tf_key, closed_slice)
+                            if tf_key == "4h":
+                                last_4h[sym] = (end_pos, tfs[tf_key])
 
                     if "1h" not in tfs:
                         continue
@@ -584,6 +597,7 @@ class WalkForwardBacktester:
                             recent_closed_trades=trader.get_closed_trades(limit=25),
                             eval_time_utc=bar_close_dt,
                         )
+                        veto_reason = None
                         cash_buffer_blocked = False
                         opened_position_id: Optional[str] = None
                         if decision.approved:
@@ -598,7 +612,14 @@ class WalkForwardBacktester:
                             est_cash_needed = (est_notional / decision.effective_leverage) + (
                                 est_notional * self.taker_fee_bps / 10_000.0
                             )
-                            if state.cash_balance_usd + 1e-9 >= est_cash_needed:
+                            cash_buffer_blocked = not (state.cash_balance_usd + 1e-9 >= est_cash_needed)
+                            # A research filter can only veto an otherwise executable order.
+                            # Recompute the cutoff per symbol, never reuse the last symbol's index.
+                            if not cash_buffer_blocked and self.entry_veto is not None:
+                                end = bisect.bisect_right(ts_by_sym_tf[sym]["1h"], bar_ts)
+                                start = max(0, end - _MAX_INDICATOR_LOOKBACK)
+                                veto_reason = self.entry_veto(candles_by_sym_tf[sym]["1h"][start:end])
+                            if not cash_buffer_blocked and veto_reason is None:
                                 opened = trader.open_position(
                                     decision=decision,
                                     thesis=debate.proposal.thesis,
@@ -627,8 +648,6 @@ class WalkForwardBacktester:
                                         else "neutral",
                                         entry_score=composite_score,
                                     )
-                            else:
-                                cash_buffer_blocked = True
 
                         if collect_telemetry:
                             bar_records.append(
@@ -660,6 +679,7 @@ class WalkForwardBacktester:
                                         decision.rejection_reasons
                                     ),
                                     cash_buffer_blocked=cash_buffer_blocked,
+                                    entry_veto_reason=veto_reason,
                                     opened_position_id=opened_position_id,
                                 )
                             )

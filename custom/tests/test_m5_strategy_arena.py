@@ -351,6 +351,31 @@ async def test_m5_arena_http_api_persistence_isolation_replay_and_no_portfolio_m
         assert run_a["no_auto_promotion"] is True
         assert len(run_a["participants"]) == 2
 
+        # The optional M6 comparison reads only the saved dataset and leaves the run intact.
+        study_url = f"/api/v1/arena/runs/{run_id_a}/regime-study"
+        assert (await alice_client.post(study_url)).status_code == 403
+        assert (await bob_client.post(study_url, headers=bob_csrf)).status_code == 404
+        response = await alice_client.post(study_url, headers=alice_csrf)
+        assert response.status_code == 200, response.text
+        study = response.json()
+        assert study["dataset_hash"] == run_a["manifest"]["dataset_hash"]
+        assert study["paper_only"] and study["no_auto_promotion"]
+        assert study["out_of_sample"]["low_sample_size"]
+        assert (await alice_client.get(f"/api/v1/arena/runs/{run_id_a}")).json() == run_a
+
+        # A frozen run with a funding gap is not comparable, even if candles are continuous.
+        incomplete = copy.deepcopy(fixture_ds)
+        incomplete["BTC"]["funding"].pop(85)
+        with monkeypatch.context() as scoped:
+            scoped.setattr(arena_router, "load_arena_dataset", lambda *_: (incomplete, "test_fixture"))
+            gap_run = await alice_client.post(
+                "/api/v1/arena/runs", json={"symbols": ["BTC"], "days": 7}, headers=alice_csrf
+            )
+        assert gap_run.status_code == 200
+        gap_id = gap_run.json()["manifest"]["run_id"]
+        refused = await alice_client.post(f"/api/v1/arena/runs/{gap_id}/regime-study", headers=alice_csrf)
+        assert refused.status_code == 409 and "funding" in refused.json()["detail"]
+
         # Main portfolio & automation worker MUST remain completely untouched!
         port = (await alice_client.get("/api/v1/portfolio")).json()
         assert port["cash_balance"] == pytest.approx(10_000.0)
