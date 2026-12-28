@@ -1,8 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import type { AutomationAction, AutomationStatusResponse } from "@/lib/api";
+import type { AutomationAction, AutomationMode, AutomationStatusResponse } from "@/lib/api";
 import {
+  classifyBotOperationalStatus,
   DISABLED_BOT_COMMANDS_G1,
   formatAutomationReason,
   formatAutomationStrategy,
@@ -41,7 +42,7 @@ interface BotControlPanelProps {
   onRetry: () => Promise<void>;
   onExecuteAction: (
     action: AutomationAction,
-    options?: { acknowledgeEmergencyStop?: boolean },
+    options?: { acknowledgeEmergencyStop?: boolean; mode?: AutomationMode },
   ) => Promise<boolean>;
   onRetryPendingAction: () => Promise<boolean>;
 }
@@ -74,10 +75,22 @@ export function BotControlPanel({
 }: BotControlPanelProps) {
   const [emergencyDialogOpen, setEmergencyDialogOpen] = useState(false);
   const [ackCheckedVersion, setAckCheckedVersion] = useState<number | null>(null);
+  const [startModeChoice, setStartModeChoice] = useState<{
+    version: number;
+    mode: AutomationMode;
+  } | null>(null);
+  const [paperConfirmVersion, setPaperConfirmVersion] = useState<number | null>(null);
 
   const isPrivateHidden = sessionState === "unauthenticated" || sessionState === "expired";
   const hasC2Status = !isPrivateHidden && automationPhase === "ready" && automationStatus !== null;
   const serverSupportsControls = hasC2Status && automationStatus.allowed_actions.length > 0;
+  const canStart = hasC2Status && automationStatus.allowed_actions.includes("start");
+  const selectedStartMode: AutomationMode =
+    hasC2Status && startModeChoice !== null && startModeChoice.version === automationStatus.version
+      ? startModeChoice.mode
+      : "observe";
+  const paperConfirmChecked =
+    hasC2Status && paperConfirmVersion !== null && paperConfirmVersion === automationStatus.version;
   const requiresEmergencyAck =
     hasC2Status &&
     automationStatus.state.toLowerCase() === "stopped" &&
@@ -85,6 +98,7 @@ export function BotControlPanel({
     automationStatus.allowed_actions.includes("start");
   const emergencyAckChecked =
     hasC2Status && ackCheckedVersion !== null && ackCheckedVersion === automationStatus.version;
+  const opStatus = hasC2Status ? classifyBotOperationalStatus(automationStatus, heartbeat) : null;
 
   const dataFreshAnswer =
     freshness.state === "loading" || readyPhase === "loading"
@@ -135,9 +149,14 @@ export function BotControlPanel({
       setEmergencyDialogOpen(true);
       return;
     }
-    void onExecuteAction(action, {
-      acknowledgeEmergencyStop: action === "start" && requiresEmergencyAck && emergencyAckChecked,
-    });
+    if (action === "start") {
+      void onExecuteAction("start", {
+        acknowledgeEmergencyStop: requiresEmergencyAck && emergencyAckChecked,
+        mode: selectedStartMode,
+      });
+      return;
+    }
+    void onExecuteAction(action);
   };
 
   const handleConfirmEmergencyStop = async () => {
@@ -155,10 +174,17 @@ export function BotControlPanel({
           {hasC2Status && serverStateBadge ? (
             <>
               <StatusBadge
-                tone={serverStateBadge.tone}
+                tone={
+                  serverStateBadge.label === "RUNNING" && opStatus && !opStatus.isHealthy
+                    ? "degraded"
+                    : serverStateBadge.tone
+                }
                 label={`STATE: ${serverStateBadge.label}`}
-                pulse={serverStateBadge.tone === "healthy" && !heartbeat.isStale}
+                pulse={Boolean(opStatus?.isHealthy)}
               />
+              {opStatus && opStatus.badgeLabel !== heartbeat.label && (
+                <StatusBadge tone={opStatus.tone} label={opStatus.badgeLabel} />
+              )}
               <StatusBadge tone={heartbeatTone(heartbeat.state)} label={heartbeat.label} />
             </>
           ) : (
@@ -196,6 +222,30 @@ export function BotControlPanel({
               <strong className="font-mono text-amber-300">STALE</strong> tanpa menimpa state server (
               <strong className="font-mono text-[#e6edf3]">{automationStatus.state.toUpperCase()}</strong>).
             </p>
+          </div>
+        )}
+
+        {/* M6.5 Distinct Operational Worker Status Banner (start accepted/awaiting heartbeat, waiting market, HOLD, paused, degraded) */}
+        {hasC2Status && opStatus && opStatus.kind !== "heartbeat_stale" && (
+          <div
+            role={opStatus.tone === "error" || opStatus.tone === "degraded" ? "alert" : "status"}
+            data-testid="bot-operational-status-banner"
+            data-status-kind={opStatus.kind}
+            className={[
+              "p-2.5 border space-y-1",
+              opStatus.tone === "healthy"
+                ? "bg-emerald-950/20 border-emerald-500/35"
+                : opStatus.tone === "error"
+                  ? "bg-red-950/30 border-red-500/45"
+                  : opStatus.tone === "degraded"
+                    ? "bg-amber-950/30 border-amber-500/45"
+                    : "bg-[#080c12] border-[#1c2533]",
+            ].join(" ")}
+          >
+            <div className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#e6edf3]">
+              {opStatus.headline}
+            </div>
+            <p className="font-sans text-xs text-[#cbd5e1] leading-relaxed">{opStatus.detail}</p>
           </div>
         )}
 
@@ -240,7 +290,12 @@ export function BotControlPanel({
             <div className="font-sans text-xs text-[#cbd5e1] leading-snug">{lastDecisionAnswer}</div>
             {lastDecisionInfo && lastDecisionInfo.timestampUtc !== "—" && (
               <div className="font-mono text-[10px] text-cyan-300 tabular-nums">
-                {lastDecisionInfo.timestampUtc}
+                Waktu keputusan: {lastDecisionInfo.timestampUtc}
+              </div>
+            )}
+            {lastDecisionInfo && lastDecisionInfo.candleCloseUtc !== "—" && (
+              <div className="font-mono text-[10px] text-[#9fb0c7] tabular-nums">
+                Tutup candle: {lastDecisionInfo.candleCloseUtc}
               </div>
             )}
             {lastDecisionInfo?.decisionId && (
@@ -322,6 +377,109 @@ export function BotControlPanel({
             </span>
           </div>
 
+          {/* M6.5 Mode selector before Start (observe safe default; explicit confirmation for paper) */}
+          {canStart && automationStatus && (
+            <div
+              data-testid="start-mode-selector"
+              className="p-2.5 bg-[#070a0f] border border-[#1d2736] space-y-2"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px]">
+                <span className="font-bold uppercase tracking-wider text-[#cbd5e1]">
+                  PILIH MODE SEBELUM START
+                </span>
+                <span className="text-[#8b9bb4]">
+                  Mode server terakhir:{" "}
+                  <strong className="text-amber-300">{automationStatus.mode.toUpperCase()}</strong>
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono text-[11px]">
+                <label
+                  className={[
+                    "flex items-start gap-2 p-2 border cursor-pointer transition-colors",
+                    selectedStartMode === "observe"
+                      ? "bg-emerald-950/25 border-emerald-500/55 text-[#e6edf3]"
+                      : "bg-[#0a0f17] border-[#1d2736] text-[#9fb0c7]",
+                  ].join(" ")}
+                >
+                  <input
+                    type="radio"
+                    name="bot-start-mode"
+                    value="observe"
+                    checked={selectedStartMode === "observe"}
+                    disabled={actionBusy}
+                    onChange={() => {
+                      setStartModeChoice({ version: automationStatus.version, mode: "observe" });
+                      setPaperConfirmVersion(null);
+                    }}
+                    className="mt-0.5 accent-emerald-400"
+                  />
+                  <span>
+                    <strong className="block text-emerald-300">OBSERVE (AMAN · BAWAAN)</strong>
+                    <span className="font-sans text-[11px] text-[#9fb0c7]">
+                      Mencatat keputusan &amp; sinyal tanpa membuka order simulasi baru.
+                    </span>
+                  </span>
+                </label>
+
+                <label
+                  className={[
+                    "flex items-start gap-2 p-2 border cursor-pointer transition-colors",
+                    selectedStartMode === "paper"
+                      ? "bg-amber-950/30 border-amber-500/60 text-[#e6edf3]"
+                      : "bg-[#0a0f17] border-[#1d2736] text-[#9fb0c7]",
+                  ].join(" ")}
+                >
+                  <input
+                    type="radio"
+                    name="bot-start-mode"
+                    value="paper"
+                    checked={selectedStartMode === "paper"}
+                    disabled={actionBusy}
+                    onChange={() => setStartModeChoice({ version: automationStatus.version, mode: "paper" })}
+                    className="mt-0.5 accent-amber-400"
+                  />
+                  <span>
+                    <strong className="block text-amber-300">PAPER (ORDER SIMULASI)</strong>
+                    <span className="font-sans text-[11px] text-[#9fb0c7]">
+                      Membuka posisi paper otomatis melalui RiskGate. Tidak ada uang asli.
+                    </span>
+                  </span>
+                </label>
+              </div>
+
+              {automationStatus.mode.toLowerCase() === "paper" && selectedStartMode === "observe" && (
+                <p className="font-sans text-[11px] text-cyan-200">
+                  Mode server terakhir adalah <strong className="font-mono">PAPER</strong>. Pilihan Start
+                  otomatis diarahkan ke <strong className="font-mono">OBSERVE</strong> sebagai pengaman; pilih
+                  PAPER secara eksplisit bila ingin melanjutkan order simulasi.
+                </p>
+              )}
+
+              {selectedStartMode === "paper" && (
+                <label
+                  data-testid="paper-mode-confirm-box"
+                  className="flex items-start gap-2.5 p-2 bg-amber-950/30 border border-amber-500/50 cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    checked={paperConfirmChecked}
+                    disabled={actionBusy}
+                    onChange={(e) =>
+                      setPaperConfirmVersion(e.target.checked ? automationStatus.version : null)
+                    }
+                    className="mt-0.5 h-3.5 w-3.5 accent-amber-500"
+                  />
+                  <span className="font-sans text-xs text-amber-100 leading-snug">
+                    Saya mengonfirmasi memulai bot pada mode{" "}
+                    <strong className="font-mono text-amber-300">PAPER</strong> (order simulasi otomatis dalam
+                    batas RiskGate; seluruh transaksi tetap paper-only).
+                  </span>
+                </label>
+              )}
+            </div>
+          )}
+
           {/* Explicit acknowledgement gate before restarting after emergency_stop */}
           {requiresEmergencyAck && (
             <label
@@ -391,7 +549,10 @@ export function BotControlPanel({
               const isAllowed = hasC2Status && automationStatus.allowed_actions.includes(cmd.id);
               const isForbidden = forbiddenActions.includes(cmd.id);
               const blockedByAck = cmd.id === "start" && requiresEmergencyAck && !emergencyAckChecked;
-              const isEnabled = isAllowed && !isForbidden && !actionBusy && !blockedByAck;
+              const blockedByPaperConfirm =
+                cmd.id === "start" && selectedStartMode === "paper" && !paperConfirmChecked;
+              const isEnabled =
+                isAllowed && !isForbidden && !actionBusy && !blockedByAck && !blockedByPaperConfirm;
               const isSubmittingThis = actionBusy && activeAction === cmd.id;
 
               return (
@@ -406,7 +567,9 @@ export function BotControlPanel({
                       ? "Tindakan dinonaktifkan oleh respons server (HTTP 403)."
                       : blockedByAck
                         ? "Centang pengakuan emergency_stop terlebih dahulu sebelum menyalakan ulang."
-                        : cmd.detail
+                        : blockedByPaperConfirm
+                          ? "Centang konfirmasi mode PAPER terlebih dahulu sebelum menekan Start."
+                          : cmd.detail
                   }
                   onClick={() => handleCommandClick(cmd.id)}
                   className={[

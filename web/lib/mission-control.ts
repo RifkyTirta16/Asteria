@@ -102,12 +102,19 @@ export const DISABLED_BOT_COMMANDS_G1: readonly DisabledBotCommand[] = [
 
 const REASON_LABELS: Record<string, string> = {
   never_started: "Bot belum pernah dijalankan pada akun ini",
-  user_paused: "Dijeda secara manual oleh pengguna",
-  paused_by_user: "Dijeda secara manual oleh pengguna",
+  user_paused: "Dijeda secara manual oleh pengguna — tidak membuka posisi baru",
+  paused_by_user: "Dijeda secara manual oleh pengguna — tidak membuka posisi baru",
   user_stopped: "Dihentikan oleh pengguna",
-  emergency_stop: "Dihentikan melalui Emergency Stop (memerlukan verifikasi sebelum start)",
-  stale_market_data: "Data pasar kedaluwarsa — entri baru diblokir",
-  stale_data: "Data pasar kedaluwarsa — entri baru diblokir",
+  emergency_stop: "Dihentikan melalui Emergency Stop — konfirmasi eksplisit diperlukan sebelum mulai kembali",
+  waiting_for_market: "Menunggu snapshot pasar dari ingestor — periksa koneksi dan proses ingestor",
+  stale_market_data: "Snapshot pasar di luar jendela 0–120 detik — periksa koneksi dan ingestor",
+  stale_data: "Snapshot pasar kedaluwarsa — entri baru diblokir",
+  invalid_market_data:
+    "Data snapshot pasar tidak valid — entri diblokir, periksa waktu UTC dan riwayat harga",
+  incomplete_closed_candles:
+    "Candle tertutup belum cukup atau terlambat — entri diblokir, periksa waktu UTC dan riwayat harga",
+  invalid_closed_candles:
+    "Candle tertutup tidak valid atau berlubang — entri diblokir, periksa waktu UTC dan riwayat harga",
   db_unavailable: "Database tidak tersedia — mutasi saldo diblokir",
   kill_switch_active: "Kill-switch akun aktif — entri baru diblokir",
   risk_limit_reached: "Batas risiko tercapai — entri baru diblokir",
@@ -115,6 +122,181 @@ const REASON_LABELS: Record<string, string> = {
   running: "Worker aktif mengevaluasi candle tertutup",
   healthy: "Worker berjalan normal",
 };
+
+const MARKET_BLOCKED_REASONS = new Set([
+  "waiting_for_market",
+  "stale_market_data",
+  "stale_data",
+  "invalid_market_data",
+  "incomplete_closed_candles",
+  "invalid_closed_candles",
+]);
+
+export type BotOperationalKind =
+  | "healthy_running"
+  | "running_hold"
+  | "awaiting_heartbeat"
+  | "heartbeat_stale"
+  | "waiting_market"
+  | "invalid_market"
+  | "paused"
+  | "degraded"
+  | "stopped_emergency"
+  | "stopped";
+
+export interface BotOperationalStatus {
+  kind: BotOperationalKind;
+  tone: BadgeTone;
+  badgeLabel: string;
+  headline: string;
+  detail: string;
+  isHealthy: boolean;
+}
+
+/**
+ * Classifies bot operational health from `state`, `reason`, `heartbeat_at`,
+ * `stale_after_seconds`, and `last_decision`. Never declares the bot healthy
+ * solely because `state === "running"`.
+ */
+export function classifyBotOperationalStatus(
+  status: AutomationStatusResponse | null,
+  heartbeat: HeartbeatFreshnessSummary,
+): BotOperationalStatus | null {
+  if (!status) return null;
+  const state = (status.state || "").trim().toLowerCase();
+  const reason = (status.reason || "").trim().toLowerCase();
+  const lastDecision =
+    status.last_decision && typeof status.last_decision === "object" ? status.last_decision : null;
+  const lastOutcome = (lastDecision?.outcome || lastDecision?.signal || "").trim().toUpperCase();
+
+  if (state === "stopped") {
+    if (reason === "emergency_stop") {
+      return {
+        kind: "stopped_emergency",
+        tone: "error",
+        badgeLabel: "EMERGENCY STOP",
+        headline: "Bot berhenti darurat — entri otomatis diblokir",
+        detail:
+          "Emergency Stop tidak melikuidasi posisi terbuka. Periksa penyebabnya dan centang konfirmasi eksplisit sebelum memulai kembali.",
+        isHealthy: false,
+      };
+    }
+    return {
+      kind: "stopped",
+      tone: "neutral",
+      badgeLabel: "BERHENTI",
+      headline: "Bot tidak aktif",
+      detail: formatAutomationReason(status.reason).summary,
+      isHealthy: false,
+    };
+  }
+
+  if (state === "paused") {
+    return {
+      kind: "paused",
+      tone: "degraded",
+      badgeLabel: "DIJEDA",
+      headline: "Bot dijeda — tidak membuka posisi baru",
+      detail: heartbeat.isStale
+        ? "Bot dijeda dan heartbeat worker melewati ambang kedaluwarsa. Pemantauan SL/TP tetap memerlukan ingestor aktif."
+        : "Entri baru dihentikan sementara. Gunakan Resume setelah data pasar segar terverifikasi.",
+      isHealthy: false,
+    };
+  }
+
+  if (state === "degraded") {
+    return {
+      kind: "degraded",
+      tone: "error",
+      badgeLabel: "TERDEGRADASI",
+      headline: "Bot terdegradasi — tidak membuka posisi baru",
+      detail: `${formatAutomationReason(status.reason).summary}. Untuk keluar dari degraded: gunakan Pause, tunggu data segar, lalu Resume.`,
+      isHealthy: false,
+    };
+  }
+
+  if (state === "running") {
+    if (!status.heartbeat_at) {
+      return {
+        kind: "awaiting_heartbeat",
+        tone: "degraded",
+        badgeLabel: "MENUNGGU HEARTBEAT",
+        headline: "Perintah Start/Resume diterima — worker belum memberi heartbeat",
+        detail:
+          "Tunggu proses runner mengirim heartbeat pertama. Bila tetap kosong, periksa proses automation_runner dan kesamaan database.",
+        isHealthy: false,
+      };
+    }
+
+    if (heartbeat.isStale) {
+      return {
+        kind: "heartbeat_stale",
+        tone: "degraded",
+        badgeLabel: "HEARTBEAT STALE",
+        headline: "Worker belum memberi kabar (heartbeat kedaluwarsa)",
+        detail: `Heartbeat terakhir ${formatRelativeAge(heartbeat.ageMs)} melewati ambang server ${heartbeat.thresholdSeconds ?? status.stale_after_seconds} detik. State server tetap RUNNING.`,
+        isHealthy: false,
+      };
+    }
+
+    if (reason === "waiting_for_market" || reason === "stale_market_data" || reason === "stale_data") {
+      return {
+        kind: "waiting_market",
+        tone: "degraded",
+        badgeLabel: "DATA PASAR BELUM SIAP",
+        headline: "Worker aktif, tetapi data pasar belum siap atau kedaluwarsa",
+        detail: formatAutomationReason(status.reason).summary,
+        isHealthy: false,
+      };
+    }
+
+    if (
+      reason === "invalid_market_data" ||
+      reason === "incomplete_closed_candles" ||
+      reason === "invalid_closed_candles"
+    ) {
+      return {
+        kind: "invalid_market",
+        tone: "error",
+        badgeLabel: "DATA CANDLE TIDAK VALID",
+        headline: "Entri diblokir karena data pasar atau candle tertutup tidak valid",
+        detail: formatAutomationReason(status.reason).summary,
+        isHealthy: false,
+      };
+    }
+
+    if (lastOutcome === "HOLD") {
+      return {
+        kind: "running_hold",
+        tone: "healthy",
+        badgeLabel: "AKTIF · HOLD SAH",
+        headline: "Worker sehat — keputusan terakhir HOLD (sah)",
+        detail:
+          "HOLD adalah keputusan deterministik yang sah ketika syarat sinyal tidak terpenuhi. Heartbeat bisa lebih baru daripada waktu keputusan.",
+        isHealthy: true,
+      };
+    }
+
+    return {
+      kind: "healthy_running",
+      tone: "healthy",
+      badgeLabel: "WORKER SEHAT",
+      headline: "Worker aktif dengan heartbeat segar",
+      detail:
+        "Evaluasi berjalan satu kali per candle tertutup. Waktu keputusan dan waktu tutup candle ditampilkan terpisah.",
+      isHealthy: true,
+    };
+  }
+
+  return {
+    kind: "stopped",
+    tone: "neutral",
+    badgeLabel: state.toUpperCase() || "UNKNOWN",
+    headline: `Status server: ${status.state}`,
+    detail: formatAutomationReason(status.reason).summary,
+    isHealthy: false,
+  };
+}
 
 export function parseUtcMs(iso: string | null | undefined): number | null {
   if (!iso) return null;
@@ -344,13 +526,22 @@ export function formatCurrencyAmount(amount: number | null | undefined, currency
 }
 
 export function evaluateBudgetMeter(spent: number, limit: number | null): BudgetMeterSummary {
-  if (limit === null || !Number.isFinite(limit) || limit <= 0 || !Number.isFinite(spent)) {
+  if (limit === null || !Number.isFinite(limit) || limit < 0 || !Number.isFinite(spent)) {
     return {
       pct: null,
       rawPct: null,
       tone: "neutral",
       statusLabel: "TANPA BATAS",
       limitReached: false,
+    };
+  }
+  if (limit === 0) {
+    return {
+      pct: 100,
+      rawPct: null,
+      tone: "error",
+      statusLabel: "BATAS NOL (DIBLOKIR)",
+      limitReached: true,
     };
   }
   const rawPct = (Math.max(0, spent) / limit) * 100;
@@ -426,14 +617,18 @@ export function formatAutomationStrategy(strategy: AutomationStatusResponse["str
 
 export function formatLastDecisionSummary(lastDecision: AutomationLastDecision | string | null): {
   timestampUtc: string;
+  candleCloseUtc: string;
   detail: string;
   decisionId: string | null;
+  outcome: string | null;
 } {
   if (!lastDecision) {
     return {
       timestampUtc: "—",
+      candleCloseUtc: "—",
       detail: "Belum ada keputusan tercatat pada akun ini.",
       decisionId: null,
+      outcome: null,
     };
   }
   if (typeof lastDecision === "string") {
@@ -441,25 +636,35 @@ export function formatLastDecisionSummary(lastDecision: AutomationLastDecision |
     if (parsed !== null) {
       return {
         timestampUtc: formatUtcTimestamp(lastDecision),
+        candleCloseUtc: "—",
         detail: `Keputusan terakhir pada ${formatUtcTimestamp(lastDecision)}.`,
         decisionId: null,
+        outcome: null,
       };
     }
     return {
       timestampUtc: "—",
+      candleCloseUtc: "—",
       detail: lastDecision,
       decisionId: null,
+      outcome: null,
     };
   }
-  const tsIso = lastDecision.occurred_at ?? lastDecision.decided_at ?? lastDecision.candle_close_at ?? null;
-  const tsFormatted = formatUtcTimestamp(tsIso);
+  const decidedIso =
+    lastDecision.occurred_at ?? lastDecision.decided_at ?? lastDecision.candle_close_at ?? null;
+  const tsFormatted = formatUtcTimestamp(decidedIso);
+  const candleCloseFormatted = formatUtcTimestamp(lastDecision.candle_close_at ?? null);
   const parts: string[] = [];
   if (lastDecision.symbol) parts.push(lastDecision.symbol.toUpperCase());
   const actionOrSignal = lastDecision.signal ?? lastDecision.action ?? lastDecision.outcome;
   if (actionOrSignal) parts.push(actionOrSignal.toUpperCase());
   if (lastDecision.reason) parts.push(lastDecision.reason);
+  const resolvedOutcome =
+    (lastDecision.outcome ?? lastDecision.signal ?? lastDecision.action ?? null)?.trim().toUpperCase() ||
+    null;
   return {
     timestampUtc: tsFormatted,
+    candleCloseUtc: candleCloseFormatted,
     detail:
       parts.length > 0
         ? parts.join(" · ")
@@ -467,6 +672,7 @@ export function formatLastDecisionSummary(lastDecision: AutomationLastDecision |
           ? `Keputusan terakhir tercatat pada ${tsFormatted}.`
           : "Keputusan tercatat tanpa ringkasan tambahan.",
     decisionId: lastDecision.decision_id ?? lastDecision.id ?? null,
+    outcome: resolvedOutcome,
   };
 }
 
@@ -579,6 +785,16 @@ export function deriveOverallPosture(params: {
   }
 
   if (automationPhase === "ready" && automationStatus) {
+    const botState = automationStatus.state.toLowerCase();
+    const botReason = (automationStatus.reason || "").trim().toLowerCase();
+    if (botState === "running" && !automationStatus.heartbeat_at) {
+      return {
+        level: "degraded",
+        tone: "degraded",
+        label: "MENUNGGU HEARTBEAT",
+        summary: "Perintah Start/Resume diterima server, tetapi worker belum mengirim heartbeat pertama.",
+      };
+    }
     if (heartbeat?.isStale) {
       return {
         level: "degraded",
@@ -587,7 +803,15 @@ export function deriveOverallPosture(params: {
         summary: `Heartbeat worker melewati ambang ${heartbeat.thresholdSeconds} detik (state server tetap ${automationStatus.state.toUpperCase()}).`,
       };
     }
-    if (automationStatus.state.toLowerCase() === "degraded") {
+    if (botState === "running" && MARKET_BLOCKED_REASONS.has(botReason)) {
+      return {
+        level: "degraded",
+        tone: "degraded",
+        label: "DATA PASAR BELUM SIAP",
+        summary: formatAutomationReason(automationStatus.reason).summary,
+      };
+    }
+    if (botState === "degraded") {
       return {
         level: "degraded",
         tone: "degraded",

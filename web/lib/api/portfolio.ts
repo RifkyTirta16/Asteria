@@ -32,6 +32,8 @@ export interface PaperPosition {
   size_coins: number;
   entry_price: number;
   mark_price?: number;
+  mark_stale?: boolean;
+  funding_usd?: number;
   stop_loss?: number | null;
   take_profit?: number | null;
   liquidation_price?: number | null;

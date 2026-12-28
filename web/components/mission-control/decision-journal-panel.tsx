@@ -60,6 +60,43 @@ function formatSignedPnl(val: number | null | undefined): string {
   return `${prefix}${fmtUsd(Math.abs(val), 2)}`;
 }
 
+function formatSignedFunding(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
+  const prefix = val > 0 ? "+" : val < 0 ? "-" : "";
+  return `${prefix}${fmtUsd(Math.abs(val), 4)}`;
+}
+
+function classifyEvaluationMethod(methodVersion: string): {
+  badgeLabel: string;
+  tone: BadgeTone;
+  isLedger: boolean;
+  isHorizon: boolean;
+} {
+  const m = (methodVersion || "").trim().toLowerCase();
+  if (m === "ledger_v1") {
+    return {
+      badgeLabel: "LEDGER_V1 · POSISI DITUTUP",
+      tone: "healthy",
+      isLedger: true,
+      isHorizon: false,
+    };
+  }
+  if (m === "horizon_v1") {
+    return {
+      badgeLabel: "HORIZON_V1 · TANPA TRANSAKSI",
+      tone: "paper",
+      isLedger: false,
+      isHorizon: true,
+    };
+  }
+  return {
+    badgeLabel: `MANUAL · ${methodVersion || "eval"}`,
+    tone: "neutral",
+    isLedger: false,
+    isHorizon: false,
+  };
+}
+
 function outcomeTone(outcome: string): BadgeTone {
   const up = outcome.toUpperCase();
   if (up === "PAPER_ORDER") return "healthy";
@@ -674,42 +711,91 @@ export function DecisionJournalPanel({ sessionState, userId, refreshSignal }: De
                               </div>
                             ) : (
                               <div className="space-y-1.5">
-                                {dec.evaluations.map((ev) => (
-                                  <div
-                                    key={ev.evaluation_id}
-                                    className="p-2 bg-[#090e16] border border-[#18202c] font-mono text-[11px] tabular-nums flex flex-wrap items-center justify-between gap-2"
-                                  >
-                                    <div className="space-y-0.5">
-                                      <div className="flex flex-wrap items-center gap-2">
-                                        <StatusBadge tone="neutral" label={ev.position_status} />
-                                        <span className="text-[#e6edf3]">Horizon {ev.horizon}</span>
-                                        <span className="text-[#7c8da6]">({ev.method_version})</span>
-                                      </div>
-                                      {ev.notes && (
-                                        <div className="font-sans text-[11px] text-[#9fb0c7]">{ev.notes}</div>
-                                      )}
-                                    </div>
-                                    <div className="text-right space-y-0.5">
+                                {(() => {
+                                  const hasLedgerEval = dec.evaluations.some(
+                                    (e) => e.method_version.trim().toLowerCase() === "ledger_v1",
+                                  );
+                                  const sortedEvals = [...dec.evaluations].sort((a, b) => {
+                                    const aLed =
+                                      a.method_version.trim().toLowerCase() === "ledger_v1" ? 0 : 1;
+                                    const bLed =
+                                      b.method_version.trim().toLowerCase() === "ledger_v1" ? 0 : 1;
+                                    return aLed - bLed;
+                                  });
+                                  return sortedEvals.map((ev) => {
+                                    const methodMeta = classifyEvaluationMethod(ev.method_version);
+                                    const isSecondaryManual =
+                                      hasLedgerEval && !methodMeta.isLedger && !methodMeta.isHorizon;
+                                    return (
                                       <div
-                                        className={
-                                          ev.pnl_after_fees_usd === null
-                                            ? "text-[#7c8da6]"
-                                            : ev.pnl_after_fees_usd >= 0
-                                              ? "text-emerald-400 font-bold"
-                                              : "text-red-400 font-bold"
-                                        }
+                                        key={ev.evaluation_id}
+                                        data-testid={`decision-eval-${ev.evaluation_id}`}
+                                        className="p-2 bg-[#090e16] border border-[#18202c] font-mono text-[11px] tabular-nums flex flex-wrap items-center justify-between gap-2"
                                       >
-                                        PnL:{" "}
-                                        {ev.pnl_after_fees_usd !== null
-                                          ? formatSignedPnl(ev.pnl_after_fees_usd)
-                                          : "N/A (non-trade)"}
+                                        <div className="space-y-0.5">
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            <StatusBadge
+                                              tone={methodMeta.tone}
+                                              label={methodMeta.badgeLabel}
+                                            />
+                                            <StatusBadge tone="neutral" label={ev.position_status} />
+                                            {isSecondaryManual && (
+                                              <StatusBadge
+                                                tone="degraded"
+                                                label="SEKUNDER · TIDAK DIHITUNG GANDA"
+                                              />
+                                            )}
+                                            <span className="text-[#e6edf3]">Horizon {ev.horizon}</span>
+                                          </div>
+                                          {ev.notes && (
+                                            <div className="font-sans text-[11px] text-[#9fb0c7]">
+                                              {ev.notes}
+                                            </div>
+                                          )}
+                                          {(ev.funding_usd !== null || ev.fees_usd !== null) && (
+                                            <div className="flex flex-wrap items-center gap-3 text-[10px] text-[#8b9bb4]">
+                                              {ev.funding_usd !== null && (
+                                                <span
+                                                  className={
+                                                    ev.funding_usd > 0
+                                                      ? "text-emerald-400"
+                                                      : ev.funding_usd < 0
+                                                        ? "text-red-400"
+                                                        : "text-[#8b9bb4]"
+                                                  }
+                                                >
+                                                  Funding: {formatSignedFunding(ev.funding_usd)}
+                                                </span>
+                                              )}
+                                              {ev.fees_usd !== null && (
+                                                <span>Biaya: {fmtUsd(ev.fees_usd, 4)}</span>
+                                              )}
+                                            </div>
+                                          )}
+                                        </div>
+                                        <div className="text-right space-y-0.5">
+                                          <div
+                                            className={
+                                              ev.pnl_after_fees_usd === null
+                                                ? "text-[#7c8da6]"
+                                                : ev.pnl_after_fees_usd >= 0
+                                                  ? "text-emerald-400 font-bold"
+                                                  : "text-red-400 font-bold"
+                                            }
+                                          >
+                                            PnL:{" "}
+                                            {ev.pnl_after_fees_usd !== null
+                                              ? formatSignedPnl(ev.pnl_after_fees_usd)
+                                              : "—"}
+                                          </div>
+                                          <div className="text-[10px] text-[#7c8da6]">
+                                            Dievaluasi: {formatUtcTimestamp(ev.evaluated_at)}
+                                          </div>
+                                        </div>
                                       </div>
-                                      <div className="text-[10px] text-[#7c8da6]">
-                                        Dievaluasi: {formatUtcTimestamp(ev.evaluated_at)}
-                                      </div>
-                                    </div>
-                                  </div>
-                                ))}
+                                    );
+                                  });
+                                })()}
                               </div>
                             )}
                           </div>

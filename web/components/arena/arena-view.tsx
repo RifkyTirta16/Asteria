@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   apiArenaCompareRuns,
   apiArenaCreateRun,
@@ -25,6 +25,7 @@ import { Navbar } from "@/components/navbar";
 import { StatusBar } from "@/components/status-bar";
 import { Button } from "@/components/ui/button";
 import { ArenaEquityChart } from "./arena-equity-chart";
+import { RegimeStudyPanel } from "./regime-study-panel";
 
 const ALL_PROFILES: readonly { id: ArenaProfile; label: string }[] = [
   { id: "baseline_legacy", label: "baseline_legacy (Acuan)" },
@@ -48,9 +49,11 @@ function fmtSignedUsd(v: number | null | undefined): string {
 
 export function ArenaView() {
   const [authState, setAuthState] = useState<"loading" | "authenticated" | "unauthenticated">("loading");
+  const [sessionGeneration, setSessionGeneration] = useState(0);
   const [runs, setRuns] = useState<ArenaRunSummary[]>([]);
   const [activeRun, setActiveRun] = useState<ArenaRunResult | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const launcherRef = useRef<HTMLElement | null>(null);
 
   // Runner form state
   const [symbol, setSymbol] = useState<string>("BTC");
@@ -107,17 +110,22 @@ export function ArenaView() {
     }
   }, []);
 
-  useEffect(() => {
-    const onExpired = () => {
-      setAuthState("unauthenticated");
-      setRuns([]);
-      setActiveRun(null);
-      setReplayResult(null);
-      setComparability(null);
-    };
-    window.addEventListener("asteria-session-expired", onExpired);
-    return () => window.removeEventListener("asteria-session-expired", onExpired);
+  const clearSessionArenaData = useCallback(() => {
+    setSessionGeneration((g) => g + 1);
+    setAuthState("unauthenticated");
+    setRuns([]);
+    setActiveRun(null);
+    setReplayResult(null);
+    setReplayError(null);
+    setComparability(null);
+    setCompareError(null);
+    setLoadError(null);
   }, []);
+
+  useEffect(() => {
+    window.addEventListener("asteria-session-expired", clearSessionArenaData);
+    return () => window.removeEventListener("asteria-session-expired", clearSessionArenaData);
+  }, [clearSessionArenaData]);
 
   useEffect(() => {
     let cancelled = false;
@@ -203,6 +211,10 @@ export function ArenaView() {
       setActiveRun(detail);
       setDecisionProfileFilter("ALL");
     } catch (err) {
+      if (apiErrorStatus(err) === 401) {
+        clearSessionArenaData();
+        return;
+      }
       setLoadError(apiErrorDetail(err) || "Gagal memuat detail run Arena.");
     }
   };
@@ -325,6 +337,7 @@ export function ArenaView() {
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-3 items-start">
               {/* Launcher */}
               <section
+                ref={launcherRef}
                 aria-labelledby="arena-launcher-heading"
                 data-testid="panel-arena-launcher"
                 className="terminal-panel xl:col-span-7"
@@ -720,6 +733,20 @@ export function ArenaView() {
                     </div>
                   </div>
                 </section>
+
+                {/* M6 Experimental Regime Study (FIX-11) */}
+                <RegimeStudyPanel
+                  runId={activeRun.manifest.run_id}
+                  runIncomplete={activeRun.manifest.incomplete}
+                  hasReplayDataset={
+                    runs.find((r) => r.run_id === activeRun.manifest.run_id)?.has_replay_dataset ?? true
+                  }
+                  sessionGeneration={sessionGeneration}
+                  onUnauthorized={clearSessionArenaData}
+                  onFocusLauncher={() => {
+                    launcherRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+                  }}
+                />
 
                 {/* Comparative Table across Windows */}
                 <section

@@ -3,7 +3,10 @@
 import { useEffect, useState } from "react";
 import {
   apiAutomationAiUsage,
+  apiErrorDetail,
   apiErrorStatus,
+  type AutomationAiPolicy,
+  type AutomationAiSpendSummary,
   type AutomationAiUsageDetailResponse,
   type AutomationStatusResponse,
 } from "@/lib/api";
@@ -16,10 +19,12 @@ import {
   type SessionAccessState,
 } from "@/lib/mission-control";
 import { Button } from "@/components/ui/button";
+import { AiPolicyForm } from "./ai-policy-form";
 import { StatusBadge } from "./status-badge";
 
 interface AiBudgetPanelProps {
   sessionState: SessionAccessState;
+  isOnline?: boolean;
   userId?: number | null;
   refreshSignal?: string | null;
   automationPhase: AutomationPhase;
@@ -34,6 +39,12 @@ function progressBarClass(tone: BadgeTone): string {
   if (tone === "degraded") return "bg-amber-400";
   if (tone === "healthy") return "bg-emerald-400";
   return "bg-cyan-400";
+}
+
+function formatLimitLabel(limit: number | null, currency: string): string {
+  if (limit === null) return "Tidak ditetapkan (blokir panggilan berbayar)";
+  if (limit === 0) return `${formatCurrencyAmount(0, currency)} (blokir panggilan berbayar)`;
+  return formatCurrencyAmount(limit, currency);
 }
 
 function BudgetMeterCard({
@@ -57,9 +68,7 @@ function BudgetMeterCard({
       </div>
       <div className="flex items-baseline justify-between gap-2">
         <span className="text-sm font-bold text-[#e6edf3]">{formatCurrencyAmount(spent, currency)}</span>
-        <span className="text-[10px] text-[#8b9bb4]">
-          Batas: {limit !== null ? formatCurrencyAmount(limit, currency) : "Tidak ditetapkan"}
-        </span>
+        <span className="text-[10px] text-[#8b9bb4]">Batas: {formatLimitLabel(limit, currency)}</span>
       </div>
       {meter.pct !== null && (
         <div className="space-y-1">
@@ -87,6 +96,7 @@ function BudgetMeterCard({
 
 export function AiBudgetPanel({
   sessionState,
+  isOnline = true,
   userId = null,
   refreshSignal = null,
   automationPhase,
@@ -97,11 +107,14 @@ export function AiBudgetPanel({
 }: AiBudgetPanelProps) {
   const isPrivateHidden = sessionState === "unauthenticated" || sessionState === "expired";
   const hasC2 = !isPrivateHidden && automationPhase === "ready" && automationStatus !== null;
-  const usage = hasC2 ? automationStatus.ai_usage : null;
 
   const [usageDetailRecord, setUsageDetailRecord] = useState<{
     userId: number | null;
     data: AutomationAiUsageDetailResponse;
+  } | null>(null);
+  const [usageFetchError, setUsageFetchError] = useState<{
+    userId: number | null;
+    message: string;
   } | null>(null);
 
   useEffect(() => {
@@ -114,6 +127,7 @@ export function AiBudgetPanel({
         if (cancelled) return;
         if (res && res.policy && res.spend && Array.isArray(res.items)) {
           setUsageDetailRecord({ userId, data: res });
+          setUsageFetchError(null);
         } else {
           setUsageDetailRecord(null);
         }
@@ -121,9 +135,22 @@ export function AiBudgetPanel({
       .catch((err) => {
         if (cancelled) return;
         const code = apiErrorStatus(err);
-        if (code === 401 || code === 404 || code === 501) {
+        if (code === 401) {
           setUsageDetailRecord(null);
+          setUsageFetchError(null);
+          window.dispatchEvent(new Event("asteria-session-expired"));
+          return;
         }
+        if (code === 404 || code === 501) {
+          setUsageDetailRecord(null);
+          setUsageFetchError(null);
+          return;
+        }
+        const detail = apiErrorDetail(err);
+        setUsageFetchError({
+          userId,
+          message: detail ? `HTTP ${code ?? "ERR"}: ${detail}` : "Gagal memuat rincian penggunaan AI.",
+        });
       });
     return () => {
       cancelled = true;
@@ -138,8 +165,25 @@ export function AiBudgetPanel({
       ? usageDetailRecord.data
       : null;
 
-  const dailyMeter = usage ? evaluateBudgetMeter(usage.spent_today, usage.daily_limit) : null;
-  const monthlyMeter = usage ? evaluateBudgetMeter(usage.spent_month, usage.monthly_limit) : null;
+  const activeUsageError =
+    sessionState === "authenticated" && usageFetchError !== null && usageFetchError.userId === userId
+      ? usageFetchError.message
+      : null;
+
+  const usage = hasC2 ? automationStatus.ai_usage : null;
+  const effectiveCurrency = (usage?.currency || usageDetail?.policy.currency || "USD").toUpperCase();
+  const effectiveSpentToday = usageDetail ? usageDetail.spend.spent_today : (usage?.spent_today ?? 0);
+  const effectiveSpentMonth = usageDetail ? usageDetail.spend.spent_month : (usage?.spent_month ?? 0);
+  const effectiveDailyLimit = usageDetail ? usageDetail.policy.daily_limit : (usage?.daily_limit ?? null);
+  const effectiveMonthlyLimit = usageDetail
+    ? usageDetail.policy.monthly_limit
+    : (usage?.monthly_limit ?? null);
+
+  const showActiveMeters = Boolean(usage) || Boolean(usageDetail?.policy.ai_enabled);
+  const dailyMeter = showActiveMeters ? evaluateBudgetMeter(effectiveSpentToday, effectiveDailyLimit) : null;
+  const monthlyMeter = showActiveMeters
+    ? evaluateBudgetMeter(effectiveSpentMonth, effectiveMonthlyLimit)
+    : null;
   const anyLimitReached = Boolean(dailyMeter?.limitReached || monthlyMeter?.limitReached);
 
   const headerBadge: { tone: BadgeTone; label: string } = isPrivateHidden
@@ -149,17 +193,35 @@ export function AiBudgetPanel({
       : automationPhase === "error"
         ? { tone: "error", label: "GAGAL MEMUAT" }
         : hasC2
-          ? usage
+          ? showActiveMeters
             ? {
                 tone: anyLimitReached
                   ? "error"
                   : dailyMeter?.tone === "degraded" || monthlyMeter?.tone === "degraded"
                     ? "degraded"
                     : "healthy",
-                label: `AKTIF · ${(usage.currency || "USD").toUpperCase()}`,
+                label: `AKTIF · ${effectiveCurrency}`,
               }
             : { tone: "neutral", label: "AI NONAKTIF / TANPA TARIF" }
           : { tone: "neutral", label: "BELUM TERSEDIA · C2/M4" };
+
+  const handlePolicySaved = (result: { policy: AutomationAiPolicy; spend: AutomationAiSpendSummary }) => {
+    setUsageDetailRecord((prev) => ({
+      userId,
+      data: {
+        policy: result.policy,
+        spend: result.spend,
+        items: prev && prev.userId === userId ? prev.data.items : [],
+      },
+    }));
+    void onRetry();
+  };
+
+  const handlePolicyUnauthorized = () => {
+    setUsageDetailRecord(null);
+    setUsageFetchError(null);
+    window.dispatchEvent(new Event("asteria-session-expired"));
+  };
 
   return (
     <section aria-labelledby="ai-budget-heading" className="terminal-panel" data-testid="panel-ai-budget">
@@ -196,7 +258,7 @@ export function AiBudgetPanel({
               COBA LAGI
             </Button>
           </div>
-        ) : hasC2 && usage && dailyMeter && monthlyMeter ? (
+        ) : hasC2 && showActiveMeters && dailyMeter && monthlyMeter ? (
           <>
             {anyLimitReached && (
               <div
@@ -208,32 +270,26 @@ export function AiBudgetPanel({
                   KUOTA ANGGARAN AI TERCAPAI:
                 </strong>{" "}
                 Panggilan AI berbayar ditahan oleh server. Mode deterministik tetap dapat beroperasi bila
-                diizinkan strategi.
+                diizinkan strategi; bila opini AI wajib, bot memilih HOLD.
               </div>
             )}
 
             <div className="grid grid-cols-1 gap-2">
               <BudgetMeterCard
-                title="PEMAKAIAN HARI INI"
-                spent={usage.spent_today}
-                limit={usage.daily_limit}
-                currency={usage.currency}
+                title="ESTIMASI BELANJA HARI INI (TERMASUK RESERVASI)"
+                spent={effectiveSpentToday}
+                limit={effectiveDailyLimit}
+                currency={effectiveCurrency}
                 meter={dailyMeter}
               />
               <BudgetMeterCard
-                title="PEMAKAIAN BULAN INI"
-                spent={usage.spent_month}
-                limit={usage.monthly_limit}
-                currency={usage.currency}
+                title="ESTIMASI BELANJA BULAN INI (TERMASUK RESERVASI)"
+                spent={effectiveSpentMonth}
+                limit={effectiveMonthlyLimit}
+                currency={effectiveCurrency}
                 meter={monthlyMeter}
               />
             </div>
-
-            <p className="p-2.5 bg-[#080c12] border border-[#1c2533] font-sans text-[11px] text-[#8b9bb4] leading-relaxed">
-              Seluruh angka biaya dilaporkan server dalam satu mata uang (
-              <strong className="font-mono text-[#e6edf3]">{usage.currency.toUpperCase()}</strong>). Asteria
-              tidak menaksir biaya di browser tanpa tarif resmi server.
-            </p>
 
             {usageDetail && usageDetail.spend.held_reservations_count > 0 && (
               <div
@@ -244,15 +300,26 @@ export function AiBudgetPanel({
                 <strong className="font-mono text-[10px] uppercase text-amber-300">
                   RESERVASI DITAHAN ({usageDetail.spend.held_reservations_count}):
                 </strong>{" "}
-                {formatCurrencyAmount(usageDetail.spend.held_reservations_cost, usage.currency)} sedang
-                ditahan (status <code>RESERVED</code>/<code>UNCERTAIN_BILLING</code>) hingga penagihan
-                provider jelas.
+                {formatCurrencyAmount(usageDetail.spend.held_reservations_cost, effectiveCurrency)} sedang
+                ditahan (status <code>RESERVED</code>/<code>UNCERTAIN_BILLING</code>). Nilai ini ditampilkan
+                terpisah dan <strong>sudah termasuk</strong> dalam total estimasi belanja di atas (tidak
+                dijumlahkan dua kali).
               </div>
             )}
+
+            <p className="p-2.5 bg-[#080c12] border border-[#1c2533] font-sans text-[11px] text-[#8b9bb4] leading-relaxed">
+              Seluruh angka biaya adalah estimasi tarif internal server dalam satu mata uang (
+              <strong className="font-mono text-[#e6edf3]">{effectiveCurrency}</strong>) dan{" "}
+              <strong className="text-[#cbd5e1]">hanya mencakup AI advisor worker</strong> (bukan AI Desk).
+              Asteria tidak menaksir biaya di browser tanpa tarif resmi server.
+            </p>
 
             {usageDetail && (
               <div className="p-2.5 bg-[#070a0f] border border-[#18202c] space-y-2 font-mono text-[10px]">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[#8b9bb4]">
+                  <span>
+                    PROVIDER: {(usageDetail.policy.advisor_provider || "TIDAK DIPILIH").toUpperCase()}
+                  </span>
                   <span>TARIF: {usageDetail.policy.tariff_version}</span>
                   <span>RETENSI: {usageDetail.policy.retention_days} HARI</span>
                   <span>
@@ -283,21 +350,66 @@ export function AiBudgetPanel({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono text-[11px] tabular-nums">
               <div className="p-2.5 bg-[#070a0f] border border-[#18202c]">
                 <div className="text-[9px] text-[#7c8da6]">PEMAKAIAN HARI INI</div>
-                <div className="text-sm font-bold text-[#7c8da6] mt-0.5">—</div>
-                <div className="text-[10px] text-[#697991]">Batas harian: —</div>
+                <div className="text-sm font-bold text-[#7c8da6] mt-0.5">
+                  {usageDetail ? formatCurrencyAmount(usageDetail.spend.spent_today, effectiveCurrency) : "—"}
+                </div>
+                <div className="text-[10px] text-[#697991]">
+                  Batas harian:{" "}
+                  {usageDetail ? formatLimitLabel(usageDetail.policy.daily_limit, effectiveCurrency) : "—"}
+                </div>
               </div>
               <div className="p-2.5 bg-[#070a0f] border border-[#18202c]">
                 <div className="text-[9px] text-[#7c8da6]">PEMAKAIAN BULAN INI</div>
-                <div className="text-sm font-bold text-[#7c8da6] mt-0.5">—</div>
-                <div className="text-[10px] text-[#697991]">Batas bulanan: —</div>
+                <div className="text-sm font-bold text-[#7c8da6] mt-0.5">
+                  {usageDetail ? formatCurrencyAmount(usageDetail.spend.spent_month, effectiveCurrency) : "—"}
+                </div>
+                <div className="text-[10px] text-[#697991]">
+                  Batas bulanan:{" "}
+                  {usageDetail ? formatLimitLabel(usageDetail.policy.monthly_limit, effectiveCurrency) : "—"}
+                </div>
               </div>
             </div>
+
+            {usageDetail && usageDetail.spend.held_reservations_count > 0 && (
+              <div
+                role="status"
+                data-testid="ai-held-reservations-banner"
+                className="p-2.5 bg-amber-950/25 border border-amber-500/40 font-sans text-[11px] text-amber-200 leading-relaxed"
+              >
+                <strong className="font-mono text-[10px] uppercase text-amber-300">
+                  RESERVASI DITAHAN ({usageDetail.spend.held_reservations_count}):
+                </strong>{" "}
+                {formatCurrencyAmount(usageDetail.spend.held_reservations_cost, effectiveCurrency)} sedang
+                ditahan dan sudah termasuk dalam total estimasi belanja di atas (tidak dijumlahkan dua kali).
+              </div>
+            )}
+
             <p className="p-2.5 bg-[#080c12] border border-[#1c2533] font-sans text-[11px] text-[#8b9bb4] leading-relaxed">
               {hasC2
                 ? "Server mengembalikan ai_usage = null (mode deterministik tanpa biaya AI atau tarif belum aktif). Asteria tidak menaksir biaya tanpa tarif resmi dari server."
                 : "Field ai_usage (mata uang, pemakaian harian/bulanan, dan batas anggaran) belum tersedia dari backend (menunggu C2/M4). Asteria tidak menaksir biaya tanpa tarif resmi server. Mode deterministik tetap berfungsi tanpa biaya API AI."}
             </p>
           </>
+        )}
+
+        {activeUsageError && (
+          <div role="alert" className="p-2.5 bg-red-950/25 border border-red-500/40 space-y-1.5">
+            <div className="font-mono text-[11px] font-bold text-red-300">
+              Gagal memuat kebijakan &amp; riwayat AI Advisor
+            </div>
+            <p className="font-sans text-xs text-[#cbd5e1]">{activeUsageError}</p>
+          </div>
+        )}
+
+        {/* FIX-10: AI Advisor & Budget Policy Form (loaded from server, never auto-saved) */}
+        {hasC2 && usageDetail && (
+          <AiPolicyForm
+            userId={userId}
+            isOnline={isOnline}
+            serverPolicy={usageDetail.policy}
+            onSaved={handlePolicySaved}
+            onUnauthorized={handlePolicyUnauthorized}
+          />
         )}
       </div>
     </section>

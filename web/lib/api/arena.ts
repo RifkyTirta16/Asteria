@@ -215,6 +215,71 @@ export interface ArenaComparabilityReport {
   differences: string[];
 }
 
+export type RegimeGuardReason =
+  "normal" | "thin_volume" | "volatility_spike" | "thin_and_spike" | "insufficient_history";
+
+export interface RegimeStudyPolicy {
+  version: string;
+  reference_hours: number;
+  min_turnover_ratio: number;
+  max_true_range_ratio: number;
+}
+
+export interface RegimeStudyWindowMetrics {
+  window_name: string;
+  start_utc: string;
+  end_utc: string;
+  bars_evaluated: number;
+  total_trades: number;
+  wins: number;
+  losses: number;
+  win_rate_pct: number;
+  profit_factor: number | null;
+  profit_factor_note: string;
+  expectancy_usd: number;
+  net_return_pct: number;
+  max_drawdown_pct: number;
+  total_fees_usd: number;
+  total_funding_usd: number;
+  buy_and_hold_return_pct: number;
+  excess_return_vs_bh_pct: number;
+  sharpe_ratio: number | null;
+  sortino_ratio: number | null;
+  warnings: string[];
+}
+
+export interface RegimeStudyBlockedEntry {
+  symbol: string;
+  bar_close_utc: string;
+  regime_1h: string;
+  side: string;
+  reason: string;
+}
+
+export interface RegimeStudyWindow {
+  baseline: RegimeStudyWindowMetrics;
+  candidate: RegimeStudyWindowMetrics;
+  delta_return_pp: number;
+  delta_drawdown_pp: number;
+  low_sample_size: boolean;
+  market_counts: Record<string, number>;
+  veto_counts: Record<string, number>;
+  blocked_entries: RegimeStudyBlockedEntry[];
+}
+
+export interface RegimeStudyResponse {
+  run_id: string;
+  dataset_hash: string;
+  assumptions_fingerprint: string;
+  symbols: string[];
+  baseline_profile: string;
+  policy: RegimeStudyPolicy;
+  in_sample: RegimeStudyWindow;
+  out_of_sample: RegimeStudyWindow;
+  paper_only: boolean;
+  no_auto_promotion: boolean;
+}
+
 export async function apiArenaListRuns(limit = 20): Promise<ArenaRunListResponse> {
   return apiRequest<ArenaRunListResponse>(`/api/v1/arena/runs?limit=${Math.max(1, Math.min(50, limit))}`);
 }
@@ -247,5 +312,15 @@ export async function apiArenaCompareRuns(runIdA: string, runIdB: string): Promi
 export async function apiArenaDeleteRun(runId: string): Promise<{ deleted: boolean; run_id: string }> {
   return apiRequest<{ deleted: boolean; run_id: string }>(`/api/v1/arena/runs/${encodeURIComponent(runId)}`, {
     method: "DELETE",
+  });
+}
+
+export async function apiArenaRegimeStudy(
+  runId: string,
+  options: { signal?: AbortSignal } = {},
+): Promise<RegimeStudyResponse> {
+  return apiRequest<RegimeStudyResponse>(`/api/v1/arena/runs/${encodeURIComponent(runId)}/regime-study`, {
+    method: "POST",
+    signal: options.signal,
   });
 }

@@ -243,36 +243,72 @@ export function PerformancePanel({
                 </p>
               ) : (
                 <div className="space-y-1.5 font-mono text-[11px] tabular-nums">
-                  {positions.slice(0, 5).map((pos) => (
-                    <div
-                      key={pos.id}
-                      className="p-2 bg-[#070a0f] border border-[#18202c] flex flex-wrap items-center justify-between gap-2"
-                    >
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-amber-400">{pos.symbol}-PERP</span>
-                        <span
-                          className={`px-1.5 py-0.5 text-[10px] font-bold border ${
-                            pos.side === "LONG"
-                              ? "bg-emerald-950/60 text-emerald-300 border-emerald-500/40"
-                              : "bg-red-950/60 text-red-300 border-red-500/40"
-                          }`}
-                        >
-                          {pos.side}
-                        </span>
-                        <span className="text-[#9fb0c7]">
-                          {pos.size_coins.toFixed(4)} @ {fmtPrice(pos.entry_price)}
-                        </span>
-                      </div>
-                      <span
-                        className={`font-bold ${
-                          pos.unrealized_pnl_usd >= 0 ? "text-emerald-400" : "text-red-400"
-                        }`}
+                  {positions.slice(0, 5).map((pos) => {
+                    const hasFunding =
+                      typeof pos.funding_usd === "number" && Number.isFinite(pos.funding_usd);
+                    const fundingVal = hasFunding ? (pos.funding_usd as number) : 0;
+                    const fundingSign = fundingVal > 0 ? "+" : fundingVal < 0 ? "-" : "";
+                    return (
+                      <div
+                        key={pos.id}
+                        data-testid={`open-position-row-${pos.id}`}
+                        className="p-2 bg-[#070a0f] border border-[#18202c] space-y-1"
                       >
-                        {pos.unrealized_pnl_usd >= 0 ? "+" : ""}
-                        {fmtUsd(pos.unrealized_pnl_usd)}
-                      </span>
-                    </div>
-                  ))}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-amber-400">{pos.symbol}-PERP</span>
+                            <span
+                              className={`px-1.5 py-0.5 text-[10px] font-bold border ${
+                                pos.side === "LONG"
+                                  ? "bg-emerald-950/60 text-emerald-300 border-emerald-500/40"
+                                  : "bg-red-950/60 text-red-300 border-red-500/40"
+                              }`}
+                            >
+                              {pos.side}
+                            </span>
+                            <span className="text-[#9fb0c7]">
+                              {pos.size_coins.toFixed(4)} @ {fmtPrice(pos.entry_price)}
+                            </span>
+                            {pos.mark_stale && <StatusBadge tone="degraded" label="HARGA KEDALUWARSA" />}
+                          </div>
+                          <span
+                            className={`font-bold ${
+                              pos.unrealized_pnl_usd >= 0 ? "text-emerald-400" : "text-red-400"
+                            }`}
+                          >
+                            {pos.unrealized_pnl_usd >= 0 ? "+" : ""}
+                            {fmtUsd(pos.unrealized_pnl_usd)}
+                          </span>
+                        </div>
+                        {(hasFunding || pos.mark_price !== undefined || pos.mark_stale) && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-[#8b9bb4]">
+                            <span>
+                              Mark:{" "}
+                              <strong className={pos.mark_stale ? "text-amber-300" : "text-[#cbd5e1]"}>
+                                {fmtPrice(pos.mark_price)}
+                              </strong>
+                              {pos.mark_stale ? " (kedaluwarsa)" : ""}
+                            </span>
+                            {hasFunding && (
+                              <span
+                                data-testid={`position-funding-${pos.id}`}
+                                className={
+                                  fundingVal > 0
+                                    ? "text-emerald-400"
+                                    : fundingVal < 0
+                                      ? "text-red-400"
+                                      : "text-[#8b9bb4]"
+                                }
+                              >
+                                Funding: {fundingSign}
+                                {fmtUsd(Math.abs(fundingVal), 4)}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                   {positions.length > 5 && (
                     <div className="text-[10px] text-[#7c8da6]">
                       +{positions.length - 5} posisi lainnya di halaman Portfolio.

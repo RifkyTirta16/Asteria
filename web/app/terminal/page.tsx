@@ -58,7 +58,8 @@ function Terminal() {
 
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [screenerMap, setScreenerMap] = useState<Record<string, ScreenerItem>>({});
-  const candles = useLiveCandles(selectedSymbol, interval, 120, !!selectedSymbol && chartLayout === "single");
+  // Leave enough bars before the visible window to seed the EMA-50 overlay.
+  const candles = useLiveCandles(selectedSymbol, interval, 160, !!selectedSymbol && chartLayout === "single");
   const { data: candleData, liveTick, wsState: candleWsState } = candles;
   const book = useOrderBook(selectedSymbol);
   const { activeWsBook } = book;

@@ -526,6 +526,71 @@ def test_markets_overview_and_candles_with_cache(client, monkeypatch):
     assert calls["n"] == 1
 
 
+def test_candle_history_pages_are_exclusive_and_cached_separately(client, monkeypatch):
+    from custom.api.routers import markets
+    from custom.data import hyperliquid
+
+    monkeypatch.setattr(markets, "_candle_cache", {})
+    monkeypatch.setattr(markets, "_CANDLE_CACHE_MAX_PAGES", 2)
+    first = (int(datetime.now(timezone.utc).timestamp()) // 60 - 44) * 60
+    rows = [
+        {"t": (first + n * 60) * 1000, "o": 101, "h": 102, "l": 98, "c": 100, "v": 50}
+        for n in range(45)
+    ]
+    ends = []
+
+    def snapshot(body, **kwargs):
+        req = body["req"]
+        ends.append(req["endTime"])
+        # The provider can include the boundary or return only fully
+        # closed bars. Subtracting 1 ms upstream would skip the previous bar.
+        end = req["endTime"]
+        if len(ends) == 3:
+            end = (end // 60_000 - 1) * 60_000
+        page = [row for row in rows if req["startTime"] <= row["t"] <= end]
+        return list(reversed(page + page[-1:]))
+
+    monkeypatch.setattr(hyperliquid, "post_info", snapshot)
+    url = "/api/v1/markets/BTC/candles?interval=1m&limit=20"
+    result = []
+    cursor = None
+    for count, more in [(20, True), (20, True), (5, False)]:
+        query = url if cursor is None else f"{url}&before={cursor}"
+        response = client.get(query)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        if cursor is not None:
+            assert ends[-1] == cursor * 1000
+        assert body["has_more"] is more
+        assert len(body["candles"]) == count
+        result = body["candles"] + result
+        cursor = result[0]["time"]
+        assert client.get(query).json()["cached"] is True
+    assert len(ends) == 3
+    assert len(markets._candle_cache) == 2
+    assert [c["time"] for c in result] == [row["t"] // 1000 for row in rows]
+    assert client.get(f"{url}&before={first}").json()["candles"] == []
+    assert client.get(f"{url}&before=0").status_code == 422
+    assert client.get(f"{url}&before={first * 1000}").status_code == 422
+
+
+def test_candle_history_does_not_cache_provider_errors_as_exhaustion(client, monkeypatch):
+    from custom.api.routers import markets
+    from custom.data import hyperliquid
+
+    monkeypatch.setattr(markets, "_candle_cache", {})
+    url = "/api/v1/markets/BTC/candles?interval=1d"
+    older = f"{url}&before=1700000000"
+    monkeypatch.setattr(hyperliquid, "post_info", lambda *a, **kw: {"error": "unavailable"})
+    assert client.get(older).status_code == 503
+    monkeypatch.setattr(hyperliquid, "post_info", lambda *a, **kw: [])
+    r = client.get(older)
+    assert r.status_code == 200
+    assert r.json()["candles"] == []
+    assert r.json()["has_more"] is False
+    assert client.get(url).status_code == 503
+
+
 def test_rate_limiting_on_login(client):
     hit_429 = False
     for _ in range(25):

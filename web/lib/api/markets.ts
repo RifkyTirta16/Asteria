@@ -96,6 +96,7 @@ export interface CandlesResponse {
   cached: boolean;
   indicators: TimeframeSummary;
   candles: CandlePoint[];
+  has_more?: boolean;
 }
 
 export interface OverviewMarketItem extends MarketQuote {
@@ -180,10 +181,11 @@ export async function apiMarketCandles(
   symbol: string,
   interval: "1m" | "5m" | "15m" | "1h" | "4h" | "1d" = "1h",
   limit = 120,
+  { before, signal }: { before?: number; signal?: AbortSignal } = {},
 ): Promise<CandlesResponse> {
-  return apiRequest(
-    `/api/v1/markets/${encodeURIComponent(symbol)}/candles?interval=${encodeURIComponent(interval)}&limit=${limit}`,
-  );
+  const params = new URLSearchParams({ interval, limit: String(limit) });
+  if (before !== undefined) params.set("before", String(before));
+  return apiRequest(`/api/v1/markets/${encodeURIComponent(symbol)}/candles?${params}`, { signal });
 }
 
 export async function apiMarketsLatest(): Promise<Record<string, MarketQuote>> {

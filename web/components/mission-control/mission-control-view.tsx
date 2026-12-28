@@ -23,8 +23,8 @@ export function MissionControlView() {
     mc.readyPhase === "error" ||
     mc.freshness.state === "error" ||
     mc.freshness.state === "stale" ||
-    (mc.automationPhase === "ready" &&
-      (mc.heartbeat.isStale || mc.automationStatus?.state.toLowerCase() === "degraded"));
+    mc.posture.level === "degraded" ||
+    mc.posture.level === "error";
 
   return (
     <div className="min-h-screen flex flex-col bg-[#05070a] text-[#e6edf3]">
@@ -191,6 +191,7 @@ export function MissionControlView() {
             />
             <AiBudgetPanel
               sessionState={mc.sessionState}
+              isOnline={mc.isOnline}
               userId={mc.portfolio?.user_id ?? null}
               refreshSignal={mc.lastCheckedAt}
               automationPhase={mc.automationPhase}
