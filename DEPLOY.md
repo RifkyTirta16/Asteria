@@ -25,7 +25,7 @@ Preview Vercel saja tidak menjalankan loop otomasi. Respons Start baru menyimpan
 
 ### Dependensi preview
 
-Backend memakai Python 3.14 dari [`.python-version`](.python-version) dan dependensi runtime dari [`requirements.txt`](requirements.txt) di root. [`.vercelignore`](.vercelignore) mengecualikan `custom/requirements.txt` yang mengimpor manifest induk dan menambahkan alat pengujian. Instalasi lokal dan GitHub Actions tetap memakai manifest lengkap di `custom/`.
+Backend memakai Python 3.14 dari [`.python-version`](.python-version) dan dependensi runtime dari [`requirements.txt`](requirements.txt) di root. [`.vercelignore`](.vercelignore) mengecualikan dua file khusus pengembangan. `custom/requirements.txt` mengimpor manifest induk dan menambahkan alat pengujian. `pyproject.toml` hanya mengonfigurasi pytest dan Ruff. Bila Vercel memilih file ini saat instalasi, paket FastAPI tidak ikut terpasang. Instalasi lokal dan GitHub Actions tetap memakai manifest lengkap di `custom/`.
 
 ## Layanan terpisah
 

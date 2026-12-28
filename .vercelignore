@@ -8,6 +8,7 @@
 /secrets
 /custom/tests
 /custom/requirements.txt
+/pyproject.toml
 /custom/asteria_storage.db
 /custom/asteria_storage.db-shm
 /custom/asteria_storage.db-wal
