@@ -26,6 +26,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from custom.api.main import app
+from custom.tests.automation_fixture import evaluate_fixture_cycle
 from custom.api.security import rate_limiter
 from custom.data.schemas import Candle
 from custom.engine.models import RiskConfig, TradeProposal
@@ -40,7 +41,6 @@ from custom.storage.repositories import AutomationRepository, PortfolioRepositor
 from custom.workers.autonomous_core import (
     AIAdviceOutcome,
     AIAdvisorTimeoutError,
-    evaluate_account_closed_candle,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -179,16 +179,16 @@ async def test_m4_two_accounts_isolation_and_anti_lookahead_replay(
         )
         assert st_res.status_code == 200, st_res.text
 
-        t0 = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)
-        t1 = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
-        t2 = datetime(2026, 12, 20, 14, 0, tzinfo=timezone.utc)
+        t0 = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0) - timedelta(days=2)
+        t1 = t0 + timedelta(hours=2)
+        t2 = t0 + timedelta(hours=4)
 
         async with factory() as sess:
             alice = await UserRepository(sess).get_by_email("alice_m4@example.com")
             assert alice is not None
             acct = await PortfolioRepository(sess).get_or_create_account(alice.id)
 
-            res_trade = await evaluate_account_closed_candle(
+            res_trade = await evaluate_fixture_cycle(
                 sess,
                 user_id=alice.id,
                 account_id=acct.id,
@@ -199,7 +199,7 @@ async def test_m4_two_accounts_isolation_and_anti_lookahead_replay(
             assert res_trade.outcome == "PAPER_ORDER"
             assert res_trade.decision_id is not None
 
-            res_hold = await evaluate_account_closed_candle(
+            res_hold = await evaluate_fixture_cycle(
                 sess,
                 user_id=alice.id,
                 account_id=acct.id,
@@ -213,10 +213,11 @@ async def test_m4_two_accounts_isolation_and_anti_lookahead_replay(
             # Close Alice's first position so a second PAPER_ORDER can open at t2.
             positions = await PortfolioRepository(sess).list_positions(alice.id)
             for p in positions:
-                await PortfolioRepository(sess).close_position(acct, p, exit_price=p.entry_price * 1.02)
+                closed = await PortfolioRepository(sess).close_position(acct, p, exit_price=p.entry_price * 1.02)
+                ledger_pnl = closed.realized_pnl_usd
             await sess.commit()
 
-            res_trade_2 = await evaluate_account_closed_candle(
+            res_trade_2 = await evaluate_fixture_cycle(
                 sess,
                 user_id=alice.id,
                 account_id=acct.id,
@@ -307,18 +308,18 @@ async def test_m4_two_accounts_isolation_and_anti_lookahead_replay(
         assert t2_item["evaluations"] == []
         assert isinstance(t2_item["factors"].get("mark_price"), float)
 
-        # Without cutoff, future evaluation is visible (2 evaluated trades: +145.5 - 80.0 = +65.5).
+        # Without cutoff the verified ledger result supersedes the first manual evaluation.
         full_res = await alice_client.get("/api/v1/automation/decisions")
         assert full_res.status_code == 200
         full_data = full_res.json()
         assert full_data["summary"]["trade_evaluated_count"] == 2
-        assert full_data["summary"]["trade_net_pnl_usd"] == 65.5
+        assert full_data["summary"]["trade_net_pnl_usd"] == pytest.approx(ledger_pnl - 80.0)
 
         # Original decision row remains immutable.
         detail_res = await alice_client.get(f"/api/v1/automation/decisions/{res_trade.decision_id}")
         assert detail_res.status_code == 200
         assert detail_res.json()["outcome"] == "PAPER_ORDER"
-        assert len(detail_res.json()["evaluations"]) == 1
+        assert {ev["method_version"] for ev in detail_res.json()["evaluations"]} == {"ledger_v1", "eval_v1"}
 
         # Strict two-account isolation: Bob cannot see, evaluate, export, or delete Alice's records.
         bob_list = await bob_client.get("/api/v1/automation/decisions")
@@ -548,7 +549,7 @@ async def test_m4_worker_ai_fallback_required_hold_and_export_delete_guard(
             u = await UserRepository(sess).get_by_email("worker_m4@example.com")
             assert u is not None
             acct = await PortfolioRepository(sess).get_or_create_account(u.id)
-            c1 = await evaluate_account_closed_candle(
+            c1 = await evaluate_fixture_cycle(
                 sess,
                 user_id=u.id,
                 account_id=acct.id,
@@ -592,7 +593,7 @@ async def test_m4_worker_ai_fallback_required_hold_and_export_delete_guard(
             u = await UserRepository(sess).get_by_email("worker_m4@example.com")
             assert u is not None
             acct = await PortfolioRepository(sess).get_or_create_account(u.id)
-            c2 = await evaluate_account_closed_candle(
+            c2 = await evaluate_fixture_cycle(
                 sess,
                 user_id=u.id,
                 account_id=acct.id,

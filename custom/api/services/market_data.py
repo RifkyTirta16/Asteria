@@ -124,6 +124,10 @@ async def _fetch_live_perp_market_on_demand(symbol: str) -> PerpMarketData:
     return perp
 
 
+def fresh_quote(recorded_at: datetime) -> bool:
+    return 0 <= (datetime.now(timezone.utc) - ensure_utc(recorded_at)).total_seconds() <= 120
+
+
 async def build_snapshot_from_db(
     session: DBSession,
     symbol: str,
@@ -138,14 +142,14 @@ async def build_snapshot_from_db(
     snapshot_source = "db_snapshot"
     collected_at = datetime.now(timezone.utc)
 
-    should_fetch_live = mkt_row is None or (
+    should_fetch_live = mkt_row is None or not fresh_quote(mkt_row.recorded_at_utc) or (
         allow_live_fetch and (mkt_row.source or "") == "hyperliquid_on_demand"
     )
     if should_fetch_live:
         if not allow_live_fetch:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=f"Belum ada snapshot pasar live untuk {sym}. Jalankan market ingestor terlebih dahulu.",
+                detail=f"Belum ada snapshot pasar terbaru untuk {sym}. Jalankan market ingestor terlebih dahulu.",
             )
         try:
             perp_market = await _fetch_live_perp_market_on_demand(sym)
@@ -331,7 +335,7 @@ async def load_quotes_map_for_symbols(
         if sym in quotes:
             continue
         row = await snap_repo.latest_market(sym)
-        if row is not None:
+        if row is not None and fresh_quote(row.recorded_at_utc):
             raw = row.raw_json if isinstance(row.raw_json, dict) else {}
             quotes[sym] = {
                 "symbol": sym,

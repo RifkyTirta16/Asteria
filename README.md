@@ -19,7 +19,7 @@ npm ci --prefix web
 .venv/bin/python -m custom.scripts.local
 ```
 
-Buka [Terminal](http://127.0.0.1:3000/terminal). Launcher menyalakan FastAPI, worker pengumpul data dan Next.js. Tekan `Ctrl+C` untuk menghentikan ketiganya. Kalau port sedang dipakai, hentikan salinan lama atau gunakan port dan database berbeda seperti pada [tes browser](#tes-browser).
+Buka [Terminal](http://127.0.0.1:3000/terminal). Launcher menyalakan FastAPI, pengumpul data pasar, worker otomasi dan Next.js. Tekan `Ctrl+C` untuk menghentikan keempatnya. Kalau port sedang dipakai, hentikan salinan lama atau gunakan port dan database berbeda seperti pada [tes browser](#tes-browser).
 
 | Coba di web | Yang bisa diperiksa |
 | --- | --- |
@@ -27,6 +27,8 @@ Buka [Terminal](http://127.0.0.1:3000/terminal). Launcher menyalakan FastAPI, wo
 | [Screener](http://127.0.0.1:3000/screener) dan [Terminal](http://127.0.0.1:3000/terminal) | Cari kontrak, ganti timeframe, lihat grafik tunggal atau empat grafik dan kedalaman pasar |
 | [Whales](http://127.0.0.1:3000/whales) | Eksposur wallet dan perubahan posisi yang teramati |
 | [Research](http://127.0.0.1:3000/research) | Laporan strategi, perbandingan buy-and-hold dan backtest pada periode terpisah |
+| [Arena](http://127.0.0.1:3000/arena) | Bandingkan profil dan verifikasi replay. [Studi rezim M6](docs/REGIME_STUDY.md) tersedia lewat API terpisah. |
+| [Mission Control](http://127.0.0.1:3000/mission-control) | Mulai dengan observe, periksa heartbeat dan jurnal. [Panduan M6.5](docs/OPERATIONS_M65.md) menjelaskan alasan bot menunggu, batas AI dan pemulihan. |
 | [AI Desk](http://127.0.0.1:3000/desk) | Tesis analis, keberatan skeptis, keputusan risiko dan riwayat |
 | [Portfolio](http://127.0.0.1:3000/portfolio) dan [Alerts](http://127.0.0.1:3000/alerts) | Posisi paper, jurnal, watchlist dan notifikasi per akun |
 
@@ -37,6 +39,8 @@ Daftar lewat [Register](http://127.0.0.1:3000/register) untuk fitur akun. Gunaka
 - Launcher membaca variabel proses, lalu `.env` dan `data/local.env` sebagai cadangan. Lihat [.env.example](.env.example) untuk nama variabel. Kunci lokal dibuat sekali jika berkas cadangan belum ada.
 - **Jika sudah memiliki data BYOK, pertahankan `ASTERIA_MASTER_KEY` yang lama.** Cadangkan kunci secara aman dan terpisah dari database. Jangan kirim `.env`, `data/local.env` atau URL database berisi kredensial ke Git.
 - Web lokal memakai `custom/asteria_storage.db` secara default. Ledger CLI menggunakan penyimpanan terpisah. `DATABASE_URL` dapat menunjuk ke PostgreSQL. Jalankan migrasi pada database tujuan sebelum menyalakan API dan worker dengan PostgreSQL.
+- Sebelum upgrade SQLite lama, hentikan proses lain yang memakai database yang sama. Launcher memeriksa revisi dan membuat backup privat di `data/backups/` bila diperlukan. Siapkan ruang kosong setidaknya sebesar database. [Detail pemulihan](docs/OPERATIONS_M65.md#pemulihan-sqlite).
+- Runner dapat dijalankan terpisah dengan `.venv/bin/python -m custom.workers.automation_runner` setelah migrasi. Akun baru berhenti secara default. AI memerlukan pilihan provider, BYOK aktif dan dua batas biaya positif. Pengaturan melalui API sudah tersedia. UI pengaturan masih dalam tugas Gemini.
 - Redis opsional untuk satu proses lokal. Tanpa Redis, API membaca snapshot terbaru dari database ketika ada klien WebSocket. Worker mengevaluasi alert setelah siklus pengumpulan berhasil.
 - Grafik memakai data historis melalui REST dan pembaruan WebSocket langsung dari Hyperliquid. Saat koneksi exchange putus, tab aktif memakai polling REST. Status pekerjaan backtest disimpan di memori proses API dan hilang saat proses dimulai ulang.
 
@@ -71,7 +75,7 @@ flowchart LR
 | FastAPI | [Registrasi aplikasi](custom/api/main.py), [router](custom/api/routers), [layanan bersama](custom/api/services), [model permintaan](custom/api/schemas.py), [WebSocket dan lifecycle](custom/api/runtime.py) |
 | Data pasar | [Konektor dan parser](custom/data), [worker](custom/workers), [penyimpanan](custom/storage/repos), [migrasi](custom/storage/migrations) |
 | Analisis dan simulasi | [AI Desk](custom/engine/ai_desk.py), [aturan deterministik](custom/engine/deterministic.py), [RiskGate](custom/engine/risk_gate.py), [ledger paper](custom/engine/paper_trader.py) |
-| Riset | [Backtester](custom/engine/backtester.py), [metrik](custom/engine/backtest_metrics.py), [walk-forward](custom/research), [laporan yang dipakai web](custom/reports) |
+| Riset | [Arena](custom/engine/arena.py), [studi rezim](custom/research/regime_study.py), [backtester](custom/engine/backtester.py), [metrik](custom/engine/backtest_metrics.py), [walk-forward](custom/research), [laporan yang dipakai web](custom/reports) |
 | CLI dan desktop | [CLI](custom/cli.py), [tampilan Rich](custom/console), [integrasi Fincept dan MCP](custom/integration) |
 
 [FinceptTerminal](FinceptTerminal/) adalah salinan source upstream yang masih dilacak Git dan dipakai untuk kompatibilitas desktop. Batas integrasinya ada di [upstream.py](custom/integration/upstream.py). Web bisa dijalankan tanpa membangun Qt. Lihat [lisensi upstream](FinceptTerminal/LICENSE).

@@ -11,12 +11,14 @@ Strictly separate from `custom/workers/market_ingestor.py`:
 
 from __future__ import annotations
 
+import inspect
 import math
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Final, Optional, Sequence
+from typing import Awaitable, Callable, Final, Optional, Sequence
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from custom.api.services.accounts import (
@@ -27,13 +29,10 @@ from custom.api.services.accounts import (
     orm_positions_to_domain,
     risk_config_from_account,
 )
-from custom.data.hyperliquid import TIMEFRAME_INTERVAL_MS, compute_timeframe_indicators
+from custom.data.hyperliquid import TIMEFRAME_INTERVAL_MS
 from custom.data.schemas import (
     Candle,
     MarketWhaleSnapshot,
-    OnChainFlowSummary,
-    OrderbookSummary,
-    PerpMarketData,
 )
 from custom.engine.copilot import LIVE_EXECUTION_HARD_DISABLED, PAPER_COPILOT_ONLY
 from custom.engine.deterministic import evaluate_strategy
@@ -146,52 +145,6 @@ def validate_closed_candles(
     return closed, latest_close_utc, None
 
 
-def _build_snapshot_from_candles(
-    *,
-    symbol: str,
-    timeframe: str,
-    closed_candles: Sequence[Candle],
-    candle_close_utc: datetime,
-    funding_rate_hourly: float,
-    spread_bps: float,
-) -> MarketWhaleSnapshot:
-    tf = timeframe.strip().lower()
-    indicators = compute_timeframe_indicators(tf, list(closed_candles))  # type: ignore[arg-type]
-    mark = float(closed_candles[-1].close)
-    half_spread = mark * (max(0.1, spread_bps) / 20_000.0)
-    ob = OrderbookSummary(
-        best_bid=max(1e-9, mark - half_spread),
-        best_ask=mark + half_spread,
-        mid_price=mark,
-        spread_bps=max(0.1, spread_bps),
-        bid_notional_top_n=1_000_000.0,
-        ask_notional_top_n=1_000_000.0,
-        imbalance_ratio=0.0,
-        levels=10,
-    )
-    perp = PerpMarketData(
-        symbol=symbol.upper(),
-        mark_price=mark,
-        oracle_price=mark,
-        mid_price=mark,
-        funding_rate_hourly=funding_rate_hourly,
-        funding_rate_annualized_pct=funding_rate_hourly * 24.0 * 365.0 * 100.0,
-        open_interest_coins=1_000.0,
-        open_interest_usd=1_000.0 * mark,
-        volume_24h_usd=max(1.0, float(closed_candles[-1].volume) * mark),
-        orderbook=ob,
-        timeframes={tf: indicators},
-    )
-    return MarketWhaleSnapshot(
-        collected_at_utc=candle_close_utc,
-        source="autonomous_closed_candle",
-        symbols=[symbol.upper()],
-        markets={symbol.upper(): perp},
-        whales=[],
-        onchain_flows=OnChainFlowSummary(status="disabled_no_api_key", reason="Deterministic autonomous cycle"),
-    )
-
-
 def _default_proposal_evaluator(
     strategy_name: str,
     risk_cfg: RiskConfig,
@@ -206,8 +159,8 @@ def _default_proposal_evaluator(
     debate = evaluate_strategy(
         strategy_profile=profile,
         risk_config=risk_cfg,
-        analyst_config={"name": "Deterministic Analyst"},
-        skeptic_config={"name": "Deterministic Bear Skeptic"},
+        analyst_config={"id": "analyst", "name": "Deterministic Analyst"},
+        skeptic_config={"id": "skeptic", "name": "Deterministic Bear Skeptic"},
         snapshot=snapshot,
         symbol=symbol.upper(),
         requested_leverage=min(3.0, risk_cfg.max_leverage),
@@ -223,13 +176,15 @@ async def evaluate_account_closed_candle(
     account_id: int,
     candles: Sequence[Candle],
     now_utc: Optional[datetime] = None,
-    funding_rate_hourly: float = 0.0,
-    spread_bps: float = 2.0,
+    snapshot: MarketWhaleSnapshot,
+    monitor_positions: bool = True,
     trusted_mark_price: Optional[float] = None,
     lease_seconds: int = 60,
     max_candle_age_seconds: int = 3900,
     proposal_fn: Optional[Callable[[str, RiskConfig, MarketWhaleSnapshot, str], TradeProposal]] = None,
-    ai_advisor_fn: Optional[Callable[[str, RiskConfig, MarketWhaleSnapshot, str], AIAdviceOutcome]] = None,
+    ai_advisor_fn: Optional[
+        Callable[[str, RiskConfig, MarketWhaleSnapshot, str], AIAdviceOutcome | Awaitable[AIAdviceOutcome]]
+    ] = None,
     ai_provider: str = "gemini",
     ai_model: str = "gemini-2.5-flash",
     ai_max_input_tokens: int = 2000,
@@ -237,10 +192,13 @@ async def evaluate_account_closed_candle(
     before_commit_hook: Optional[Callable[[], None]] = None,
 ) -> CycleResult:
     """Execute one atomic closed-candle autonomous cycle for a single account."""
-    if not (PAPER_TRADING_ONLY and PAPER_COPILOT_ONLY and LIVE_EXECUTION_HARD_DISABLED and PAPER_AUTOMATION_ONLY):
+    if not (
+        PAPER_TRADING_ONLY and PAPER_COPILOT_ONLY and LIVE_EXECUTION_HARD_DISABLED and PAPER_AUTOMATION_ONLY
+    ):
         raise RuntimeError("LIVE_EXECUTION_HARD_DISABLED invariant violated.")
 
     now = ensure_utc(now_utc) if now_utc is not None else datetime.now(timezone.utc)
+    started = time.monotonic()
     auto_repo = AutomationRepository(session)
     port_repo = PortfolioRepository(session)
 
@@ -271,10 +229,10 @@ async def evaluate_account_closed_candle(
     if trusted_mark_price is not None and math.isfinite(trusted_mark_price) and trusted_mark_price > 0.0:
         effective_mark = float(trusted_mark_price)
     elif closed_candles:
-        effective_mark = float(closed_candles[-1].close)
+        effective_mark = snapshot.markets[symbol].mark_price
 
     closed_trades = []
-    if effective_mark is not None:
+    if monitor_positions and effective_mark is not None:
         closed_trades = await port_repo.evaluate_sl_tp_for_account(
             account,
             {symbol: effective_mark},
@@ -318,6 +276,17 @@ async def evaluate_account_closed_candle(
             closed_positions_count=len(closed_trades),
         )
 
+    market = snapshot.markets[symbol]
+    funding_rate_hourly = market.funding_rate_hourly
+    spread_bps = market.orderbook.spread_bps
+    expected_version = state_row.version
+    policy = (
+        state_row.ai_enabled,
+        state_row.ai_requires_opinion,
+        state_row.advisor_provider,
+        state_row.ai_daily_limit,
+        state_row.ai_monthly_limit,
+    )
     # 2. Claim single evaluation slot with lease & ownership token.
     claimed, owner_token, claim = await auto_repo.claim_candle_slot(
         user_id=user_id,
@@ -330,6 +299,8 @@ async def evaluate_account_closed_candle(
         now_utc=now,
     )
     if not claimed or owner_token is None or claim is None:
+        state_row.heartbeat_at = now
+        state_row.next_evaluation_at = candle_close_utc + timedelta(milliseconds=interval_ms)
         await session.commit()
         return CycleResult(
             status="already_claimed",
@@ -342,15 +313,6 @@ async def evaluate_account_closed_candle(
 
     # 3. Evaluate deterministic signal & RiskGate (zero LLM calls).
     next_eval_utc = candle_close_utc + timedelta(milliseconds=interval_ms)
-    snapshot = _build_snapshot_from_candles(
-        symbol=symbol,
-        timeframe=timeframe,
-        closed_candles=closed_candles,
-        candle_close_utc=candle_close_utc,
-        funding_rate_hourly=funding_rate_hourly,
-        spread_bps=spread_bps,
-    )
-
     try:
         # 4. Re-read account & automation state fresh right before finalizing / opening paper position.
         acct_stmt = select(PaperAccount).where(
@@ -363,11 +325,37 @@ async def evaluate_account_closed_candle(
             acct_stmt = acct_stmt.with_for_update()
             state_stmt = state_stmt.with_for_update()
 
-        fresh_account = (await session.execute(acct_stmt)).scalar_one()
-        fresh_state = (await session.execute(state_stmt)).scalar_one()
+        async def locked_rows():
+            if session.bind.dialect.name == "sqlite":
+                # Obtain SQLite's writer lock before re-reading both records.
+                await session.execute(
+                    update(PaperAccount)
+                    .where(PaperAccount.id == account_id, PaperAccount.user_id == user_id)
+                    .values(cash_balance=PaperAccount.cash_balance)
+                )
+            return (
+                (await session.execute(acct_stmt.execution_options(populate_existing=True))).scalar_one(),
+                (await session.execute(state_stmt.execution_options(populate_existing=True))).scalar_one(),
+            )
+
+        def still_running(row):
+            return (
+                row.state == "running"
+                and row.version == expected_version
+                and policy
+                == (
+                    row.ai_enabled,
+                    row.ai_requires_opinion,
+                    row.advisor_provider,
+                    row.ai_daily_limit,
+                    row.ai_monthly_limit,
+                )
+            )
+
+        fresh_account, fresh_state = await locked_rows()
         risk_cfg = risk_config_from_account(fresh_account.risk_config_json)
         evaluator = proposal_fn or _default_proposal_evaluator
-        mark_px = float(closed_candles[-1].close)
+        mark_px = market.mark_price
 
         mem_repo = AIMemoryRepository(session)
         ai_used = False
@@ -376,7 +364,14 @@ async def evaluate_account_closed_candle(
         ai_fallback_reason: Optional[str] = None
         proposal: Optional[TradeProposal] = None
 
-        if fresh_state.ai_enabled and ai_advisor_fn is not None:
+        if fresh_state.ai_enabled and ai_advisor_fn is None:
+            ai_fallback_reason = "Advisor unavailable. Check provider, BYOK and both spending limits."
+        if (
+            still_running(fresh_state)
+            and fresh_state.ai_enabled
+            and ai_advisor_fn is not None
+            and not fresh_account.kill_switch_active
+        ):
             budget_req_id = f"cycle-{claim.id}-{candle_close_utc.strftime('%Y%m%dT%H%M')}"
             reservation = await mem_repo.reserve_ai_budget(
                 user_id=user_id,
@@ -393,12 +388,14 @@ async def evaluate_account_closed_candle(
                 ai_usage_id = reservation.usage_record.id
             await session.commit()
 
-            if not reservation.allowed or reservation.usage_record is None:
-                ai_fallback_reason = reservation.reason
+            if not reservation.allowed or reservation.usage_record is None or reservation.replay:
+                ai_fallback_reason = "prior_reservation" if reservation.replay else reservation.reason
             else:
                 usage_uid = reservation.usage_record.usage_id
                 try:
                     advice = ai_advisor_fn(fresh_state.strategy_name, risk_cfg, snapshot, symbol)
+                    if inspect.isawaitable(advice):
+                        advice = await advice
                     reconciled = await mem_repo.reconcile_ai_usage(
                         user_id=user_id,
                         usage_id=usage_uid,
@@ -411,18 +408,16 @@ async def evaluate_account_closed_candle(
                     ai_usage_status = reconciled.status if reconciled is not None else "SETTLED"
                     ai_used = True
                     proposal = advice.proposal
-                except TimeoutError as exc:
+                except TimeoutError:
                     reconciled = await mem_repo.reconcile_ai_usage(
                         user_id=user_id,
                         usage_id=usage_uid,
                         outcome="uncertain_billing",
-                        reason=f"Provider AI timeout; reservasi ditahan ({exc}).",
+                        reason="Provider AI timeout. Reservasi ditahan.",
                         now_utc=now,
                     )
                     ai_usage_status = reconciled.status if reconciled is not None else "UNCERTAIN_BILLING"
-                    ai_fallback_reason = redact_memory_text(
-                        f"Provider AI timeout; reservasi ditahan ({exc})."
-                    )
+                    ai_fallback_reason = redact_memory_text("Provider AI timeout. Reservasi ditahan.")
                 except Exception as exc:
                     reconciled = await mem_repo.reconcile_ai_usage(
                         user_id=user_id,
@@ -437,8 +432,8 @@ async def evaluate_account_closed_candle(
                     )
 
             # Re-read locked rows cleanly after reservation/reconciliation transaction boundary.
-            fresh_account = (await session.execute(acct_stmt)).scalar_one()
-            fresh_state = (await session.execute(state_stmt)).scalar_one()
+            await session.commit()
+            fresh_account, fresh_state = await locked_rows()
             risk_cfg = risk_config_from_account(fresh_account.risk_config_json)
 
         if proposal is None:
@@ -460,10 +455,14 @@ async def evaluate_account_closed_candle(
         domain_positions = orm_positions_to_domain(orm_positions, {symbol: mark_px})
         equity_usd = compute_domain_isolated_equity(float(fresh_account.cash_balance), domain_positions)
 
+        slip_frac = SLIPPAGE_BPS / 10_000.0
+        fill_entry = mark_px * (1 + slip_frac if proposal.side == "LONG" else 1 - slip_frac)
+        if fresh_state.mode == "paper" and proposal.side != "PASS":
+            proposal = proposal.model_copy(update={"entry_price": fill_entry})
         risk_decision = RiskGate(risk_cfg).evaluate(
             proposal=proposal,
-            equity_usd=max(1.0, equity_usd),
-            daily_start_equity_usd=max(1.0, float(fresh_account.peak_equity)),
+            equity_usd=equity_usd,
+            **await port_repo.risk_inputs(fresh_account, equity_usd, now),
             open_positions=domain_positions,
             current_funding_hourly=funding_rate_hourly,
             eval_time_utc=now,
@@ -475,9 +474,15 @@ async def evaluate_account_closed_candle(
         reason = proposal.thesis or "No directional edge on closed candle."
 
         # Check concurrent stop / kill-switch right before any entry mutation.
-        if fresh_state.state != "running":
+        age_at_execution = (now - ensure_utc(snapshot.collected_at_utc)).total_seconds() + (
+            time.monotonic() - started
+        )
+        if not still_running(fresh_state):
             outcome = "BLOCKED_STOPPED"
-            reason = f"Bot state transitioned to '{fresh_state.state}' before execution; entry blocked."
+            reason = "Bot state or advisor policy changed before execution."
+        elif not 0 <= age_at_execution <= 120:
+            outcome = "BLOCKED_STALE"
+            reason = "Market snapshot expired before execution."
         elif proposal.side == "PASS":
             outcome = "HOLD"
             reason = proposal.thesis or f"HOLD {symbol} {timeframe}: no qualifying deterministic setup."
@@ -497,10 +502,6 @@ async def evaluate_account_closed_candle(
                 outcome = "REJECTED"
                 reason = "RiskGate rejected: " + "; ".join(risk_decision.rejection_reasons)
             else:
-                slip_frac = SLIPPAGE_BPS / 10_000.0
-                fill_entry = (
-                    mark_px * (1.0 + slip_frac) if proposal.side == "LONG" else mark_px * (1.0 - slip_frac)
-                )
                 entry_fee = risk_decision.notional_usd * (TAKER_FEE_BPS / 10_000.0)
                 try:
                     pos = await port_repo.open_position(
@@ -509,11 +510,9 @@ async def evaluate_account_closed_candle(
                         side=proposal.side,
                         size_coins=risk_decision.position_size_coins,
                         entry_price=fill_entry,
-                        stop_loss=float(risk_decision.stop_loss or proposal.stop_loss or fill_entry * 0.98),
-                        take_profit=float(
-                            risk_decision.take_profit or proposal.take_profit or fill_entry * 1.04
-                        ),
-                        liquidation_price=float(risk_decision.estimated_liquidation_price or fill_entry * 0.5),
+                        stop_loss=float(risk_decision.stop_loss),
+                        take_profit=float(risk_decision.take_profit),
+                        liquidation_price=float(risk_decision.estimated_liquidation_price),
                         margin_locked_usd=risk_decision.margin_required_usd,
                         entry_fee_usd=entry_fee,
                     )
@@ -556,14 +555,17 @@ async def evaluate_account_closed_candle(
             outcome=outcome,
             risk_approved=risk_decision.approved,
             reason=reason,
-            snapshot_recorded_at=candle_close_utc,
+            snapshot_recorded_at=snapshot.collected_at_utc,
             order_position_id=order_position_id,
-            next_evaluation_at=next_eval_utc,
+            next_evaluation_at=next_eval_utc if still_running(fresh_state) else None,
             now_utc=now,
             regime=regime_label,
             factors=factors_payload,
             ai_usage_id=ai_usage_id,
         )
+
+        if order_position_id is not None:
+            pos.automation_decision_id = decision_row.decision_id
 
         if before_commit_hook is not None:
             before_commit_hook()
@@ -585,7 +587,7 @@ async def evaluate_account_closed_candle(
         return CycleResult(status="lost_ownership", reason=str(exc))
     except Exception as exc:
         await session.rollback()
-        logger.warning("Autonomous cycle rolled back cleanly on error: %r", exc)
+        logger.warning("Autonomous cycle rolled back cleanly on error: %s", type(exc).__name__)
         raise
 
 

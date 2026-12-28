@@ -1,4 +1,4 @@
-"""Start Asteria's three local services and stop them together with Ctrl+C."""
+"""Start Asteria's four local services and stop them together with Ctrl+C."""
 
 import base64
 import os
@@ -40,6 +40,8 @@ def main() -> None:
             f.write(f"ASTERIA_MASTER_KEY={key}\nAPI_JWT_SECRET={secrets.token_hex(32)}\n")
     load_dotenv(env_file)
     os.environ.setdefault("REDIS_URL", "")
+    from custom.scripts.local_schema import main as migrate_sqlite
+    migrate_sqlite()
     api = f"http://127.0.0.1:{api_port}"
     os.environ.update(COOKIE_SECURE="false", CORS_ORIGINS=f"http://localhost:{web_port},http://127.0.0.1:{web_port}")
     children = []
@@ -65,6 +67,7 @@ def main() -> None:
         else:
             raise SystemExit("API belum siap.")
         start([sys.executable, "-m", "custom.workers.market_ingestor"])
+        start([sys.executable, "-m", "custom.workers.automation_runner"])
         # Keep backend secrets out of the frontend's environment.
         web_env = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "LANG", "TERM") if k in os.environ}
         web_env.update(BACKEND_INTERNAL_URL=api, NEXT_PUBLIC_API_URL="", NEXT_PUBLIC_WS_URL=f"ws://127.0.0.1:{api_port}")

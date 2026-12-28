@@ -8,7 +8,10 @@
 flowchart LR
   H[Hyperliquid publik] --> W[Market ingestor]
   W --> D[(SQLite atau PostgreSQL)]
-  W --> A[Evaluasi alert]
+  W --> A[Alert, funding dan exit paper]
+  D --> B[Automation runner]
+  B --> R
+  B -->|Keputusan dan ledger| D
   D --> F[FastAPI]
   F -->|REST dan WebSocket| N[Next.js]
   H -->|Candle real-time| N
@@ -25,7 +28,9 @@ flowchart LR
 - [Riset](../custom/api/routers/research.py) memakai hasil tersimpan dan pekerjaan backtest. Status pekerjaan masih disimpan di memori proses. Persistensi pekerjaan memerlukan perubahan tersendiri.
 - Untuk pengembangan lokal ikuti [README](../README.md). Preview serverless tidak menjamin worker terus berjalan atau file SQLite bertahan setelah instans diganti.
 
-## Ekstensi yang direncanakan
+## Otomasi lokal M6.5
+
+[Lihat panduan operasi dan pemulihan](OPERATIONS_M65.md).
 
 [Worker otonom](AUTONOMOUS_CORE.md) membaca candle tertutup dan menyimpan keputusan per akun. [Mission Control](MISSION_CONTROL.md) membaca hasil melalui API. Worker tidak memerlukan tab browser terbuka. [Memori AI](AI_MEMORY.md) hanya membaca riwayat yang diizinkan. [Arena](STRATEGY_ARENA.md) memisahkan eksperimen dari portofolio pengguna.
 

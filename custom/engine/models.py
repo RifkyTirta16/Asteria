@@ -616,6 +616,7 @@ class BacktestBarDecisionRecord(_StrictBaseModel):
     risk_gate_rejection_reasons: list[str] = Field(default_factory=list)
     risk_gate_rejection_categories: list[str] = Field(default_factory=list)
     cash_buffer_blocked: bool = False
+    entry_veto_reason: Optional[str] = Field(default=None, exclude_if=lambda v: v is None)
     opened_position_id: Optional[str] = None
 
     @field_validator("bar_close_utc")

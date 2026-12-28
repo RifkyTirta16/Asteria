@@ -128,8 +128,8 @@ class MarketIngestor:
         except Exception as exc:
             if "429" in str(exc):
                 self.rate_limit_429_count += 1
-            self.last_error = f"collection failed: {exc}"
-            logger.warning("Market collection cycle failed: %r", exc)
+            self.last_error = f"collection failed: {type(exc).__name__}"
+            logger.warning("Market collection cycle failed: %s", type(exc).__name__)
             return
 
         if snapshot.whales:
@@ -142,6 +142,7 @@ class MarketIngestor:
                 await repo.add_market_snapshot(
                     symbol=sym,
                     source="ingestor_rest",
+                    recorded_at_utc=snapshot.collected_at_utc,
                     mark_price=market.mark_price,
                     funding_rate_hourly=market.funding_rate_hourly,
                     open_interest_usd=market.open_interest_usd,
@@ -195,12 +196,12 @@ class MarketIngestor:
                 if m.mark_price is not None and math.isfinite(float(m.mark_price)) and float(m.mark_price) > 0.0
             }
             if live_marks:
-                auto_closed = await PortfolioRepository(session).evaluate_all_accounts_sl_tp(live_marks)
+                auto_closed = await PortfolioRepository(session).evaluate_all_accounts_sl_tp(
+                    live_marks, funding_rates={sym.upper(): m.funding_rate_hourly for sym, m in snapshot.markets.items()}
+                )
                 if auto_closed:
                     logger.info(
-                        "Paper SL/TP/Liq engine auto-closed %d position(s): %s",
-                        len(auto_closed),
-                        [(t.symbol, t.side, t.close_reason, round(t.realized_pnl_usd, 2)) for t in auto_closed],
+                        "Paper SL/TP/Liq engine auto-closed %d position(s)", len(auto_closed),
                     )
             await session.commit()
 

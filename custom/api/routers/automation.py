@@ -205,6 +205,8 @@ async def create_decision_evaluation(
     session: DBSession,
 ):
     enforce_csrf(request)
+    if req.method_version.strip().lower() in ("ledger_v1", "horizon_v1"):
+        raise HTTPException(status_code=400, detail="Reserved evaluation method.")
     evaluated_at = _parse_optional_iso_utc(req.evaluated_at, "evaluated_at") or datetime.now(timezone.utc)
     mem_repo = AIMemoryRepository(session)
     try:
@@ -257,6 +259,7 @@ async def automation_ai_usage(
     await session.commit()
     return {
         "policy": {
+            "advisor_provider": state_row.advisor_provider,
             "ai_enabled": bool(state_row.ai_enabled),
             "ai_requires_opinion": bool(state_row.ai_requires_opinion),
             "currency": state_row.ai_currency or AI_DEFAULT_CURRENCY,
@@ -295,6 +298,10 @@ async def update_automation_ai_policy(
             clear_monthly_limit=req.clear_monthly_limit,
             retention_days=req.retention_days,
         )
+        if "advisor_provider" in req.model_fields_set:
+            updated.advisor_provider = req.advisor_provider
+        if not updated.ai_enabled:
+            updated.advisor_provider = None
     except ValueError as exc:
         await session.rollback()
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
@@ -305,6 +312,7 @@ async def update_automation_ai_policy(
         "automation_ai_policy_updated",
         target=str(account.id),
         detail={
+            "advisor_provider": updated.advisor_provider,
             "ai_enabled": bool(updated.ai_enabled),
             "ai_requires_opinion": bool(updated.ai_requires_opinion),
             "daily_limit": updated.ai_daily_limit,
@@ -316,6 +324,7 @@ async def update_automation_ai_policy(
     await session.commit()
     return {
         "policy": {
+            "advisor_provider": updated.advisor_provider,
             "ai_enabled": bool(updated.ai_enabled),
             "ai_requires_opinion": bool(updated.ai_requires_opinion),
             "currency": updated.ai_currency or AI_DEFAULT_CURRENCY,

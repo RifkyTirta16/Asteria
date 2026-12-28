@@ -10,7 +10,7 @@ from typing import Any, Optional
 
 import redis.asyncio as aioredis
 from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 
 from custom.api.deps import DBSession
 from custom.api.security import rate_limiter
@@ -20,7 +20,7 @@ from custom.engine.copilot import LIVE_EXECUTION_HARD_DISABLED
 from custom.engine.paper_trader import PAPER_TRADING_ONLY
 from custom.logging import get_logger
 from custom.storage.db import create_all as db_create_all
-from custom.storage.db import get_database_url, get_session_factory
+from custom.storage.db import Base, get_database_url, get_session_factory
 from custom.workers.market_ingestor import REDIS_CHANNEL
 
 logger = get_logger(__name__)
@@ -79,12 +79,19 @@ async def _redis_pubsub_loop(client: aioredis.Redis) -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global _redis_client, _redis_listener_task
-    # Ensure newly added SQLite tables exist idempotently on local dev startup
+    # create_all cannot migrate existing tables. Do not silently boot a mixed schema.
     if get_database_url().startswith("sqlite"):
-        try:
-            await db_create_all()
-        except Exception as exc:
-            logger.warning("SQLite schema bootstrap warning: %r", exc)
+        def check_existing(conn):
+            schema = inspect(conn)
+            for name in schema.get_table_names():
+                table = Base.metadata.tables.get(name)
+                if table is not None and set(table.columns.keys()) - {c["name"] for c in schema.get_columns(name)}:
+                    raise RuntimeError("Stop writers and run python -m custom.scripts.local_schema before startup.")
+
+        async with get_session_factory()() as session:
+            conn = await session.connection()
+            await conn.run_sync(check_existing)
+        await db_create_all()
     redis_url = os.getenv("REDIS_URL", "").strip()
     if redis_url:
         try:

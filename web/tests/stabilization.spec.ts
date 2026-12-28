@@ -33,7 +33,17 @@ test("ticker, shortcuts, history and paper ticket use the same symbol", async ({
   // Healthy exchange streams deliberately skip REST polling. Exercise the
   // fallback separately while keeping the local snapshot stream connected.
   await expect(page.getByText("WS REALTIME")).toBeVisible({ timeout: 45000 });
-  await page.routeWebSocket("wss://api.hyperliquid.xyz/ws", (ws) => ws.close());
+  // Keep native sockets for Next.js dev tools and the local snapshot stream.
+  // A global Playwright WebSocket mock also intercepts their sends during reload.
+  await page.addInitScript(() => {
+    const NativeSocket = window.WebSocket;
+    window.WebSocket = class extends NativeSocket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        if (new URL(this.url).host === "api.hyperliquid.xyz") this.close();
+      }
+    };
+  });
   await page.reload();
   await check("ETH");
   await expect(page.getByText(/BARS \(REST\)/)).toBeVisible({ timeout: 20000 });

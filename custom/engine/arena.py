@@ -88,6 +88,27 @@ class ArenaManifest(_ArenaStrictBaseModel):
     paper_only: bool = True
     no_auto_promotion: bool = True
 
+    def matches_frozen_assumptions(self) -> bool:
+        """Check that replay can recover the exact assumptions used by the original run."""
+        return self.assumptions_fingerprint == _build_assumptions_fingerprint(
+            dataset_hash=self.dataset_hash,
+            symbols=self.symbols,
+            interval=self.interval,
+            aux_timeframes=self.aux_timeframes,
+            start_utc=self.start_utc,
+            split_utc=self.split_utc,
+            end_utc=self.end_utc,
+            train_ratio=self.train_ratio,
+            warmup_bars=self.warmup_bars,
+            initial_balance_usd=self.initial_balance_usd,
+            risk_config=self.risk_config,
+            slippage_bps=self.slippage_bps,
+            taker_fee_bps=self.taker_fee_bps,
+            requested_leverage=self.requested_leverage,
+            funding_mode=self.funding_mode,
+            seed=self.seed,
+        )
+
 
 class ArenaWindowMetrics(_ArenaStrictBaseModel):
     window_name: str

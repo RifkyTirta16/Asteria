@@ -1,8 +1,8 @@
 # Roadmap Asteria
 
-**27 Desember 2026 · Acuan kode [093042b](https://github.com/RifkyTirta16/Asteria/commit/093042b0e024f50a35b854bd5438d5aea1820aa1)**
+**Acuan awal [093042b](https://github.com/RifkyTirta16/Asteria/commit/093042b0e024f50a35b854bd5438d5aea1820aa1)**
 
-Tujuan terdekat kita adalah mengamati satu siklus keputusan simulasi dari candle tertutup sampai alasan keputusan muncul di layar. Mulai dari satu akun uji, BTC, interval 1 jam, tanpa biaya API AI. Aktivasi order simulasi otomatis menunggu pengujian risiko dan pemulihan setelah restart. Eksekusi uang asli tetap dilarang.
+M1–M5 sudah terintegrasi di main. M6 menguji filter tambahan di simulasi terisolasi. M6.5 menghubungkan kontrol bot ke worker lokal, jurnal dan batas biaya AI. Hasil riset tidak boleh mengaktifkan strategi pada worker. Eksekusi uang asli tetap dilarang.
 
 **Mulai dari [pembagian tugas](docs/DEVELOPMENT_TASKS.md)** · [Arsitektur](docs/ARCHITECTURE.md) · [Cara menguji](docs/TESTING.md) · [Cara menjalankan](README.md)
 
@@ -15,7 +15,7 @@ Nomor di tabel pertama mengikuti [roadmap lama yang diarsipkan di Git](https://g
 | 0–2 | Tersedia | [CLI](custom/cli.py), [data dan WebSocket](custom/data), [RiskGate](custom/engine/risk_gate.py), [backtester](custom/engine/backtester.py) |
 | 2B–3 | Tersedia sebagian | [Copilot](custom/engine/copilot.py), filter rezim dan [integrasi desktop](custom/integration). Build Qt belum diverifikasi di sini. |
 | 4–5C | Eksperimen | [Riset ranging](custom/research/fase5c_ranging_research.py), [snapshot](custom/data/snapshot_store.py) dan [laporan walk-forward](custom/reports/walk_forward_ranging_180d_report.md) tersedia. |
-| 6 | Tersedia | [Penyimpanan per pengguna dan migrasi](custom/storage). Uji perebutan satu order oleh beberapa worker masih perlu dibuat. |
+| 6 | Tersedia | [Penyimpanan per pengguna dan migrasi](custom/storage). Lihat C2 dan C3 untuk uji klaim serta idempotensi. |
 | 7–8 | Tersedia | [FastAPI](custom/api/routers), [web](web/app), [tes browser](web/tests). Status pekerjaan backtest masih hilang saat API restart. |
 | 9 | Sebagian | [CI](.github/workflows/ci.yml) dan [panduan deployment](DEPLOY.md) tersedia. Belum ada bukti operasi bot tanpa pengawasan selama 24 jam. |
 
@@ -23,7 +23,7 @@ Nomor di tabel pertama mengikuti [roadmap lama yang diarsipkan di Git](https://g
 
 ## Urutan pengembangan
 
-Nomor berikut menandai urutan prioritas baru. M1 dan M3 dapat dimulai bersamaan. Semua target setelah M0 masih berupa rencana.
+Status implementasi mengikuti daftar tugas. Hasil eksperimen dinilai terpisah dari kelulusan tes kode.
 
 | Target | Hasil yang ingin dicapai | Syarat selesai |
 | --- | --- | --- |
@@ -33,7 +33,8 @@ Nomor berikut menandai urutan prioritas baru. M1 dan M3 dapat dimulai bersamaan.
 | M3 · Selesai | [Mission Control](docs/MISSION_CONTROL.md) | G1 (`bb2f365`), G2 (`f8a338e`), G3 (`cbab599`) & I1: telemetri nyata, staleness heartbeat, timeline dedup cursor, kontrol terkonfirmasi server, `409` multi-tab & modal `Emergency Stop` (`15/15` Playwright + integrasi live lulus) |
 | M4 · Selesai | [Jurnal dan memori AI](docs/AI_MEMORY.md) | Migrasi `fb04`, `AIMemoryRepository`, redaksi rahasia/prompt, reservasi anggaran AI atomik & hold `UNCERTAIN_BILLING`, evaluasi terpisah, pencarian anti-look-ahead, fallback deterministik vs `HOLD` wajib AI, ekspor/hapus memori, dan `DecisionJournalPanel` di Mission Control (`210/210` pytest offline + `17/17` Playwright + E2E live `M4_LIVE_E2E_PASSED`) |
 | M5 · Selesai | [Strategy Arena](docs/STRATEGY_ARENA.md) | Mesin `custom/engine/arena.py`, migrasi `fb05` (`arena_runs`), manifest beku (`dataset_hash`, `assumptions_fingerprint`, deteksi celah `incomplete`), pemetaan deterministik `order_key`, verifikasi replay bit-for-bit, uji zero-lookahead, larangan peringkat beda asumsi, `NO_AUTO_PROMOTION=True`, serta halaman `/arena` dengan tabel perbandingan, kurva ekuitas tersinkronisasi & rincian keputusan (`215/215` pytest offline + `19/19` Playwright + `M5_LIVE_E2E_PASSED`) |
-| M6 | Analisis rezim lanjutan | Bandingkan filter yang ada dengan kebijakan baru pada periode terpisah, termasuk data tipis dan lonjakan volatilitas |
+| M6 · Eksperimen | [Studi rezim lanjutan](docs/REGIME_STUDY.md) | [Uji 30 dan 180 hari](custom/reports/regime_study_180d.md) selesai. Kandidat tertinggal 2,22 poin persentase pada evaluasi 180 hari. Pertahankan sebagai eksperimen. |
+| M6.5 · Integrasi lokal | [Operasi paper](docs/OPERATIONS_M65.md) | Backend lulus 233 tes offline dan 4 tes pasar publik. [Gemini](GEMINI.md) mengerjakan UI anggaran AI, status worker dan studi M6 di Arena. Tutup setelah uji browser terintegrasi dengan akun sementara. |
 | M7 | Replay interaktif | Jeda, langkah per candle dan ubah kecepatan tanpa mengubah hasil atau membuka data masa depan |
 | M8 | Telegram dan PWA | Mulai dari laporan baca-saja untuk pemilik terverifikasi. Uji pencabutan akses dan privasi cache. |
 | M9 | Operasi 24 jam | Jalankan lokal dahulu, catat gangguan, uji pemulihan dan biaya sebelum memilih VPS |

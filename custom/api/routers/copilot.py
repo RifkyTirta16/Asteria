@@ -21,7 +21,7 @@ from custom.api.services.accounts import (
     repo_create_audit,
     risk_config_from_account,
 )
-from custom.api.services.market_data import build_snapshot_from_db
+from custom.api.services.market_data import build_snapshot_from_db, fresh_quote
 from custom.data.schemas import PerpMarketData
 from custom.engine.copilot import LIVE_EXECUTION_HARD_DISABLED, PAPER_COPILOT_ONLY
 from custom.engine.models import TradeProposal
@@ -106,8 +106,8 @@ async def copilot_prepare(
     equity_usd = compute_domain_isolated_equity(float(account.cash_balance), domain_positions)
     decision = RiskGate(risk_cfg).evaluate(
         proposal=proposal,
-        equity_usd=max(1.0, equity_usd),
-        daily_start_equity_usd=max(1.0, float(account.peak_equity)),
+        equity_usd=equity_usd,
+        **await port_repo.risk_inputs(account, equity_usd),
         open_positions=domain_positions,
         current_funding_hourly=mkt.funding_rate_hourly,
     )
@@ -167,7 +167,7 @@ async def copilot_confirm(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="LIVE_EXECUTION_BLOCKED")
 
     port_repo = PortfolioRepository(session)
-    account = await port_repo.get_or_create_account(current_user.id)
+    account = await port_repo.lock_account(current_user.id)
     copilot_repo = CopilotRepository(session)
 
     # Pre-check ticket existence, status, token, and TTL before opening position.
@@ -187,9 +187,7 @@ async def copilot_confirm(
 
     snap_repo = SnapshotRepository(session)
     mkt_row = await snap_repo.latest_market(existing.symbol)
-    if req.current_mark_price is not None:
-        current_mark = float(req.current_mark_price)
-    elif mkt_row is not None:
+    if mkt_row is not None and fresh_quote(mkt_row.recorded_at_utc) and mkt_row.mark_price > 0:
         current_mark = float(mkt_row.mark_price)
     else:
         raise HTTPException(
@@ -199,6 +197,9 @@ async def copilot_confirm(
 
     prepared_mark = float(prep_detail.get("prepared_mark_price") or current_mark)
     drift_bps = abs(current_mark - prepared_mark) / prepared_mark * 10_000.0 if prepared_mark > 0 else 0.0
+    # A client quote may reject a stale preview, but cannot set the simulated fill.
+    if req.current_mark_price is not None and prepared_mark > 0:
+        drift_bps = max(drift_bps, abs(req.current_mark_price - prepared_mark) / prepared_mark * 10_000)
     if drift_bps > MAX_DRIFT_BPS:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -206,17 +207,13 @@ async def copilot_confirm(
         )
 
     side: Literal["LONG", "SHORT"] = "LONG" if existing.side.upper() == "LONG" else "SHORT"
-    sl = float(
-        prep_detail.get("stop_loss") or (current_mark * 0.98 if side == "LONG" else current_mark * 1.02)
-    )
-    tp = float(
-        prep_detail.get("take_profit") or (current_mark * 1.04 if side == "LONG" else current_mark * 0.96)
-    )
-    lev = float(prep_detail.get("leverage") or 3.0)
+    if not all(prep_detail.get(k) for k in ("stop_loss", "take_profit", "leverage", "prepared_mark_price")):
+        raise HTTPException(status_code=409, detail="Incomplete ticket, prepare again.")
+    sl = float(prep_detail["stop_loss"])
+    tp = float(prep_detail["take_profit"])
+    lev = float(prep_detail["leverage"])
     atr = prep_detail.get("atr")
-    funding = float(
-        prep_detail.get("funding_rate_hourly") or (mkt_row.funding_rate_hourly if mkt_row else 0.0)
-    )
+    funding = float(mkt_row.funding_rate_hourly)
 
     orm_positions = await port_repo.list_positions(current_user.id)
     domain_positions = orm_positions_to_domain(orm_positions, {existing.symbol: current_mark})
@@ -243,8 +240,8 @@ async def copilot_confirm(
     )
     decision = RiskGate(risk_cfg).evaluate(
         proposal=proposal,
-        equity_usd=max(1.0, equity_usd),
-        daily_start_equity_usd=max(1.0, float(account.peak_equity)),
+        equity_usd=equity_usd,
+        **await port_repo.risk_inputs(account, equity_usd),
         open_positions=domain_positions,
         current_funding_hourly=funding,
     )

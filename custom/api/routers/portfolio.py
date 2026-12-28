@@ -11,7 +11,7 @@ from custom.api.deps import CurrentUser, DBSession
 from custom.api.schemas import ClosePositionRequest, KillSwitchRequest, TradeJournalRequest
 from custom.api.services.access import enforce_csrf
 from custom.api.services.accounts import SLIPPAGE_BPS, TAKER_FEE_BPS, ensure_utc, repo_create_audit
-from custom.api.services.market_data import load_quotes_map_for_symbols
+from custom.api.services.market_data import fresh_quote, load_quotes_map_for_symbols
 from custom.api.services.performance import compute_portfolio_analytics
 from custom.engine.copilot import LIVE_EXECUTION_HARD_DISABLED
 from custom.engine.paper_trader import PAPER_TRADING_ONLY
@@ -36,7 +36,8 @@ async def portfolio(current_user: CurrentUser, session: DBSession):
     for p in positions:
         sym = p.symbol.upper()
         mkt_row = await snap_repo.latest_market(sym)
-        if mkt_row is not None and (mkt_row.source or "") != "hyperliquid_on_demand":
+        stale = False
+        if mkt_row is not None and fresh_quote(mkt_row.recorded_at_utc) and (mkt_row.source or "") != "hyperliquid_on_demand":
             mark = float(mkt_row.mark_price)
         else:
             if live_quotes_cache is None:
@@ -47,8 +48,10 @@ async def portfolio(current_user: CurrentUser, session: DBSession):
             if q_mark is not None and math.isfinite(float(q_mark)) and float(q_mark) > 0.0:
                 mark = float(q_mark)
             elif mkt_row is not None and math.isfinite(float(mkt_row.mark_price)) and float(mkt_row.mark_price) > 0.0:
+                stale = True
                 mark = float(mkt_row.mark_price)
             else:
+                stale = True
                 mark = float(p.entry_price)
         if p.side.upper() == "LONG":
             upnl = (mark - float(p.entry_price)) * float(p.size_coins)
@@ -63,6 +66,8 @@ async def portfolio(current_user: CurrentUser, session: DBSession):
                 "size_coins": p.size_coins,
                 "entry_price": p.entry_price,
                 "mark_price": mark,
+                "mark_stale": stale,
+                "funding_usd": p.funding_usd,
                 "stop_loss": p.stop_loss,
                 "take_profit": p.take_profit,
                 "liquidation_price": p.liquidation_price,
@@ -155,6 +160,7 @@ async def portfolio_mark_to_market(
         and math.isfinite(float(q["mark_price"]))
         and float(q["mark_price"]) > 0.0
     }
+    account = await port_repo.lock_account(current_user.id)
     closed = await port_repo.evaluate_sl_tp_for_account(
         account,
         mark_prices,
@@ -295,7 +301,7 @@ async def close_position(
     if not PAPER_TRADING_ONLY or not LIVE_EXECUTION_HARD_DISABLED:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="LIVE_EXECUTION_BLOCKED")
     port_repo = PortfolioRepository(session)
-    account = await port_repo.get_or_create_account(current_user.id)
+    account = await port_repo.lock_account(current_user.id)
     position = await port_repo.get_position(position_id, account.id)
     if position is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Position not found")
@@ -305,7 +311,7 @@ async def close_position(
     else:
         snap_repo = SnapshotRepository(session)
         mkt_row = await snap_repo.latest_market(position.symbol)
-        if mkt_row is None:
+        if mkt_row is None or not fresh_quote(mkt_row.recorded_at_utc):
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=f"Harga mark terkini untuk {position.symbol} tidak tersedia.",

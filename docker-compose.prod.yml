@@ -68,9 +68,21 @@ services:
       - SYMBOLS=BTC,ETH,SOL
       - COLLECTION_INTERVAL_SECONDS=30
     depends_on:
-      postgres:
+      backend:
         condition: service_healthy
-      redis:
+    restart: unless-stopped
+
+  automation:
+    entrypoint: ["python", "-m", "custom.workers.automation_runner"]
+    build:
+      context: .
+      dockerfile: custom/workers/Dockerfile.ingestor
+    env_file:
+      - .env
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://asteria:${PG_PASSWORD}@postgres:5432/asteria
+    depends_on:
+      backend:
         condition: service_healthy
     restart: unless-stopped
 

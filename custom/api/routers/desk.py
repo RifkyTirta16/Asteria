@@ -11,7 +11,7 @@ from custom.api.deps import CurrentUser, DBSession
 from custom.api.schemas import DebateRequest
 from custom.api.security import rate_limiter
 from custom.api.services.access import SESSION_ENCRYPTION, enforce_csrf
-from custom.api.services.accounts import ensure_utc, orm_positions_to_domain, risk_config_from_account
+from custom.api.services.accounts import compute_domain_isolated_equity, ensure_utc, orm_positions_to_domain, risk_config_from_account
 from custom.api.services.market_data import build_snapshot_from_db
 from custom.engine.ai_desk import SUPPORTED_MODES, SUPPORTED_STRATEGY_PROFILES, AITradingDesk
 from custom.engine.copilot import LIVE_EXECUTION_HARD_DISABLED
@@ -96,9 +96,7 @@ async def desk_debate(
 
     domain_positions = orm_positions_to_domain(orm_positions, mark_map)
     risk_cfg = risk_config_from_account(account.risk_config_json)
-    equity_usd = float(account.cash_balance) + sum(
-        p.margin_used_usd + p.unrealized_pnl_usd for p in domain_positions
-    )
+    equity_usd = compute_domain_isolated_equity(account.cash_balance, domain_positions)
 
     desk = AITradingDesk(
         mode=resolved_mode,
@@ -115,8 +113,8 @@ async def desk_debate(
     gate = RiskGate(risk_cfg)
     decision = gate.evaluate(
         proposal=debate.proposal,
-        equity_usd=max(1.0, equity_usd),
-        daily_start_equity_usd=max(1.0, float(account.peak_equity)),
+        equity_usd=equity_usd,
+        **await port_repo.risk_inputs(account, equity_usd),
         open_positions=domain_positions,
         current_funding_hourly=mkt.funding_rate_hourly,
     )

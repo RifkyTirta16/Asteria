@@ -2,7 +2,7 @@
 
 [Penugasan G1–G3](DEVELOPMENT_TASKS.md) · [Brief Gemini](../GEMINI.md) · [Worker](AUTONOMOUS_CORE.md)
 
-Tujuan halaman usulan `/mission-control` adalah menjawab apakah data masih segar, mengapa bot berhenti dan kapan keputusan terakhir dibuat.
+Tujuan halaman `/mission-control` adalah menjawab apakah data masih segar, mengapa bot berhenti dan kapan keputusan terakhir dibuat.
 
 ## G1 · Sumber yang sudah ada di FastAPI
 
@@ -15,9 +15,9 @@ Tujuan halaman usulan `/mission-control` adalah menjawab apakah data masih segar
 
 Periksa apakah rute dapat dijangkau melalui konfigurasi web yang aktif. Gunakan klien API proyek. Jangan hardcode localhost. Bedakan loading, kosong, gagal dan kedaluwarsa. Sediakan coba lagi, label teks selain warna, navigasi keyboard dan tata letak satu kolom pada ponsel. Hindari polling tumpang tindih. Saat tab tersembunyi hentikan penyegaran berkala.
 
-## G2 · Usulan kontrak untuk C2
+## G2 · Kontrak status C2
 
-**Belum diimplementasikan.** Semua rute berikut membutuhkan sesi. Contoh ini untuk dokumentasi dan fixture tes saja.
+[Router FastAPI](../custom/api/routers/automation.py) melayani kontrak ini. Semua rute berikut membutuhkan sesi. Contoh ini untuk dokumentasi dan fixture tes saja.
 
 `GET /api/v1/automation/status` mengembalikan satu ringkasan akun.
 
@@ -41,10 +41,15 @@ Waktu memakai ISO 8601 UTC. Nilai null berarti belum tersedia. Ambang kedaluwars
 
 `GET /api/v1/automation/events?limit=20` mengembalikan items dan next_cursor. Gunakan cursor untuk halaman berikutnya. Urutkan terbaru dahulu, hapus duplikat berdasarkan id. Tiap item memiliki id, occurred_at, kind, symbol, reason dan decision_id yang boleh null. Gunakan ringkasan aman tanpa prompt mentah.
 
-## G3 · Usulan perintah untuk C3
+## G3 · Perintah C3
 
 `POST /api/v1/automation/actions` menerima action (start, pause, resume atau emergency_stop), request_id unik dan expected_version. Server memeriksa sesi, versi, izin transisi serta request_id. Kirim ulang permintaan yang sama dengan ID yang sama saat timeout. Tampilkan status baru hanya setelah konfirmasi server.
 
 - 401 menghapus data akun. 403 menonaktifkan tindakan. 409 meminta pembacaan ulang status. Saat 5xx atau koneksi putus, tampilkan hasil belum diketahui.
 - Nonaktifkan tombol saat permintaan berlangsung atau tindakan tidak ada di allowed_actions. Konfirmasi emergency_stop dengan penjelasan dampak pada posisi terbuka.
 - Tombol bot tidak boleh menggunakan endpoint reset atau kill-switch portofolio sebagai pengganti. Uji dua tab, klik berulang dan sesi berganti.
+
+
+## Integrasi M6.5
+
+Baca [tabel status](OPERATIONS_M65.md#membaca-status) dan [anggaran](OPERATIONS_M65.md#anggaran-ai-opsional). Start dan Resume mengosongkan heartbeat sampai runner benar-benar bekerja. Gunakan `mode` eksplisit saat Start, terutama jika mode terakhir adalah paper. Setelah emergency stop, kirim `acknowledge_emergency_stop: true` hanya dengan persetujuan pengguna. Harga posisi yang ditandai `mark_stale` harus terlihat kedaluwarsa. Gunakan `funding_usd` sebagai nilai bertanda.

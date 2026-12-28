@@ -30,6 +30,7 @@ from custom.storage.models import (
     AutomationDecision,
     AutomationDecisionEvaluation,
     AutomationState,
+    PaperPosition,
 )
 from custom.storage.repos.base import RepositoryBase, _token_hex, _utc_now
 
@@ -294,6 +295,7 @@ class BudgetReservationResult:
     spent_today: float = 0.0
     spent_month: float = 0.0
     reserved_cost: float = 0.0
+    replay: bool = False
 
 
 class AIMemoryRepository(RepositoryBase):
@@ -403,6 +405,7 @@ class AIMemoryRepository(RepositoryBase):
             select(AIUsageRecord).where(
                 and_(
                     AIUsageRecord.account_id == account_id,
+                    AIUsageRecord.user_id == user_id,
                     AIUsageRecord.request_id == req_id,
                 )
             )
@@ -411,6 +414,7 @@ class AIMemoryRepository(RepositoryBase):
         if existing is not None:
             spend = await self.get_spend_summary(account_id, now_utc=now)
             return BudgetReservationResult(
+                replay=True,
                 allowed=existing.status in ("RESERVED", "SETTLED"),
                 status=existing.status,
                 reason=existing.reason or "idempotent_replay",
@@ -583,6 +587,7 @@ class AIMemoryRepository(RepositoryBase):
                     )
                 ).scalar_one()
                 return BudgetReservationResult(
+                    replay=True,
                     allowed=replay.status in ("RESERVED", "SETTLED"),
                     status=replay.status,
                     reason=replay.reason or "idempotent_replay",
@@ -926,7 +931,7 @@ class AIMemoryRepository(RepositoryBase):
                 closed_eval = next(
                     (
                         e
-                        for e in evs
+                        for e in sorted(evs, key=lambda e: e.method_version != "ledger_v1")
                         if e.position_status.upper() in _CLOSED_TRADE_STATUSES
                         and e.pnl_after_fees_usd is not None
                     ),
@@ -1121,6 +1126,35 @@ class AIMemoryRepository(RepositoryBase):
             "ai_usage_records": usage_rows,
         }
 
+    async def evaluate_due(self, now: datetime) -> None:
+        """Mark non-trades after an hour, without simulating a hypothetical profit."""
+        evaluated = select(AutomationDecisionEvaluation.id).where(
+            AutomationDecisionEvaluation.decision_id == AutomationDecision.decision_id,
+            AutomationDecisionEvaluation.method_version == "horizon_v1"
+        ).exists()
+        rows = await self.session.scalars(select(AutomationDecision).where(
+            AutomationDecision.outcome.in_(_NON_EXECUTED_OUTCOMES),
+            AutomationDecision.created_at <= now - timedelta(hours=1), ~evaluated
+        ).order_by(AutomationDecision.id).limit(100))
+        for decision in rows:
+            try:
+                async with self.session.begin_nested():
+                    await self.record_evaluation(
+                        user_id=decision.user_id, decision_id=decision.decision_id, evaluated_at=now,
+                        horizon="1h", method_version="horizon_v1",
+                        position_status="HOLD_NO_TRADE" if decision.outcome == "HOLD" else "NOT_EXECUTED",
+                    )
+            except (IntegrityError, ValueError):
+                # Another runner may have recorded this horizon first.
+                continue
+
+    async def apply_retention(self, now: datetime) -> None:
+        rows = await self.session.execute(select(
+            AutomationState.user_id, AutomationState.account_id, AutomationState.ai_retention_days
+        ))
+        for uid, aid, days in rows:
+            await self.delete_user_memory(uid, aid, older_than_days=days, now_utc=now)
+
     async def delete_user_memory(
         self,
         user_id: int,
@@ -1145,22 +1179,25 @@ class AIMemoryRepository(RepositoryBase):
         )
 
         if cutoff is not None:
+            # Keep journal linkage until the position has closed. Explicit deletion still wins.
+            expired = select(AutomationDecision.decision_id).where(
+                AutomationDecision.user_id == user_id, AutomationDecision.account_id == account_id,
+                AutomationDecision.candle_close_at < cutoff,
+                ~select(PaperPosition.id).where(
+                    PaperPosition.account_id == account_id,
+                    PaperPosition.automation_decision_id == AutomationDecision.decision_id
+                ).exists(),
+            )
             eval_del = await self.session.execute(
-                delete(AutomationDecisionEvaluation).where(
-                    and_(
-                        AutomationDecisionEvaluation.user_id == user_id,
-                        AutomationDecisionEvaluation.evaluated_at < cutoff,
-                    )
-                )
+                delete(AutomationDecisionEvaluation).where(AutomationDecisionEvaluation.decision_id.in_(expired))
             )
             dec_del = await self.session.execute(
-                delete(AutomationDecision).where(
-                    and_(
-                        AutomationDecision.user_id == user_id,
-                        AutomationDecision.candle_close_at < cutoff,
-                    )
-                )
+                delete(AutomationDecision).where(AutomationDecision.decision_id.in_(expired))
             )
+            await self.session.execute(update(AutomationState).where(
+                AutomationState.account_id == account_id, AutomationState.user_id == user_id,
+                ~select(AutomationDecision.id).where(AutomationDecision.account_id == account_id).exists()
+            ).values(last_decision_json=None))
             usage_del = await self.session.execute(
                 delete(AIUsageRecord).where(
                     and_(

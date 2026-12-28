@@ -21,14 +21,23 @@ Untuk percobaan gratis, periksa paket sebelum membuat layanan. [Blueprint Render
 
 **Batas preview.** Tanpa URL database, aplikasi di Vercel memakai SQLite di `/tmp` yang bisa hilang atau berbeda antar-instance. Jangan masukkan kunci BYOK atau data penting dalam kondisi tersebut. Pengambilan data sesuai permintaan tidak menjamin alert dan evaluasi posisi otomatis berjalan ketika web ditutup. Status backtest berada di memori proses sehingga request berikutnya bisa kehilangan pekerjaan jika dilayani instance lain. Untuk pengumpulan kontinu, gunakan arsitektur di bawah.
 
+Preview Vercel saja tidak menjalankan loop otomasi. Respons Start baru menyimpan perintah. Periksa heartbeat dan keputusan melalui [panduan operasi](docs/OPERATIONS_M65.md). Blueprint Render yang ada belum menambahkan runner. Jalankan layanan terpisah bila dibutuhkan setelah mengecek biayanya.
+
+### Dependensi preview
+
+Backend memakai Python 3.14 dari [`.python-version`](.python-version) dan dependensi runtime dari [`requirements.txt`](requirements.txt) di root. [`.vercelignore`](.vercelignore) mengecualikan dua file khusus pengembangan. `custom/requirements.txt` mengimpor manifest induk dan menambahkan alat pengujian. `pyproject.toml` hanya mengonfigurasi pytest dan Ruff. Bila Vercel memilih file ini saat instalasi, paket FastAPI tidak ikut terpasang. Instalasi lokal dan GitHub Actions tetap memakai manifest lengkap di `custom/`.
+
 ## Layanan terpisah
 
 
-Asteria berjalan dengan arsitektur **3-lapis**:
+Untuk menjalankan otomasi sepanjang waktu, siapkan komponen berikut.
 1. **Frontend Next.js 16 (`web/`)** — di-deploy di **Vercel** (memproksi `/api/*` same-origin via `web/next.config.js` sehingga cookie `HttpOnly; SameSite=Lax; Secure` bekerja mulus di seluruh browser).
 2. **Backend FastAPI (`custom/api/Dockerfile.backend`)** — menjalankan migrasi `alembic upgrade head` otomatis saat boot, melayani REST API + WebSocket fan-out.
 3. **Shared Market Ingestor Worker (`custom/workers/Dockerfile.ingestor`)** — menarik data Hyperliquid 24/7 + menjalankan evaluasi otomatis `STOP_LOSS` / `TAKE_PROFIT` / `LIQUIDATION` tiap 30 detik.
-4. **PostgreSQL 16 + Redis 7** — penyimpanan multi-tenant terisolasi per user + pub/sub WebSocket & rate-limiter bersama.
+4. **Automation runner** memakai image ingestor dengan entrypoint `python -m custom.workers.automation_runner`. Service `automation` tersedia di kedua berkas Compose. Gunakan database yang sama dengan API. Untuk BYOK tetapkan `ASTERIA_MASTER_KEY` yang sama pada API dan runner.
+5. **PostgreSQL 16 + Redis 7** — penyimpanan multi-tenant terisolasi per user + pub/sub WebSocket & rate-limiter bersama.
+
+Untuk instalasi lama, hentikan penulis dan buat backup. Pada PostgreSQL jalankan `python -m alembic upgrade head` sebelum worker. Revisi M6.5 adalah `fb06`. Untuk SQLite Compose lama yang revisinya tidak sesuai, jalankan `DATABASE_URL=sqlite+aiosqlite:///./data/asteria_storage.db .venv/bin/python -m custom.scripts.local_schema` dari host sebelum startup. Simpan backup dan kunci secara privat.
 
 > **Keamanan Hard-Lock:** `PAPER_TRADING_ONLY=True` dan `LIVE_EXECUTION_HARD_DISABLED=True` dikunci di kode dan environment produksi. Tidak ada eksekusi uang asli dan tidak ada private key exchange yang diterima.
 

@@ -1,8 +1,10 @@
-# Jurnal keputusan dan memori AI · rencana M4
+# Jurnal keputusan dan memori AI · M4 dan M6.5
 
 [Roadmap](../ROADMAP.md) · [AI Desk saat ini](../custom/engine/ai_desk.py) · [Worker](AUTONOMOUS_CORE.md)
 
 Tujuannya adalah menelusuri alasan keputusan dan mengevaluasi manfaat AI. Jurnal keputusan otomatis mencakup HOLD dan penolakan, sehingga berbeda dari [catatan transaksi pengguna](../custom/storage/repos/journals.py).
+
+[Kontrak operasional AI dan retensi](OPERATIONS_M65.md#anggaran-ai-opsional) menjelaskan provider, batas biaya, kegagalan dan data yang dikirim. [Jurnal](OPERATIONS_M65.md#risiko-dan-jurnal) membedakan metode evaluasi server dan manual.
 
 ## Data minimal
 

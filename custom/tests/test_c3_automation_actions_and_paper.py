@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from custom.api.main import app
+from custom.tests.automation_fixture import evaluate_fixture_cycle
 from custom.api.security import rate_limiter
 from custom.data.schemas import Candle
 from custom.engine.models import RiskConfig, TradeProposal
@@ -20,7 +21,6 @@ from custom.storage.repositories import (
     SnapshotRepository,
     UserRepository,
 )
-from custom.workers.autonomous_core import evaluate_account_closed_candle
 
 
 def _closed_candles(now_utc: datetime, *, base_price: float = 95_000.0, step: float = 120.0) -> list[Candle]:
@@ -290,7 +290,7 @@ async def test_c3_paper_mode_two_workers_single_order_and_emergency_stop_blocks_
         # Two workers compete for the same closed candle in opt-in paper mode -> strictly ONE order & ONE debit
         async def _run_paper_worker():
             async with factory() as sess:
-                return await evaluate_account_closed_candle(
+                return await evaluate_fixture_cycle(
                     sess,
                     user_id=user_id,
                     account_id=account_id,
@@ -331,7 +331,7 @@ async def test_c3_paper_mode_two_workers_single_order_and_emergency_stop_blocks_
 
         now_next = now + timedelta(hours=1)
         async with factory() as s_next:
-            res_stopped = await evaluate_account_closed_candle(
+            res_stopped = await evaluate_fixture_cycle(
                 s_next,
                 user_id=user_id,
                 account_id=account_id,
