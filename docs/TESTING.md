@@ -12,6 +12,8 @@ Jalankan dari root repo setelah [instalasi lokal](../README.md#mulai-lokal). Gun
 | C1 | Jalankan tes risiko di bawah, lalu seluruh suite offline. Tambahkan kasus yang belum ada di [matriks](RISK_MANAGEMENT.md). |
 | C2–C3 | Uji migrasi database kosong dan upgrade, rollback transaksi, akses lintas akun, restart serta dua worker di PostgreSQL |
 | G1–G3 | TypeScript, lint, format, build dan Playwright. Periksa sesi berubah, keyboard, layar sempit, status kosong dan kegagalan jaringan. |
+| M6 | [Uji studi rezim](REGIME_STUDY.md#validasi-dan-pengulangan) mencakup batas rasio, data hilang, pemisahan periode, otorisasi dan dampak pada ledger. |
+| M6.5 | Jalankan `.venv/bin/python -m pytest -q custom/tests/test_m65_operational.py`. Gunakan database uji, akun sementara dan transport HTTP tiruan untuk BYOK. Periksa satu keputusan per candle setelah restart dan pembatalan saat menunggu AI. [Panduan operasi](OPERATIONS_M65.md). |
 | I1 | Jalankan kedua suite, server sementara dan [tes browser lengkap](../README.md#tes-browser). Cocokkan UI, keputusan dan ledger. |
 
 ### Tes terarah untuk C1

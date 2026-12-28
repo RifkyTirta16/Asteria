@@ -236,6 +236,8 @@ class PaperAccount(Base):
     name: Mapped[str] = mapped_column(String(128), nullable=False, default="Paper Account")
     initial_equity: Mapped[float] = mapped_column(Float, nullable=False, default=10_000.0)
     cash_balance: Mapped[float] = mapped_column(Float, nullable=False, default=10_000.0)
+    risk_day_utc: Mapped[Optional[str]] = mapped_column(String(10))
+    day_start_equity: Mapped[Optional[float]] = mapped_column(Float)
     peak_equity: Mapped[float] = mapped_column(Float, nullable=False, default=10_000.0)
     risk_config_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     kill_switch_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -272,6 +274,10 @@ class PaperPosition(Base):
     stop_loss: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     take_profit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     liquidation_price: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    last_funding_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    funding_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0, server_default="0")
+    automation_decision_id: Mapped[Optional[str]] = mapped_column(String(64))
+    entry_fee_usd: Mapped[Optional[float]] = mapped_column(Float)
     margin_locked_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     unrealized_pnl_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     opened_at_utc: Mapped[datetime] = mapped_column(
@@ -479,6 +485,7 @@ class AutomationState(Base):
     ai_daily_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     ai_monthly_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     ai_budget_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    advisor_provider: Mapped[Optional[str]] = mapped_column(String(16))
     ai_retention_days: Mapped[int] = mapped_column(Integer, nullable=False, default=90)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False

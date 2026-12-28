@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from datetime import datetime, timezone
 from typing import Optional, Sequence
 
 from sqlalchemy import and_, delete, select, update
@@ -48,6 +49,15 @@ def compute_isolated_equity(
     return float(cash_balance) + isolated_positions_equity, total_locked, total_upnl
 
 
+def utc_baseline(account: PaperAccount, equity: float, now: datetime | None = None) -> float:
+    """Carry the last marked equity across a UTC day boundary, including locked margin."""
+    day = (now or _utc_now()).astimezone(timezone.utc).date().isoformat()
+    if account.risk_day_utc != day or account.day_start_equity is None:
+        account.risk_day_utc = day
+        account.day_start_equity = equity
+    return float(account.day_start_equity)
+
+
 class PortfolioRepository(RepositoryBase):
     """Akses paper account & posisi; selalu difilter `user_id` (anti-IDOR)."""
 
@@ -65,6 +75,8 @@ class PortfolioRepository(RepositoryBase):
                 initial_equity=initial_equity,
                 cash_balance=initial_equity,
                 peak_equity=initial_equity,
+                risk_day_utc=_utc_now().date().isoformat(),
+                day_start_equity=initial_equity,
                 risk_config_json={
                     "max_risk_per_trade_pct": _MAX_RISK_PER_TRADE_PCT,
                     "max_leverage": _MAX_LEVERAGE,
@@ -81,6 +93,16 @@ class PortfolioRepository(RepositoryBase):
             select(PaperAccount).where(PaperAccount.user_id == user_id).limit(1)
         )
         return result.scalar_one_or_none()
+
+    async def lock_account(self, user_id: int) -> PaperAccount:
+        """Serialize user mutations with worker ledger writes and discard any stale ORM read."""
+        account = await self.get_or_create_account(user_id)
+        if self.session.bind.dialect.name == "sqlite":
+            await self.session.execute(update(PaperAccount).where(
+                PaperAccount.id == account.id, PaperAccount.user_id == user_id
+            ).values(cash_balance=PaperAccount.cash_balance))
+        await self.session.refresh(account, with_for_update=True)
+        return account
 
     async def get_account_by_id(self, account_id: int, user_id: int) -> Optional[PaperAccount]:
         result = await self.session.execute(
@@ -161,6 +183,12 @@ class PortfolioRepository(RepositoryBase):
         )
         return list(result.scalars().all())
 
+    async def risk_inputs(self, account: PaperAccount, equity: float, now: datetime | None = None) -> dict:
+        return {
+            "daily_start_equity_usd": utc_baseline(account, equity, now),
+            "recent_closed_trades": await self.list_closed_trades(account.user_id, limit=25),
+        }
+
     async def open_position(
         self,
         account: PaperAccount,
@@ -205,6 +233,7 @@ class PortfolioRepository(RepositoryBase):
             liquidation_price=float(liquidation_price),
             margin_locked_usd=float(margin_locked_usd),
             unrealized_pnl_usd=0.0,
+            entry_fee_usd=entry_fee_usd,
         )
         self.session.add(pos)
         await self.session.flush()
@@ -247,12 +276,17 @@ class PortfolioRepository(RepositoryBase):
         else:
             fill_exit = exit_price * (1.0 + slip_frac)
             gross_pnl = (position.entry_price - fill_exit) * position.size_coins
-        entry_fee = position.entry_price * position.size_coins * fee_frac
+        entry_fee = position.entry_fee_usd
+        if entry_fee is None:
+            entry_fee = position.entry_price * position.size_coins * fee_frac
+        if account.risk_day_utc != _utc_now().date().isoformat() or account.day_start_equity is None:
+            before = await self.list_positions(account.user_id)
+            utc_baseline(account, compute_isolated_equity(account.cash_balance, before)[0])
         exit_fee = fill_exit * position.size_coins * fee_frac
         # Entry fee was deducted at open; exit fee deducted on close.
         # Isolated-margin zero-floor bankruptcy cap keeps final_cash - initial == sum(realized_pnl_usd).
         returned_cash = max(0.0, position.margin_locked_usd + gross_pnl - exit_fee)
-        net_realized_pnl = returned_cash - position.margin_locked_usd - entry_fee
+        net_realized_pnl = returned_cash - position.margin_locked_usd - entry_fee + position.funding_usd
         account.cash_balance = float(account.cash_balance + returned_cash)
 
         trade = ClosedTrade(
@@ -261,10 +295,22 @@ class PortfolioRepository(RepositoryBase):
             side=side,
             realized_pnl_usd=float(net_realized_pnl),
             total_fee_usd=float(entry_fee + exit_fee),
-            total_funding_usd=0.0,
+            total_funding_usd=position.funding_usd,
             close_reason=close_reason,
             closed_at_utc=_utc_now(),
         )
+        # The order and its evaluation share one transaction. A stale second closer must roll back.
+        if position.automation_decision_id:
+            from custom.storage.repos.ai_memory import AIMemoryRepository
+
+            await AIMemoryRepository(self.session).record_evaluation(
+                user_id=account.user_id, decision_id=position.automation_decision_id,
+                evaluated_at=trade.closed_at_utc, horizon="closed", method_version="ledger_v1",
+                position_status={"STOP_LOSS":"CLOSED_SL", "TAKE_PROFIT":"CLOSED_TP",
+                                 "LIQUIDATION":"CLOSED_LIQ"}.get(close_reason,"CLOSED_MANUAL"),
+                pnl_after_fees_usd=trade.realized_pnl_usd, funding_usd=trade.total_funding_usd,
+                fees_usd=trade.total_fee_usd,
+            )
         self.session.add(trade)
         await self.session.delete(position)
         await self.session.flush()
@@ -276,8 +322,9 @@ class PortfolioRepository(RepositoryBase):
         equity_after, _, _ = compute_isolated_equity(account.cash_balance, remaining_positions)
         if equity_after > account.peak_equity:
             account.peak_equity = float(equity_after)
-        if account.peak_equity > 0.0:
-            dd_frac = max(0.0, (account.peak_equity - equity_after) / account.peak_equity)
+        baseline = utc_baseline(account, equity_after)
+        if baseline > 0.0:
+            dd_frac = max(0.0, (baseline - equity_after) / baseline)
             if dd_frac + _DD_EPS >= 0.05:
                 account.kill_switch_active = True
 
@@ -286,7 +333,7 @@ class PortfolioRepository(RepositoryBase):
         return trade
 
     async def set_kill_switch(self, user_id: int, active: bool) -> PaperAccount:
-        account = await self.get_or_create_account(user_id)
+        account = await self.lock_account(user_id)
         if active:
             account.kill_switch_active = True
         else:
@@ -296,9 +343,10 @@ class PortfolioRepository(RepositoryBase):
             )
             open_positions = list(pos_res.scalars().all())
             equity_now, _, _ = compute_isolated_equity(account.cash_balance, open_positions)
+            baseline = utc_baseline(account, equity_now)
             dd_frac = (
-                max(0.0, (account.peak_equity - equity_now) / account.peak_equity)
-                if account.peak_equity > 0.0
+                max(0.0, (baseline - equity_now) / baseline)
+                if baseline > 0.0
                 else 0.0
             )
             if dd_frac + _DD_EPS >= 0.05:
@@ -311,7 +359,7 @@ class PortfolioRepository(RepositoryBase):
         return account
 
     async def reset_account(self, user_id: int) -> PaperAccount:
-        account = await self.get_or_create_account(user_id)
+        account = await self.lock_account(user_id)
         await self.session.execute(delete(PaperPosition).where(PaperPosition.account_id == account.id))
         await self.session.execute(delete(ClosedTrade).where(ClosedTrade.account_id == account.id))
         await self.session.execute(
@@ -324,6 +372,8 @@ class PortfolioRepository(RepositoryBase):
             )
             .values(status="CANCELLED")
         )
+        account.day_start_equity = float(account.initial_equity)
+        account.risk_day_utc = _utc_now().date().isoformat()
         account.cash_balance = float(account.initial_equity)
         account.peak_equity = float(account.initial_equity)
         account.kill_switch_active = False
@@ -378,10 +428,43 @@ class PortfolioRepository(RepositoryBase):
                 closed_out.append(trade)
         return closed_out
 
+    async def mark_and_fund(
+        self, account: PaperAccount, marks: dict[str, float], rates: dict[str, float], now: datetime
+    ) -> None:
+        """One signed simulated payment per observed UTC hour, no invented gap backfill."""
+        positions = await self.list_positions(account.user_id)
+        baseline = utc_baseline(account, compute_isolated_equity(account.cash_balance, positions)[0], now)
+        hour = now.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        for position in positions:
+            mark = marks.get(position.symbol)
+            if mark is None or not math.isfinite(mark) or mark <= 0:
+                continue
+            signed_size = position.size_coins * (1 if position.side == "LONG" else -1)
+            position.unrealized_pnl_usd = (mark - position.entry_price) * signed_size
+            rate = rates.get(position.symbol)
+            if rate is None or not math.isfinite(rate) or position.opened_at_utc.replace(tzinfo=timezone.utc) >= hour:
+                continue
+            payment = -signed_size * mark * rate
+            changed = await self.session.execute(
+                update(PaperPosition).where(
+                    PaperPosition.id == position.id, PaperPosition.account_id == account.id,
+                    PaperPosition.last_funding_at.is_(None) | (PaperPosition.last_funding_at < hour)
+                ).values(last_funding_at=hour, funding_usd=PaperPosition.funding_usd + payment)
+                .execution_options(synchronize_session=False)
+            )
+            if changed.rowcount == 1:
+                account.cash_balance += payment
+                await self.session.refresh(position)
+        equity = compute_isolated_equity(account.cash_balance, positions)[0]
+        account.peak_equity = max(account.peak_equity, equity)
+        if baseline > 0 and (baseline - equity) / baseline + _DD_EPS >= 0.05:
+            account.kill_switch_active = True
+
     async def evaluate_all_accounts_sl_tp(
         self,
         mark_prices: dict[str, float],
         *,
+        funding_rates: Optional[dict[str, float]] = None,
         slippage_bps: float = 5.0,
         taker_fee_bps: float = 5.0,
     ) -> list[ClosedTrade]:
@@ -392,10 +475,12 @@ class PortfolioRepository(RepositoryBase):
         account_ids = [int(row[0]) for row in acct_ids_res.all()]
         all_closed: list[ClosedTrade] = []
         for acct_id in account_ids:
-            acct_res = await self.session.execute(select(PaperAccount).where(PaperAccount.id == acct_id))
+            acct_res = await self.session.execute(select(PaperAccount).where(PaperAccount.id == acct_id).with_for_update())
             account = acct_res.scalar_one_or_none()
             if account is None:
                 continue
+            if funding_rates is not None:
+                await self.mark_and_fund(account, mark_prices, funding_rates, _utc_now())
             closed = await self.evaluate_sl_tp_for_account(
                 account,
                 mark_prices,

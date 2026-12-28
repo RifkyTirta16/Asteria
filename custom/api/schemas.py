@@ -156,6 +156,7 @@ class DecisionEvaluationCreateRequest(BaseModel):
 
 class AIPolicyUpdateRequest(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
+    advisor_provider: Literal["gemini", "openai", "deepseek"] | None = None
     ai_enabled: Optional[bool] = None
     ai_requires_opinion: Optional[bool] = None
     daily_limit: Optional[float] = Field(default=None, ge=0.0)

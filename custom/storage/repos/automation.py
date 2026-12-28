@@ -209,9 +209,32 @@ class AutomationRepository(RepositoryBase):
 
     async def list_active_states(self) -> list[AutomationState]:
         res = await self.session.execute(
-            select(AutomationState).where(AutomationState.state.in_(("running", "paused")))
+            select(AutomationState).where(AutomationState.state.in_(("running", "paused", "degraded")))
         )
         return list(res.scalars().all())
+
+    async def slot_completed(self, state: AutomationState, close: datetime) -> bool:
+        return await self.session.scalar(select(AutomationClaim.id).where(
+            AutomationClaim.account_id == state.account_id, AutomationClaim.bot_id == state.bot_id,
+            AutomationClaim.symbol == state.symbol, AutomationClaim.timeframe == state.timeframe,
+            AutomationClaim.candle_close_at == close, AutomationClaim.status == "COMPLETED"
+        )) is not None
+
+    async def pulse(self, state: AutomationState, now: datetime, reason: str, *, blocked=False, next_close=None):
+        values = dict(heartbeat_at=now, reason=reason, updated_at=now)
+        if blocked:
+            values["next_evaluation_at"] = None
+        elif next_close:
+            values["next_evaluation_at"] = next_close
+        previous = state.reason
+        result = await self.session.execute(
+            update(AutomationState).where(AutomationState.id == state.id,
+                AutomationState.version == state.version, AutomationState.state == state.state
+            ).values(**values)
+        )
+        if result.rowcount and blocked and previous != reason:
+            await self.record_event(user_id=state.user_id, account_id=state.account_id, kind="stale_blocked",
+                                    symbol=state.symbol, reason=reason, occurred_at=now)
 
     async def record_event(
         self,
@@ -634,7 +657,8 @@ class AutomationRepository(RepositoryBase):
                 version=next_version,
                 reason=next_reason,
                 emergency_stop_ack_required=next_ack_required,
-                heartbeat_at=now,
+                heartbeat_at=None if action in ("start", "resume") else AutomationState.heartbeat_at,
+                next_evaluation_at=None if action in ("start","resume","emergency_stop") else AutomationState.next_evaluation_at,
                 updated_at=now,
             )
         )

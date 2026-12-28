@@ -50,8 +50,26 @@ services:
       - ./custom:/app/custom:ro
       - ./data:/app/data
     depends_on:
-      - redis
-      - backend
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  automation:
+    entrypoint: ["python", "-m", "custom.workers.automation_runner"]
+    build:
+      context: .
+      dockerfile: custom/workers/Dockerfile.ingestor
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - DATABASE_URL=sqlite+aiosqlite:///./data/asteria_storage.db
+    volumes:
+      - ./custom:/app/custom:ro
+      - ./data:/app/data
+    depends_on:
+      backend:
+        condition: service_healthy
     restart: unless-stopped
 
   redis:

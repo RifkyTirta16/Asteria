@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from custom.api.main import app
+from custom.tests.automation_fixture import evaluate_fixture_cycle
 from custom.api.security import rate_limiter
 from custom.data.schemas import Candle
 from custom.engine.models import RiskConfig, TradeProposal
@@ -23,7 +24,7 @@ from custom.storage.repositories import (
     StaleClaimOwnershipError,
     UserRepository,
 )
-from custom.workers.autonomous_core import evaluate_account_closed_candle, validate_closed_candles
+from custom.workers.autonomous_core import validate_closed_candles
 
 
 def _make_closed_1h_candles(
@@ -186,7 +187,7 @@ async def test_c2_observe_worker_idempotency_two_workers_and_recovery(
         # Two workers compete concurrently for the EXACT same closed candle -> strictly ONE decision
         async def _worker_run():
             async with factory() as sess:
-                return await evaluate_account_closed_candle(
+                return await evaluate_fixture_cycle(
                     sess,
                     user_id=user_id,
                     account_id=account_id,
@@ -217,7 +218,7 @@ async def test_c2_observe_worker_idempotency_two_workers_and_recovery(
             await s_chk.commit()
 
         async with factory() as s_recheck:
-            res_dup = await evaluate_account_closed_candle(
+            res_dup = await evaluate_fixture_cycle(
                 s_recheck,
                 user_id=user_id,
                 account_id=account_id,
@@ -237,7 +238,7 @@ async def test_c2_observe_worker_idempotency_two_workers_and_recovery(
 
         async with factory() as s_crash:
             with pytest.raises(RuntimeError, match="Simulated worker crash"):
-                await evaluate_account_closed_candle(
+                await evaluate_fixture_cycle(
                     s_crash,
                     user_id=user_id,
                     account_id=account_id,
@@ -255,7 +256,7 @@ async def test_c2_observe_worker_idempotency_two_workers_and_recovery(
         # After lease expires (+45s), a second worker cleanly takes over & completes the candle!
         now_takeover = now_next + timedelta(seconds=45)
         async with factory() as s_takeover:
-            res_takeover = await evaluate_account_closed_candle(
+            res_takeover = await evaluate_fixture_cycle(
                 s_takeover,
                 user_id=user_id,
                 account_id=account_id,

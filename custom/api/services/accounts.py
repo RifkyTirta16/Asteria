@@ -35,7 +35,7 @@ def risk_config_from_account(account_cfg: Optional[dict[str, Any]]) -> RiskConfi
     if "min_risk_reward" in cfg:
         val = float(cfg["min_risk_reward"])
         if math.isfinite(val) and val >= 2.0:
-            updates["min_risk_reward"] = val
+            updates["min_rr_ratio"] = val
     return base.model_copy(update=updates)
 
 
@@ -88,6 +88,8 @@ def orm_positions_to_domain(
             upnl = (mark - entry_px) * size
         else:
             upnl = (entry_px - mark) * size
+        if raw_mark is None:
+            upnl = float(pos.unrealized_pnl_usd)
         opened = ensure_utc(pos.opened_at_utc)
         domain_positions.append(
             DomainPaperPosition(
@@ -107,7 +109,9 @@ def orm_positions_to_domain(
                 updated_at_utc=opened,
                 mark_price=mark,
                 unrealized_pnl_usd=upnl,
-                entry_fee_usd=notional * (TAKER_FEE_BPS / 10_000.0),
+                entry_fee_usd=pos.entry_fee_usd if getattr(pos,"entry_fee_usd", None) is not None else notional * (TAKER_FEE_BPS / 10_000.0),
+                cumulative_funding_usd=float(getattr(pos, "funding_usd", 0.0) or 0.0),
+                last_funding_hour_utc=getattr(pos, "last_funding_at", None),
             )
         )
     return domain_positions

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import func, select
@@ -23,6 +24,7 @@ class SnapshotRepository(RepositoryBase):
         symbol: str,
         source: str,
         mark_price: float,
+        recorded_at_utc: datetime | None = None,
         funding_rate_hourly: float = 0.0,
         open_interest_usd: float = 0.0,
         volume_24h_usd: float = 0.0,
@@ -35,6 +37,7 @@ class SnapshotRepository(RepositoryBase):
             symbol=symbol.upper(),
             source=source,
             mark_price=mark_price,
+            recorded_at_utc=recorded_at_utc,
             funding_rate_hourly=funding_rate_hourly,
             open_interest_usd=open_interest_usd,
             volume_24h_usd=volume_24h_usd,
