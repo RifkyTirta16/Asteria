@@ -168,7 +168,10 @@ export interface AutomationDecisionQueryParams {
   cursor?: string | null;
 }
 
+export type AdvisorProvider = "gemini" | "openai" | "deepseek";
+
 export interface AutomationAiPolicy {
+  advisor_provider?: AdvisorProvider | null;
   ai_enabled: boolean;
   ai_requires_opinion: boolean;
   currency: string;
@@ -195,6 +198,7 @@ export interface AutomationAiUsageDetailResponse {
 }
 
 export interface AutomationAiPolicyUpdateRequest {
+  advisor_provider?: AdvisorProvider | null;
   ai_enabled?: boolean;
   ai_requires_opinion?: boolean;
   daily_limit?: number;
@@ -302,14 +306,32 @@ export async function apiAutomationAiUsage(limit = 15): Promise<AutomationAiUsag
 
 export async function apiUpdateAutomationAiPolicy(
   req: AutomationAiPolicyUpdateRequest,
+  options: { timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<{ policy: AutomationAiPolicy; spend: AutomationAiSpendSummary }> {
-  return apiRequest<{ policy: AutomationAiPolicy; spend: AutomationAiSpendSummary }>(
-    "/api/v1/automation/ai-policy",
-    {
-      method: "PUT",
-      body: req,
-    },
-  );
+  const timeoutMs = options.timeoutMs ?? AUTOMATION_ACTION_TIMEOUT_MS;
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (options.signal) {
+    if (options.signal.aborted) {
+      controller.abort();
+    } else {
+      options.signal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await apiRequest<{ policy: AutomationAiPolicy; spend: AutomationAiSpendSummary }>(
+      "/api/v1/automation/ai-policy",
+      {
+        method: "PUT",
+        body: req,
+        signal: controller.signal,
+      },
+    );
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener("abort", onExternalAbort);
+  }
 }
 
 export async function apiExportAutomationMemory(): Promise<AutomationMemoryExportResponse> {

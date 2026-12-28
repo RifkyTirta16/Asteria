@@ -563,3 +563,362 @@ test("M5 Strategy Arena runs comparison, verifies bit-for-bit replay, enforces c
   expect(overflow).toBeLessThanOrEqual(2);
   expect(errors).toEqual([]);
 });
+
+function makeRegimeStudyFixture(runId: string) {
+  return {
+    run_id: runId,
+    dataset_hash: "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff",
+    assumptions_fingerprint: "aaaa1111bbbb2222cccc3333dddd4444aaaa1111bbbb2222cccc3333dddd4444",
+    symbols: ["BTC", "ETH", "SOL"],
+    baseline_profile: "regime_filtered",
+    policy: {
+      version: "volume_range_v1",
+      reference_hours: 24,
+      min_turnover_ratio: 0.25,
+      max_true_range_ratio: 3.0,
+    },
+    in_sample: {
+      baseline: {
+        window_name: "in_sample",
+        start_utc: "2026-11-30T19:00:00Z",
+        end_utc: "2026-12-17T10:00:00Z",
+        bars_evaluated: 399,
+        total_trades: 12,
+        wins: 5,
+        losses: 7,
+        win_rate_pct: 41.67,
+        profit_factor: 1.37,
+        profit_factor_note: "computed",
+        expectancy_usd: 24.7,
+        net_return_pct: 2.96,
+        max_drawdown_pct: 4.26,
+        total_fees_usd: 36.19,
+        total_funding_usd: 4.94,
+        buy_and_hold_return_pct: -18.59,
+        excess_return_vs_bh_pct: 21.55,
+        sharpe_ratio: 2.58,
+        sortino_ratio: 4.48,
+        warnings: ["LOW_SAMPLE_SIZE"],
+      },
+      candidate: {
+        window_name: "in_sample",
+        start_utc: "2026-11-30T19:00:00Z",
+        end_utc: "2026-12-17T10:00:00Z",
+        bars_evaluated: 399,
+        total_trades: 11,
+        wins: 4,
+        losses: 7,
+        win_rate_pct: 36.36,
+        profit_factor: 1.06,
+        profit_factor_note: "computed",
+        expectancy_usd: 4.28,
+        net_return_pct: 0.47,
+        max_drawdown_pct: 3.94,
+        total_fees_usd: 33.95,
+        total_funding_usd: 4.18,
+        buy_and_hold_return_pct: -18.59,
+        excess_return_vs_bh_pct: 19.06,
+        sharpe_ratio: 0.56,
+        sortino_ratio: 0.9,
+        warnings: ["LOW_SAMPLE_SIZE"],
+      },
+      delta_return_pp: -2.49,
+      delta_drawdown_pp: -0.32,
+      low_sample_size: true,
+      market_counts: { normal: 1141, volatility_spike: 31, thin_volume: 25 },
+      veto_counts: { volatility_spike: 4 },
+      blocked_entries: [
+        {
+          symbol: "BTC",
+          bar_close_utc: "2026-12-03T16:00:00Z",
+          regime_1h: "trending",
+          side: "SHORT",
+          reason: "volatility_spike",
+        },
+        {
+          symbol: "ETH",
+          bar_close_utc: "2026-12-05T00:00:00Z",
+          regime_1h: "trending",
+          side: "SHORT",
+          reason: "volatility_spike",
+        },
+      ],
+    },
+    out_of_sample: {
+      baseline: {
+        window_name: "out_of_sample",
+        start_utc: "2026-12-17T10:00:00Z",
+        end_utc: "2026-12-28T12:00:00Z",
+        bars_evaluated: 266,
+        total_trades: 7,
+        wins: 0,
+        losses: 7,
+        win_rate_pct: 0,
+        profit_factor: 0,
+        profit_factor_note: "computed",
+        expectancy_usd: -111.18,
+        net_return_pct: -7.56,
+        max_drawdown_pct: 7.92,
+        total_fees_usd: 30.53,
+        total_funding_usd: -5.5,
+        buy_and_hold_return_pct: 5.43,
+        excess_return_vs_bh_pct: -12.99,
+        sharpe_ratio: -10.92,
+        sortino_ratio: -12.65,
+        warnings: ["LOW_SAMPLE_SIZE"],
+      },
+      candidate: {
+        window_name: "out_of_sample",
+        start_utc: "2026-12-17T10:00:00Z",
+        end_utc: "2026-12-28T12:00:00Z",
+        bars_evaluated: 266,
+        total_trades: 7,
+        wins: 0,
+        losses: 7,
+        win_rate_pct: 0,
+        profit_factor: 0,
+        profit_factor_note: "computed",
+        expectancy_usd: -108.49,
+        net_return_pct: -7.56,
+        max_drawdown_pct: 7.92,
+        total_fees_usd: 29.79,
+        total_funding_usd: -5.37,
+        buy_and_hold_return_pct: 5.43,
+        excess_return_vs_bh_pct: -12.99,
+        sharpe_ratio: -10.92,
+        sortino_ratio: -12.65,
+        warnings: ["LOW_SAMPLE_SIZE"],
+      },
+      delta_return_pp: 0.0,
+      delta_drawdown_pp: 0.0,
+      low_sample_size: true,
+      market_counts: { normal: 760, volatility_spike: 27, thin_volume: 11 },
+      veto_counts: {},
+      blocked_entries: [],
+    },
+    paper_only: true,
+    no_auto_promotion: true,
+  };
+}
+
+test("M6.5 Tahap 3 (FIX-11): Regime Study triggers only on click without body, starts on out_of_sample, separates market vs veto counts, ignores stale responses, and fits mobile", async ({
+  page,
+}) => {
+  const errors = await stubBaseRoutes(page, true);
+  const runA = makeArenaRunFixture({ runId: "arena-m6-a", incomplete: false, slippageBps: 5 });
+  const runB = makeArenaRunFixture({ runId: "arena-m6-b", incomplete: false, slippageBps: 5 });
+  const studyRequests: Array<{ url: string; body: string | null }> = [];
+  let slowDelayMs = 250;
+
+  await page.route("**/api/v1/arena/runs**", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (req.method() === "POST" && url.pathname.endsWith("/regime-study")) {
+      studyRequests.push({ url: url.pathname, body: req.postData() });
+      const targetRunId = url.pathname.includes("arena-m6-a") ? "arena-m6-a" : "arena-m6-b";
+      if (slowDelayMs > 0) {
+        await new Promise((r) => setTimeout(r, slowDelayMs));
+      }
+      return route.fulfill({ status: 200, json: makeRegimeStudyFixture(targetRunId) });
+    }
+    if (req.method() === "GET" && url.pathname.endsWith("/arena/runs/arena-m6-a")) {
+      return route.fulfill({ status: 200, json: runA });
+    }
+    if (req.method() === "GET" && url.pathname.endsWith("/arena/runs/arena-m6-b")) {
+      return route.fulfill({ status: 200, json: runB });
+    }
+    if (req.method() === "GET" && url.pathname.endsWith("/arena/runs")) {
+      return route.fulfill({
+        status: 200,
+        json: {
+          items: [
+            {
+              run_id: "arena-m6-a",
+              status: "completed",
+              symbols: ["BTC"],
+              profiles: ["baseline_legacy", "regime_filtered"],
+              dataset_hash: runA.manifest.dataset_hash,
+              assumptions_fingerprint: runA.manifest.assumptions_fingerprint,
+              incomplete: false,
+              start_utc: runA.manifest.start_utc,
+              split_utc: runA.manifest.split_utc,
+              end_utc: runA.manifest.end_utc,
+              slippage_bps: 5,
+              taker_fee_bps: 5,
+              has_replay_dataset: true,
+              profile_summaries: [],
+              created_at: "2026-12-28T10:00:00Z",
+            },
+            {
+              run_id: "arena-m6-b",
+              status: "completed",
+              symbols: ["BTC"],
+              profiles: ["baseline_legacy", "regime_filtered"],
+              dataset_hash: runB.manifest.dataset_hash,
+              assumptions_fingerprint: runB.manifest.assumptions_fingerprint,
+              incomplete: false,
+              start_utc: runB.manifest.start_utc,
+              split_utc: runB.manifest.split_utc,
+              end_utc: runB.manifest.end_utc,
+              slippage_bps: 5,
+              taker_fee_bps: 5,
+              has_replay_dataset: true,
+              profile_summaries: [],
+              created_at: "2026-12-28T09:00:00Z",
+            },
+          ],
+          paper_only: true,
+          no_auto_promotion: true,
+        },
+      });
+    }
+    return route.fallback();
+  });
+
+  await page.goto("/arena");
+  const panel = page.getByTestId("panel-regime-study");
+  await expect(panel).toBeVisible();
+
+  // Zero automatic calls or polling on page load
+  expect(studyRequests).toHaveLength(0);
+
+  // Double-click while slow -> strictly ONE POST without body
+  const runStudyBtn = panel.getByTestId("btn-run-regime-study");
+  await runStudyBtn.dblclick();
+  await expect(panel.getByTestId("regime-study-results")).toBeVisible();
+  expect(studyRequests).toHaveLength(1);
+  expect(studyRequests[0].url).toBe("/api/v1/arena/runs/arena-m6-a/regime-study");
+  expect(studyRequests[0].body).toBeNull();
+
+  // Starts on out_of_sample with UTC period, pp deltas, low sample warning, zero-veto notice, and distinct counts
+  await expect(panel.getByRole("tab", { name: /OUT-OF-SAMPLE/ })).toHaveAttribute("aria-selected", "true");
+  await expect(panel.getByTestId("regime-study-period")).toContainText("2026-12-17 10:00:00 UTC");
+  await expect(panel.getByTestId("regime-study-delta-return")).toContainText("+0.00 pp");
+  await expect(panel.getByTestId("regime-study-low-sample")).toBeVisible();
+  await expect(panel.getByTestId("regime-study-no-vetoes")).toBeVisible();
+  await expect(panel.getByTestId("regime-study-counts-panel")).toContainText("760");
+  await expect(panel.getByTestId("regime-study-counts-panel")).toContainText("thin_and_spike");
+
+  // Switch to separate in_sample tab -> shows -2.49 pp, veto_counts=4, and blocked_entries details
+  await panel.getByRole("tab", { name: /IN-SAMPLE/ }).click();
+  await expect(panel.getByTestId("regime-study-delta-return")).toContainText("-2.49 pp");
+  await expect(panel.getByTestId("regime-study-veto-total")).toContainText("4 veto");
+  await expect(panel.getByTestId("regime-study-blocked-row")).toHaveCount(2);
+  await expect(panel.getByTestId("regime-study-blocked-entries")).toContainText("2026-12-03 16:00:00 UTC");
+  await expect(panel.getByTestId("regime-study-blocked-entries")).toContainText("ETH");
+
+  // Stale slow response ignored when switching selected run mid-flight
+  slowDelayMs = 600;
+  await runStudyBtn.click();
+  await page.getByTestId("saved-run-arena-m6-b").getByRole("button", { name: "BUKA" }).click();
+  await expect(page.getByTestId("panel-arena-manifest")).toContainText("arena-m6-b");
+  await page.waitForTimeout(750);
+  await expect(panel.getByTestId("regime-study-results")).toHaveCount(0);
+
+  // Keyboard focus & mobile viewport without horizontal overflow
+  await runStudyBtn.focus();
+  await expect(runStudyBtn).toBeFocused();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(2);
+  expect(errors).toEqual([]);
+});
+
+test("M6.5 Tahap 3 (FIX-11): Regime Study handles 409, 429, network error, and 401 session expiry cleanly", async ({
+  page,
+}) => {
+  const errors = await stubBaseRoutes(page, true);
+  const runIncomplete = makeArenaRunFixture({ runId: "arena-m6-inc", incomplete: true, slippageBps: 5 });
+  let studyMode: "409" | "429" | "abort" | "200" | "401" = "409";
+
+  await page.route("**/api/v1/arena/runs**", (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (req.method() === "POST" && url.pathname.endsWith("/regime-study")) {
+      if (studyMode === "409") {
+        return route.fulfill({
+          status: 409,
+          json: { detail: "Dataset beku memiliki celah candle 1h; tidak konsisten." },
+        });
+      }
+      if (studyMode === "429") {
+        return route.fulfill({
+          status: 429,
+          json: { detail: "Batas studi rezim tercapai. Coba lagi nanti." },
+        });
+      }
+      if (studyMode === "abort") {
+        return route.abort("failed");
+      }
+      if (studyMode === "401") {
+        return route.fulfill({ status: 401, json: { detail: "Authentication required" } });
+      }
+      return route.fulfill({ status: 200, json: makeRegimeStudyFixture("arena-m6-inc") });
+    }
+    if (req.method() === "GET" && url.pathname.endsWith("/arena/runs/arena-m6-inc")) {
+      return route.fulfill({ status: 200, json: runIncomplete });
+    }
+    if (req.method() === "GET" && url.pathname.endsWith("/arena/runs")) {
+      return route.fulfill({
+        status: 200,
+        json: {
+          items: [
+            {
+              run_id: "arena-m6-inc",
+              status: "incomplete",
+              symbols: ["BTC"],
+              profiles: ["baseline_legacy", "regime_filtered"],
+              dataset_hash: runIncomplete.manifest.dataset_hash,
+              assumptions_fingerprint: runIncomplete.manifest.assumptions_fingerprint,
+              incomplete: true,
+              start_utc: runIncomplete.manifest.start_utc,
+              split_utc: runIncomplete.manifest.split_utc,
+              end_utc: runIncomplete.manifest.end_utc,
+              slippage_bps: 5,
+              taker_fee_bps: 5,
+              has_replay_dataset: false,
+              profile_summaries: [],
+              created_at: "2026-12-28T10:00:00Z",
+            },
+          ],
+          paper_only: true,
+          no_auto_promotion: true,
+        },
+      });
+    }
+    return route.fallback();
+  });
+
+  await page.goto("/arena");
+  const panel = page.getByTestId("panel-regime-study");
+  await expect(panel.getByTestId("regime-study-run-warning")).toBeVisible();
+  const runStudyBtn = panel.getByTestId("btn-run-regime-study");
+
+  // 409 inconsistent/incomplete dataset -> offers creating a new run
+  await runStudyBtn.click();
+  await expect(panel.getByTestId("regime-study-error")).toContainText("HTTP 409");
+  await expect(panel.getByRole("button", { name: "BUAT RUN BARU YANG LENGKAP" })).toBeVisible();
+
+  // 429 rate limit
+  studyMode = "429";
+  await runStudyBtn.click();
+  await expect(panel.getByTestId("regime-study-error")).toContainText("HTTP 429");
+
+  // Network error
+  studyMode = "abort";
+  await runStudyBtn.click();
+  await expect(panel.getByTestId("regime-study-error")).toContainText("GANGGUAN JARINGAN");
+
+  // Success -> then 401 session expiry wipes study results & returns to auth gate
+  studyMode = "200";
+  await runStudyBtn.click();
+  await expect(panel.getByTestId("regime-study-results")).toBeVisible();
+
+  studyMode = "401";
+  await runStudyBtn.click();
+  await expect(page.getByTestId("arena-auth-gate")).toBeVisible();
+  await expect(page.getByTestId("regime-study-results")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

@@ -487,7 +487,14 @@ export default function PortfolioPage() {
                             </td>
                             <td className="px-2 py-2 text-right text-[11px]">
                               <div>{fmtUsd(p.entry_price)}</div>
-                              <div className="text-cyan-300">{fmtUsd(p.mark_price ?? p.entry_price)}</div>
+                              <div className={p.mark_stale ? "text-amber-300" : "text-cyan-300"}>
+                                {fmtUsd(p.mark_price ?? p.entry_price)}
+                                {p.mark_stale && (
+                                  <span className="ml-1 px-1 py-0.5 text-[9px] bg-amber-950/60 border border-amber-500/50 text-amber-300">
+                                    KEDALUWARSA
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             <td className="px-2 py-2 text-right text-[11px]">
                               <span className="text-red-300">{fmtUsd(p.stop_loss)}</span>
@@ -500,8 +507,24 @@ export default function PortfolioPage() {
                                 p.unrealized_pnl_usd >= 0 ? "text-emerald-400" : "text-red-400"
                               }`}
                             >
-                              {p.unrealized_pnl_usd >= 0 ? "+" : ""}
-                              {fmtUsd(p.unrealized_pnl_usd)}
+                              <div>
+                                {p.unrealized_pnl_usd >= 0 ? "+" : ""}
+                                {fmtUsd(p.unrealized_pnl_usd)}
+                              </div>
+                              {typeof p.funding_usd === "number" && Number.isFinite(p.funding_usd) && (
+                                <div
+                                  className={`text-[10px] font-normal ${
+                                    p.funding_usd > 0
+                                      ? "text-emerald-400"
+                                      : p.funding_usd < 0
+                                        ? "text-red-400"
+                                        : "text-[#8b9bb4]"
+                                  }`}
+                                >
+                                  Fnd {p.funding_usd > 0 ? "+" : p.funding_usd < 0 ? "-" : ""}
+                                  {fmtUsd(Math.abs(p.funding_usd), 4)}
+                                </div>
+                              )}
                             </td>
                             <td className="px-3 py-2 text-right">
                               <Button variant="outline" size="sm" onClick={() => handleClosePosition(p.id)}>
