@@ -7,6 +7,7 @@
 /runtime
 /secrets
 /custom/tests
+/custom/requirements.txt
 /custom/asteria_storage.db
 /custom/asteria_storage.db-shm
 /custom/asteria_storage.db-wal

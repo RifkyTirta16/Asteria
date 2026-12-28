@@ -23,6 +23,10 @@ Untuk percobaan gratis, periksa paket sebelum membuat layanan. [Blueprint Render
 
 Preview Vercel saja tidak menjalankan loop otomasi. Respons Start baru menyimpan perintah. Periksa heartbeat dan keputusan melalui [panduan operasi](docs/OPERATIONS_M65.md). Blueprint Render yang ada belum menambahkan runner. Jalankan layanan terpisah bila dibutuhkan setelah mengecek biayanya.
 
+### Dependensi preview
+
+Backend memakai Python 3.14 dari [`.python-version`](.python-version) dan dependensi runtime dari [`requirements.txt`](requirements.txt) di root. [`.vercelignore`](.vercelignore) mengecualikan `custom/requirements.txt` yang mengimpor manifest induk dan menambahkan alat pengujian. Instalasi lokal dan GitHub Actions tetap memakai manifest lengkap di `custom/`.
+
 ## Layanan terpisah
 
 
