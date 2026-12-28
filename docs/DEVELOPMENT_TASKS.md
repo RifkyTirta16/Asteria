@@ -57,3 +57,11 @@ Basis untuk UI ada di [branch `tirta/regime-study-m6`](https://github.com/RifkyT
 | FIX-13 | Codex | Uji lokal terbatas | Lima heartbeat, Pause, Resume, Emergency Stop, konkurensi PostgreSQL dan replay tujuh jam UTC berbeda. Pengamatan 24 jam adalah M9. |
 
 Sesudah Gemini selesai, ulangi tes browser dengan UI baru, API nyata dan database sementara. Verifikasi bahwa pergantian akun tidak membocorkan keputusan, biaya atau hasil studi sebelum menandai M6.5 selesai.
+
+## Terminal · Riwayat candle
+
+Perbaikan lokal oleh Codex atas permintaan pengguna. Grafik tunggal dan 2×2 memakai [komponen grafik yang sama](../web/components/terminal/candle-chart.tsx) serta [buffer candle per simbol dan interval](../web/lib/use-live-candles.ts). Geser grafik ke kanan atau perkecil skala waktu untuk memuat data lama secara otomatis. Tombol **Muat riwayat** meminta satu halaman lagi. **Terkini** mengembalikan tampilan ke candle terbaru.
+
+- `GET /api/v1/markets/{symbol}/candles` menerima `before` berupa waktu buka candle dalam detik Unix. Semua candle dalam respons lebih lama dari batas itu dan diurutkan dari yang terlama. Untuk halaman berikutnya gunakan `candles[0].time` saat `has_more` bernilai benar. Batas halaman tetap 20 hingga 500 candle.
+- Grafik tunggal memulai dengan 160 candle dan mode 2×2 dengan 80 per panel. Setiap permintaan lanjutan mengambil hingga 300 candle dari Hyperliquid. Antarmuka mempertahankan posisi dan pembaruan live saat halaman digabung. Gangguan penyedia dapat dicoba ulang. Awal riwayat mengikuti ketersediaan data bursa.
+- [Tes API](../custom/tests/test_api.py) mencakup batas waktu, cache, hasil kosong dan gangguan penyedia. Ketujuh [tes Terminal](../web/tests/terminal-offline.spec.ts) lulus di Chromium lokal, termasuk pergeseran grafik saat candle baru dibuka, EMA, pemulihan koneksi, mode 2×2 dan pergantian simbol di layar ponsel. Saat diuji dengan data BTC asli, 5.003 candle per jam dan 2.323 candle harian tersambung tanpa duplikat atau jeda. Jumlah ini adalah hasil pengamatan saat pengujian dan dapat berubah.

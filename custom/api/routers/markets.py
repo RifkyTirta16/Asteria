@@ -6,9 +6,9 @@ import asyncio
 import math
 import time
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Query, status
 
 from custom.api.deps import DBSession
 from custom.api.services.accounts import ensure_utc
@@ -27,7 +27,8 @@ router = APIRouter()
 
 
 _CANDLE_CACHE_TTL_SECONDS = 5.0
-_candle_cache: dict[tuple[str, str, int], tuple[float, dict[str, Any]]] = {}
+_CANDLE_CACHE_MAX_PAGES = 128
+_candle_cache: dict[tuple[str, str, int, int | None], tuple[float, dict[str, Any]]] = {}
 
 
 _L2_CACHE_TTL_SECONDS = 10.0
@@ -277,8 +278,11 @@ async def markets_candles(
     symbol: str,
     interval: str = "1h",
     limit: int = 120,
+    before: Annotated[
+        int | None, Query(gt=0, le=253402300799, description="Exclusive open time in Unix seconds")
+    ] = None,
 ):
-    """Fetch real Hyperliquid OHLCV candles with 30s shared TTL cache + EMA-20/50 overlays."""
+    """Return a chronological page of real candles, optionally before a candle open."""
     sym = symbol.strip().upper()
     tf = interval.strip().lower()
     if tf not in TIMEFRAME_INTERVAL_MS:
@@ -287,7 +291,7 @@ async def markets_candles(
             detail=f"Unsupported interval '{interval}'. Expected one of {tuple(TIMEFRAME_INTERVAL_MS)}",
         )
     safe_limit = max(20, min(int(limit), 500))
-    cache_key = (sym, tf, safe_limit)
+    cache_key = (sym, tf, safe_limit, before)
     now_mono = time.monotonic()
     cached_entry = _candle_cache.get(cache_key)
     if cached_entry is not None and (now_mono - cached_entry[0]) < _CANDLE_CACHE_TTL_SECONDS:
@@ -298,7 +302,12 @@ async def markets_candles(
             hyperliquid.fetch_candles,
             sym,
             tf,  # type: ignore[arg-type]
-            lookback_candles=safe_limit,
+            # Older snapshots can round the end down to a full interval. Keep
+            # the boundary intact upstream, then exclude it locally. Reserve
+            # another bar to tell whether there is a subsequent page.
+            lookback_candles=safe_limit + (2 if before is not None else 1),
+            end_time_ms=before * 1000 if before is not None else None,
+            allow_empty=before is not None,
         )
     except Exception as exc:
         logger.warning("Failed to fetch live candles for %s (%s): %r", sym, tf, exc)
@@ -307,16 +316,23 @@ async def markets_candles(
             detail=f"Gagal memuat candle live Hyperliquid untuk {sym} ({tf}): {exc}",
         )
 
+    # parse_candles already sorts and deduplicates. Enforce the cursor even
+    # when the exchange rounds the end of the request up to a candle boundary.
+    if before is not None:
+        candles = [c for c in candles if c.timestamp_ms < before * 1000]
+    has_more = len(candles) > safe_limit
+    candles = candles[-safe_limit:]
     closes = [c.close for c in candles]
     ema20 = _running_ema_series(closes, 20)
     ema50 = _running_ema_series(closes, 50)
-    indicators = compute_timeframe_indicators(tf, candles)  # type: ignore[arg-type]
+    indicators = compute_timeframe_indicators(tf, candles) if candles else None  # type: ignore[arg-type]
 
     payload = {
         "symbol": sym,
         "interval": tf,
         "cached": False,
-        "indicators": indicators.model_dump(mode="json"),
+        "has_more": has_more,
+        "indicators": indicators.model_dump(mode="json") if indicators else {},
         "candles": [
             {
                 "time": int(c.timestamp_ms // 1000),
@@ -331,7 +347,10 @@ async def markets_candles(
             for idx, c in enumerate(candles)
         ],
     }
-    _candle_cache[cache_key] = (now_mono, payload)
+    _candle_cache.pop(cache_key, None)
+    if len(_candle_cache) >= _CANDLE_CACHE_MAX_PAGES:
+        _candle_cache.pop(next(iter(_candle_cache)))
+    _candle_cache[cache_key] = (time.monotonic(), payload)
     return payload
 
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiMarketCandles, type CandlesResponse } from "./api";
+import { apiMarketCandles, type CandlePoint, type CandlesResponse } from "./api";
+import { mergeCandles, updateLastCandle } from "./candle-history";
 import {
   hyperliquidWs,
   type ChartInterval,
@@ -8,215 +9,183 @@ import {
 } from "./hyperliquid-ws";
 
 export type { ChartInterval };
+export type LiveCandleUpdate = HyperliquidCandleTick & CandlePoint;
+type HistoryStatus = "ready" | "loading" | "error" | "end";
+const PAGE_SIZE = 300;
+const INTERVAL_SECONDS = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400 };
 
-export interface LiveCandleUpdate {
-  symbol: string;
-  interval: ChartInterval;
-  time: number; // Unix seconds
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume: number;
-  ema_20: number | null;
-  ema_50: number | null;
-  trades: number;
-  receivedAt: number;
-}
-
-const ALPHA_20 = 2 / 21;
-const ALPHA_50 = 2 / 51;
-
-/**
- * Hybrid Historical REST + Sub-Second Hyperliquid WebSocket Candle Hook.
- *
- * 1. Fetches initial historical OHLCV + EMA-20/50 + indicators from our FastAPI
- *    endpoint (`/api/v1/markets/{symbol}/candles`) so the chart has full context.
- * 2. Simultaneously subscribes to `wss://api.hyperliquid.xyz/ws` (`candle` channel)
- *    for sub-second real-time OHLCV updates and mathematically exact live EMA-20/50
- *    updates — enabling zero-flicker incremental `series.update()` calls.
- * 3. Automatically falls back to 10s REST polling only if the WebSocket is disconnected.
- */
-export function useLiveCandles(
-  symbol: string,
-  interval: ChartInterval,
-  limit: number,
-  enabled = true
-) {
+export function useLiveCandles(symbol: string, interval: ChartInterval, limit: number, enabled = true) {
   const [data, setData] = useState<CandlesResponse | null>(null);
   const [liveTick, setLiveTick] = useState<LiveCandleUpdate | null>(null);
   const [wsState, setWsState] = useState<WsConnectionState>("disconnected");
   const [error, setError] = useState("");
-  const [revision, setRevision] = useState(0);
-  const reload = useCallback(() => setRevision((n) => n + 1), []);
-
-  // Anchor refs for mathematically exact live EMA calculation without compounding alpha
-  const anchorRef = useRef<{
-    key: string;
-    activeTime: number;
-    prevEma20: number | null;
-    prevEma50: number | null;
-    lastEma20: number | null;
-    lastEma50: number | null;
-  } | null>(null);
+  const [historyStatus, setHistoryStatus] = useState<HistoryStatus>("ready");
+  const actions = useRef<{ refresh: () => void; older: (retry: boolean) => void } | null>(null);
+  const reload = useCallback(() => actions.current?.refresh(), []);
+  const loadOlder = useCallback((retry = false) => actions.current?.older(retry), []);
+  const cleanSym = symbol.trim().toUpperCase();
 
   useEffect(() => {
-    if (!enabled || !symbol) return;
-    return hyperliquidWs.subscribeState(setWsState);
-  }, [enabled, symbol]);
-
-  useEffect(() => {
-    if (!enabled || !symbol) return;
-    const cleanSym = symbol.trim().toUpperCase();
-    const chartKey = `${cleanSym}:${interval}`;
-
-    let disposed = false;
-    let busy = false;
-    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
-    let pendingTick: HyperliquidCandleTick | null = null;
-    let initialLoaded = false;
-
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- Clear the previous subscription error when starting a fresh request.
-    setError("");
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Clear the previous stream before subscribing to a different market.
+    setData(null);
     setLiveTick(null);
-    anchorRef.current = null;
+    setError("");
+    setHistoryStatus("ready");
+    if (!enabled || !cleanSym) return;
 
-    const applyWsTick = (tick: HyperliquidCandleTick) => {
-      if (disposed || tick.symbol !== cleanSym || tick.interval !== interval) return;
-      if (!initialLoaded) {
-        pendingTick = tick;
-        return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: ReturnType<typeof setTimeout>;
+    let refreshing = false;
+    let history: HistoryStatus = "ready";
+    let snapshot: CandlesResponse | null = null;
+    let bars: CandlePoint[] = [];
+    let latestTick: HyperliquidCandleTick | null = null;
+    let needsRepair = false;
+
+    function changeHistory(status: HistoryStatus) {
+      history = status;
+      setHistoryStatus(status);
+    }
+
+    async function request(before?: number) {
+      const page = await apiMarketCandles(cleanSym, interval, before ? PAGE_SIZE : limit, { before, signal });
+      if (
+        page.symbol.toUpperCase() !== cleanSym ||
+        page.interval !== interval ||
+        !Array.isArray(page.candles)
+      ) {
+        throw new Error("Respons candle tidak cocok");
       }
+      return page;
+    }
 
-      const anchor = anchorRef.current;
-      let ema20: number | null = null;
-      let ema50: number | null = null;
+    function publish() {
+      if (!snapshot) return;
+      const last = bars.at(-1);
+      setData({ ...snapshot, candles: bars.slice() });
+      setLiveTick(latestTick && last && latestTick.time === last.time ? { ...latestTick, ...last } : null);
+    }
 
-      if (anchor && anchor.key === chartKey) {
-        // Ignore stale ticks older than our active bar
-        if (tick.time < anchor.activeTime) return;
-        // New candle opened -> roll finalized prior EMA into prevEma
-        if (tick.time > anchor.activeTime) {
-          anchor.prevEma20 = anchor.lastEma20;
-          anchor.prevEma50 = anchor.lastEma50;
-          anchor.activeTime = tick.time;
-        }
-        if (anchor.prevEma20 !== null && Number.isFinite(anchor.prevEma20)) {
-          ema20 = ALPHA_20 * tick.close + (1 - ALPHA_20) * anchor.prevEma20;
-          anchor.lastEma20 = ema20;
-        }
-        if (anchor.prevEma50 !== null && Number.isFinite(anchor.prevEma50)) {
-          ema50 = ALPHA_50 * tick.close + (1 - ALPHA_50) * anchor.prevEma50;
-          anchor.lastEma50 = ema50;
-        }
+    function applyTick(tick: HyperliquidCandleTick) {
+      if (signal.aborted || tick.symbol !== cleanSym || tick.interval !== interval) return;
+      const last = bars.at(-1);
+      if (last && tick.time < last.time) return;
+      // Buffer the stream while the first snapshot is in flight. Only publish
+      // incremental changes afterwards, even with thousands of loaded bars.
+      const updated = updateLastCandle(bars, { ...tick, ema_20: null, ema_50: null });
+      if (!updated) return;
+      latestTick = tick;
+      if (snapshot) {
+        if (last && tick.time > last.time) publish();
+        else setLiveTick({ ...tick, ...updated });
       }
+      if (last && tick.time - last.time > INTERVAL_SECONDS[interval]) {
+        needsRepair = true;
+        void refresh();
+      }
+    }
 
-      setLiveTick({
-        symbol: cleanSym,
-        interval,
-        time: tick.time,
-        open: tick.open,
-        high: tick.high,
-        low: tick.low,
-        close: tick.close,
-        volume: tick.volume,
-        ema_20: ema20,
-        ema_50: ema50,
-        trades: tick.trades,
-        receivedAt: tick.receivedAt,
-      });
-    };
+    async function older(retry: boolean) {
+      if (signal.aborted || !snapshot || (history !== "ready" && !(retry && history === "error"))) return;
+      const before = bars[0].time;
+      changeHistory("loading");
+      try {
+        const page = await request(before);
+        if (signal.aborted) return;
+        const earlier = page.candles.filter((bar) => bar.time < before);
+        if (!earlier.length) {
+          changeHistory("end");
+          return;
+        }
+        // Use the current buffer, including any ticks received during the request.
+        bars = mergeCandles(earlier, bars);
+        publish();
+        changeHistory(page.has_more === false ? "end" : "ready");
+      } catch {
+        if (!signal.aborted) changeHistory("error");
+      }
+    }
 
-    const unsubscribeWs = hyperliquidWs.subscribeCandle(cleanSym, interval, applyWsTick);
-
-    async function fetchHistory(isBackgroundFallback: boolean) {
-      if (disposed || busy) return;
-      if (isBackgroundFallback && (document.hidden || hyperliquidWs.getState() === "live")) {
-        // When WS is live, skip heavy full-history REST polling (no chart jump)
+    async function refresh(background = false) {
+      if (signal.aborted || refreshing) return;
+      const streaming =
+        hyperliquidWs.getState() === "live" && latestTick && Date.now() - latestTick.receivedAt < 30000;
+      if (background && (document.hidden || (snapshot && streaming && !needsRepair))) {
         scheduleNext();
         return;
       }
-      busy = true;
+      refreshing = true;
+      const tickAtStart = latestTick;
       try {
-        const result = await apiMarketCandles(cleanSym, interval, limit);
-        if (disposed) return;
+        const page = await request();
+        if (signal.aborted) return;
+        if (!page.candles.length) throw new Error("Data candle tidak tersedia");
+        if (!snapshot && page.has_more === false) changeHistory("end");
+        // A REST refresh can repair missing bars, but a delayed response must
+        // never replace a more recent trade or drop a previously loaded page.
+        const restLast = page.candles.at(-1)!;
         if (
-          !result.candles.length ||
-          result.symbol.toUpperCase() !== cleanSym ||
-          result.interval !== interval
+          latestTick &&
+          (latestTick.time < restLast.time ||
+            (latestTick.time === restLast.time &&
+              latestTick === tickAtStart &&
+              latestTick.volume < restLast.volume))
         ) {
-          throw new Error("Data candle tidak tersedia");
+          latestTick = null;
         }
-
-        const sorted = [...result.candles].sort((a, b) => a.time - b.time);
-        const lastBar = sorted[sorted.length - 1];
-        const prevBar = sorted.length >= 2 ? sorted[sorted.length - 2] : null;
-        anchorRef.current = {
-          key: chartKey,
-          activeTime: lastBar.time,
-          prevEma20: prevBar?.ema_20 ?? lastBar.ema_20 ?? null,
-          prevEma50: prevBar?.ema_50 ?? lastBar.ema_50 ?? null,
-          lastEma20: lastBar.ema_20 ?? null,
-          lastEma50: lastBar.ema_50 ?? null,
-        };
-        initialLoaded = true;
-        setData(result);
+        bars = mergeCandles(bars, page.candles);
+        if (latestTick) updateLastCandle(bars, { ...latestTick, ema_20: null, ema_50: null });
+        snapshot = page;
+        needsRepair = false;
+        publish();
         setError("");
-
-        if (pendingTick) {
-          const buffered = pendingTick;
-          pendingTick = null;
-          applyWsTick(buffered);
-        }
       } catch {
-        if (!disposed && !initialLoaded) {
-          setError(`Gagal memperbarui candle ${cleanSym} (${interval}). Mencoba lagi…`);
-        }
+        if (!signal.aborted) setError(`Gagal memperbarui candle ${cleanSym} (${interval}). Mencoba lagi…`);
       } finally {
-        busy = false;
+        refreshing = false;
         scheduleNext();
       }
     }
 
     function scheduleNext() {
-      if (disposed) return;
-      if (fallbackTimer) clearTimeout(fallbackTimer);
-      // Fast retry/fallback when WS isn't live; gentle check when WS is live
-      const delayMs = !initialLoaded ? 5000 : hyperliquidWs.getState() === "live" ? 30000 : 10000;
-      fallbackTimer = setTimeout(() => {
-        void fetchHistory(true);
-      }, delayMs);
+      if (signal.aborted) return;
+      clearTimeout(timer);
+      const delay = !snapshot || needsRepair ? 5000 : hyperliquidWs.getState() === "live" ? 30000 : 10000;
+      timer = setTimeout(() => void refresh(true), delay);
     }
 
     const onVisibility = () => {
-      if (!document.hidden && !initialLoaded) {
-        void fetchHistory(false);
-      }
+      if (!document.hidden) void refresh();
     };
-
-    void fetchHistory(false);
+    actions.current = { older, refresh };
+    const unsubscribeState = hyperliquidWs.subscribeState(setWsState);
+    const unsubscribeCandle = hyperliquidWs.subscribeCandle(cleanSym, interval, applyTick);
+    void refresh();
     document.addEventListener("visibilitychange", onVisibility);
-
     return () => {
-      disposed = true;
-      unsubscribeWs();
-      if (fallbackTimer) clearTimeout(fallbackTimer);
+      controller.abort();
+      actions.current = null;
+      unsubscribeCandle();
+      unsubscribeState();
+      clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [symbol, interval, limit, revision, enabled]);
+  }, [cleanSym, interval, limit, enabled]);
 
-  const cleanSym = symbol.trim().toUpperCase();
   const current =
-    enabled && data?.symbol?.toUpperCase() === cleanSym && data.interval === interval ? data : null;
+    enabled && data?.symbol.toUpperCase() === cleanSym && data.interval === interval ? data : null;
   const currentTick =
     enabled && liveTick?.symbol === cleanSym && liveTick.interval === interval ? liveTick : null;
 
   return {
     data: current,
     liveTick: currentTick,
-    wsState: enabled && symbol ? wsState : "disconnected" as const,
+    wsState: enabled && cleanSym ? wsState : ("disconnected" as const),
     loading: !current && !error,
     error,
     reload,
+    historyStatus,
+    loadOlder,
   };
 }

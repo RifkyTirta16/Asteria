@@ -743,6 +743,7 @@ def fetch_candles(
     *,
     lookback_candles: int = 100,
     end_time_ms: Optional[int] = None,
+    allow_empty: bool = False,
     client: Optional[httpx.Client] = None,
     timeout: float = 15.0,
 ) -> list[Candle]:
@@ -753,7 +754,7 @@ def fetch_candles(
         raise ValueError("lookback_candles must be >= 1")
 
     end_ms = end_time_ms if end_time_ms is not None else int(time.time() * 1000)
-    start_ms = end_ms - (lookback_candles * TIMEFRAME_INTERVAL_MS[timeframe])
+    start_ms = max(0, end_ms - lookback_candles * TIMEFRAME_INTERVAL_MS[timeframe])
     raw = post_info(
         {
             "type": "candleSnapshot",
@@ -768,7 +769,7 @@ def fetch_candles(
         timeout=timeout,
     )
     candles = parse_candles(raw)
-    if not candles:
+    if not candles and not allow_empty:
         raise HyperliquidAPIError(
             f"Hyperliquid returned 0 candles for {symbol.upper()} ({timeframe})",
             request_type="candleSnapshot",
