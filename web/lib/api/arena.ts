@@ -324,3 +324,115 @@ export async function apiArenaRegimeStudy(
     signal: options.signal,
   });
 }
+
+export interface ReplayCandlePoint {
+  time: number;
+  close_time_utc: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  is_warmup: boolean;
+}
+
+export interface ReplayChartMarker {
+  time: number;
+  kind: "entry" | "exit";
+  order_key: string;
+  symbol: string;
+  side: string;
+  label: string;
+  price: number;
+  close_reason: string | null;
+  net_pnl_usd: number | null;
+}
+
+export interface ReplayOpenPosition {
+  order_key: string;
+  symbol: string;
+  side: string;
+  entry_time_utc: string;
+  entry_price: number;
+  mark_price: number;
+  unrealized_return_pct: number;
+  entry_regime_1h: string;
+  in_sample: boolean;
+}
+
+export interface ReplayRunningMetrics {
+  bars_elapsed: number;
+  current_equity_usd: number;
+  current_drawdown_pct: number;
+  running_net_return_pct: number;
+  running_max_drawdown_pct: number;
+  running_exposure_pct: number;
+  closed_trades_count: intOrNumber;
+  wins: number;
+  losses: number;
+  win_rate_pct: number | null;
+  realized_pnl_usd: number;
+  cumulative_fees_usd: number;
+  cumulative_funding_usd: number;
+}
+
+type intOrNumber = number;
+
+export interface ReplayParticipantSnapshot {
+  profile: ArenaProfile;
+  is_baseline: boolean;
+  current_regime_1h: string;
+  open_exposure: boolean;
+  running_metrics: ReplayRunningMetrics;
+  equity_curve: ArenaEquityPoint[];
+  open_positions: ReplayOpenPosition[];
+  closed_trades: ArenaTradeRecord[];
+  current_bar_decisions: ArenaDecisionRecord[];
+  recent_decisions: ArenaDecisionRecord[];
+  decisions_evaluated_count: number;
+  markers: ReplayChartMarker[];
+}
+
+export interface ReplaySnapshotResponse {
+  run_id: string;
+  dataset_hash: string;
+  assumptions_fingerprint: string;
+  incomplete: boolean;
+  symbols: string[];
+  active_symbol: string;
+  interval: string;
+  initial_balance_usd: number;
+  cursor: number;
+  total_bars: number;
+  split_index: number | null;
+  split_utc: string;
+  bar_close_utc: string;
+  in_sample: boolean;
+  is_final_bar: boolean;
+  final_matches_frozen_run: boolean | null;
+  replay_state_hash: string;
+  candles: ReplayCandlePoint[];
+  participants: ReplayParticipantSnapshot[];
+  paper_only: boolean;
+  no_auto_promotion: boolean;
+}
+
+export async function apiArenaReplayFrame(
+  runId: string,
+  params: { cursor: number; symbol?: string } = { cursor: 0 },
+  options: { signal?: AbortSignal } = {},
+): Promise<ReplaySnapshotResponse> {
+  const safeCursor = Math.max(0, Math.floor(params.cursor));
+  const query = new URLSearchParams();
+  query.set("cursor", String(safeCursor));
+  if (params.symbol && params.symbol.trim()) {
+    query.set("symbol", params.symbol.trim().toUpperCase());
+  }
+  return apiRequest<ReplaySnapshotResponse>(
+    `/api/v1/arena/runs/${encodeURIComponent(runId)}/replay?${query.toString()}`,
+    {
+      method: "GET",
+      signal: options.signal,
+    },
+  );
+}

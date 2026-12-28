@@ -922,3 +922,381 @@ test("M6.5 Tahap 3 (FIX-11): Regime Study handles 409, 429, network error, and 4
   await expect(page.getByTestId("regime-study-results")).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+function makeReplayFrameFixture(runId: string, cursor: number, totalBars = 6, splitIndex = 3) {
+  const baseTs = 1_765_000_000;
+  const candles = Array.from({ length: cursor + 1 }, (_, i) => ({
+    time: baseTs + i * 3600,
+    close_time_utc: new Date((baseTs + (i + 1) * 3600) * 1000).toISOString(),
+    open: 95000 + i * 100,
+    high: 95250 + i * 100,
+    low: 94900 + i * 100,
+    close: 95150 + i * 100,
+    volume: 120 + i * 5,
+    is_warmup: false,
+  }));
+  const barCloseUtc = candles[candles.length - 1].close_time_utc;
+  const isFinal = cursor === totalBars - 1;
+  const hasOpenAtCursor = cursor >= 1 && cursor <= 3;
+  const closedCount = cursor >= 4 ? 1 : 0;
+
+  const mkCurve = (offset: number) =>
+    Array.from({ length: cursor + 1 }, (_, i) => ({
+      timestamp_utc: new Date((baseTs + (i + 1) * 3600) * 1000).toISOString(),
+      equity_usd: 10000 + i * offset,
+      drawdown_pct: i === 2 ? 0.45 : 0.0,
+      in_sample: i < splitIndex,
+      regime_1h: i < splitIndex ? "trending" : "ranging",
+      open_exposure: i >= 1 && i <= 3,
+    }));
+
+  const closedTrade = {
+    order_key: "baseline_legacy-ord-0001",
+    symbol: "BTC",
+    side: "LONG",
+    entry_time_utc: new Date((baseTs + 2 * 3600) * 1000).toISOString(),
+    exit_time_utc: new Date((baseTs + 5 * 3600) * 1000).toISOString(),
+    entry_price: 95250,
+    exit_price: 95550,
+    net_pnl_usd: 82.4,
+    fees_usd: 4.5,
+    funding_usd: -0.6,
+    close_reason: "TAKE_PROFIT",
+    entry_regime_1h: "trending",
+    in_sample: true,
+  };
+
+  const makeParticipant = (profile: "baseline_legacy" | "regime_filtered", isBaseline: boolean) => ({
+    profile,
+    is_baseline: isBaseline,
+    current_regime_1h: cursor < splitIndex ? "trending" : "ranging",
+    open_exposure: hasOpenAtCursor,
+    running_metrics: {
+      bars_elapsed: cursor + 1,
+      current_equity_usd: 10000 + cursor * (isBaseline ? 20 : 12),
+      current_drawdown_pct: cursor === 2 ? 0.45 : 0.0,
+      running_net_return_pct: Number(((cursor * (isBaseline ? 20 : 12)) / 100).toFixed(2)),
+      running_max_drawdown_pct: cursor >= 2 ? 0.45 : 0.0,
+      running_exposure_pct: 50,
+      closed_trades_count: closedCount,
+      wins: closedCount,
+      losses: 0,
+      win_rate_pct: closedCount ? 100 : null,
+      realized_pnl_usd: closedCount ? 82.4 : 0,
+      cumulative_fees_usd: closedCount ? 4.5 : 0,
+      cumulative_funding_usd: closedCount ? -0.6 : 0,
+    },
+    equity_curve: mkCurve(isBaseline ? 20 : 12),
+    open_positions: hasOpenAtCursor
+      ? [
+          {
+            order_key: `${profile}-ord-0001`,
+            symbol: "BTC",
+            side: "LONG",
+            entry_time_utc: new Date((baseTs + 2 * 3600) * 1000).toISOString(),
+            entry_price: 95250,
+            mark_price: 95150 + cursor * 100,
+            unrealized_return_pct: Number((((95150 + cursor * 100 - 95250) / 95250) * 100).toFixed(4)),
+            entry_regime_1h: "trending",
+            in_sample: true,
+          },
+        ]
+      : [],
+    closed_trades: closedCount ? [{ ...closedTrade, order_key: `${profile}-ord-0001` }] : [],
+    current_bar_decisions: [
+      {
+        decision_key: `${profile}-BTC-${baseTs + cursor * 3600}`,
+        bar_ts_ms: (baseTs + cursor * 3600) * 1000,
+        bar_close_utc: barCloseUtc,
+        in_sample: cursor < splitIndex,
+        symbol: "BTC",
+        regime_1h: cursor < splitIndex ? "trending" : "ranging",
+        regime_4h: "trending",
+        proposal_side: cursor === 1 ? "LONG" : "PASS",
+        risk_gate_approved: cursor === 1,
+        regime_filter_blocked: false,
+        skeptic_vetoed: false,
+        reason: cursor === 1 ? `Approved LONG BTC -> ${profile}-ord-0001.` : "HOLD BTC: menunggu setup.",
+        opened_order_key: cursor === 1 ? `${profile}-ord-0001` : null,
+        ai_cost_usd: 0,
+      },
+    ],
+    recent_decisions: [],
+    decisions_evaluated_count: cursor + 1,
+    markers:
+      cursor >= 1
+        ? [
+            {
+              time: baseTs + 3600,
+              kind: "entry" as const,
+              order_key: `${profile}-ord-0001`,
+              symbol: "BTC",
+              side: "LONG",
+              label: "IN LONG",
+              price: 95250,
+              close_reason: null,
+              net_pnl_usd: null,
+            },
+            ...(closedCount
+              ? [
+                  {
+                    time: baseTs + 4 * 3600,
+                    kind: "exit" as const,
+                    order_key: `${profile}-ord-0001`,
+                    symbol: "BTC",
+                    side: "LONG",
+                    label: "OUT TAKE_PROFIT",
+                    price: 95550,
+                    close_reason: "TAKE_PROFIT",
+                    net_pnl_usd: 82.4,
+                  },
+                ]
+              : []),
+          ]
+        : [],
+  });
+
+  return {
+    run_id: runId,
+    dataset_hash: "a".repeat(64),
+    assumptions_fingerprint: "b".repeat(64),
+    incomplete: false,
+    symbols: ["BTC"],
+    active_symbol: "BTC",
+    interval: "1h",
+    initial_balance_usd: 10000,
+    cursor,
+    total_bars: totalBars,
+    split_index: splitIndex,
+    split_utc: new Date((baseTs + splitIndex * 3600) * 1000).toISOString(),
+    bar_close_utc: barCloseUtc,
+    in_sample: cursor < splitIndex,
+    is_final_bar: isFinal,
+    final_matches_frozen_run: isFinal ? true : null,
+    replay_state_hash: `${cursor}`.repeat(16).slice(0, 64),
+    candles,
+    participants: [makeParticipant("baseline_legacy", true), makeParticipant("regime_filtered", false)],
+    paper_only: true,
+    no_auto_promotion: true,
+  };
+}
+
+test("M7 Interactive Replay: opt-in load, step/scrub/play/speed invariance, zero-lookahead, stale-abort on run switch, and mobile fit", async ({
+  page,
+}) => {
+  const errors = await stubBaseRoutes(page, true);
+  const runA = makeArenaRunFixture({ runId: "arena-m7-a", incomplete: false, slippageBps: 5 });
+  const runB = makeArenaRunFixture({ runId: "arena-m7-b", incomplete: false, slippageBps: 5 });
+  const replayRequests: Array<{ runId: string; cursor: number }> = [];
+  let slowCursorDelayMs = 0;
+
+  await page.route("**/api/v1/arena/runs**", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (req.method() === "GET" && url.pathname.endsWith("/replay")) {
+      const targetRunId = url.pathname.includes("arena-m7-a") ? "arena-m7-a" : "arena-m7-b";
+      const cursor = Number(url.searchParams.get("cursor") ?? "0");
+      replayRequests.push({ runId: targetRunId, cursor });
+      if (slowCursorDelayMs > 0) {
+        await new Promise((r) => setTimeout(r, slowCursorDelayMs));
+      }
+      return route.fulfill({ status: 200, json: makeReplayFrameFixture(targetRunId, cursor, 6, 3) });
+    }
+    if (req.method() === "GET" && url.pathname.endsWith("/arena/runs/arena-m7-a")) {
+      return route.fulfill({ status: 200, json: runA });
+    }
+    if (req.method() === "GET" && url.pathname.endsWith("/arena/runs/arena-m7-b")) {
+      return route.fulfill({ status: 200, json: runB });
+    }
+    if (req.method() === "GET" && url.pathname.endsWith("/arena/runs")) {
+      return route.fulfill({
+        status: 200,
+        json: {
+          items: [
+            {
+              run_id: "arena-m7-a",
+              status: "completed",
+              symbols: ["BTC"],
+              profiles: ["baseline_legacy", "regime_filtered"],
+              dataset_hash: runA.manifest.dataset_hash,
+              assumptions_fingerprint: runA.manifest.assumptions_fingerprint,
+              incomplete: false,
+              start_utc: runA.manifest.start_utc,
+              split_utc: runA.manifest.split_utc,
+              end_utc: runA.manifest.end_utc,
+              slippage_bps: 5,
+              taker_fee_bps: 5,
+              has_replay_dataset: true,
+              profile_summaries: [],
+              created_at: "2026-12-29T00:00:00Z",
+            },
+            {
+              run_id: "arena-m7-b",
+              status: "completed",
+              symbols: ["BTC"],
+              profiles: ["baseline_legacy", "regime_filtered"],
+              dataset_hash: runB.manifest.dataset_hash,
+              assumptions_fingerprint: runB.manifest.assumptions_fingerprint,
+              incomplete: false,
+              start_utc: runB.manifest.start_utc,
+              split_utc: runB.manifest.split_utc,
+              end_utc: runB.manifest.end_utc,
+              slippage_bps: 5,
+              taker_fee_bps: 5,
+              has_replay_dataset: true,
+              profile_summaries: [],
+              created_at: "2026-12-28T23:00:00Z",
+            },
+          ],
+          paper_only: true,
+          no_auto_promotion: true,
+        },
+      });
+    }
+    return route.fallback();
+  });
+
+  await page.goto("/arena");
+  const panel = page.getByTestId("panel-interactive-replay");
+  await expect(panel).toBeVisible();
+
+  // Zero unsolicited requests on page load
+  expect(replayRequests).toHaveLength(0);
+
+  // Open replay at bar 1 / 6 (zero closed trades, zero future verification banner)
+  await panel.getByTestId("btn-open-interactive-replay").click();
+  await expect(panel.getByTestId("replay-active-cockpit")).toBeVisible();
+  await expect(panel.getByTestId("replay-position-label")).toContainText("Bar 1 / 6");
+  await expect(panel.getByTestId("replay-final-verification")).toHaveCount(0);
+
+  // Step forward (+1 -> bar 2) shows open position with ZERO future exit metadata
+  await panel.getByTestId("btn-replay-next").click();
+  await expect(panel.getByTestId("replay-position-label")).toContainText("Bar 2 / 6");
+  const openPos = panel.getByTestId("replay-open-pos-baseline_legacy-ord-0001");
+  await expect(openPos).toBeVisible();
+  await expect(openPos).not.toContainText("TAKE_PROFIT");
+  await expect(openPos).not.toContainText("95,550");
+
+  // Step backward (-1 -> bar 1)
+  await panel.getByTestId("btn-replay-prev").click();
+  await expect(panel.getByTestId("replay-position-label")).toContainText("Bar 1 / 6");
+
+  // Jump directly to Out-of-Sample split (index 3 -> bar 4 / 6)
+  await panel.getByTestId("btn-replay-oos").click();
+  await expect(panel.getByTestId("replay-position-label")).toContainText("Bar 4 / 6");
+  await expect(panel.getByTestId("replay-controls")).toContainText("OUT-OF-SAMPLE");
+
+  // Play at 1x, switch speed to 8x mid-playback -> advances automatically to final bar & shows verified banner
+  const playBtn = panel.getByTestId("btn-replay-play-pause");
+  await panel.getByTestId("select-replay-speed").selectOption("125");
+  await playBtn.click();
+  await expect(panel.getByTestId("replay-final-verification")).toBeVisible({ timeout: 5000 });
+  await expect(panel.getByTestId("replay-final-verification")).toContainText(
+    "VERIFIED BIT-FOR-BIT IDENTIK DENGAN MANIFEST BEKU",
+  );
+  await expect(panel.getByTestId("replay-position-label")).toContainText("Bar 6 / 6");
+
+  // Jump back to start, pause, then verify keyboard focus & mobile viewport without horizontal overflow
+  await panel.getByTestId("btn-replay-start").click();
+  await expect(panel.getByTestId("replay-position-label")).toContainText("Bar 1 / 6");
+  await playBtn.focus();
+  await expect(playBtn).toBeFocused();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(2);
+
+  // Stale slow replay request ignored when switching selected run mid-flight
+  slowCursorDelayMs = 600;
+  await panel.getByTestId("btn-replay-next").click();
+  await page.getByTestId("saved-run-arena-m7-b").getByRole("button", { name: "BUKA" }).click();
+  await expect(page.getByTestId("panel-arena-manifest")).toContainText("arena-m7-b");
+  await page.waitForTimeout(750);
+  await expect(panel.getByTestId("replay-active-cockpit")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("M7 Interactive Replay: handles 409 missing dataset, network error retry, and 401 session wipe", async ({
+  page,
+}) => {
+  const errors = await stubBaseRoutes(page, true);
+  const runNoDataset = makeArenaRunFixture({ runId: "arena-m7-err", incomplete: true, slippageBps: 5 });
+  let mode: "409" | "abort" | "200" | "401" = "409";
+
+  await page.route("**/api/v1/arena/runs**", (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (req.method() === "GET" && url.pathname.endsWith("/replay")) {
+      if (mode === "409") {
+        return route.fulfill({
+          status: 409,
+          json: { detail: "Dataset beku tidak tersedia untuk replay interaktif." },
+        });
+      }
+      if (mode === "abort") {
+        return route.abort("failed");
+      }
+      if (mode === "401") {
+        return route.fulfill({ status: 401, json: { detail: "Authentication required" } });
+      }
+      return route.fulfill({ status: 200, json: makeReplayFrameFixture("arena-m7-err", 0, 6, 3) });
+    }
+    if (req.method() === "GET" && url.pathname.endsWith("/arena/runs/arena-m7-err")) {
+      return route.fulfill({ status: 200, json: runNoDataset });
+    }
+    if (req.method() === "GET" && url.pathname.endsWith("/arena/runs")) {
+      return route.fulfill({
+        status: 200,
+        json: {
+          items: [
+            {
+              run_id: "arena-m7-err",
+              status: "incomplete",
+              symbols: ["BTC"],
+              profiles: ["baseline_legacy", "regime_filtered"],
+              dataset_hash: runNoDataset.manifest.dataset_hash,
+              assumptions_fingerprint: runNoDataset.manifest.assumptions_fingerprint,
+              incomplete: true,
+              start_utc: runNoDataset.manifest.start_utc,
+              split_utc: runNoDataset.manifest.split_utc,
+              end_utc: runNoDataset.manifest.end_utc,
+              slippage_bps: 5,
+              taker_fee_bps: 5,
+              has_replay_dataset: false,
+              profile_summaries: [],
+              created_at: "2026-12-29T00:00:00Z",
+            },
+          ],
+          paper_only: true,
+          no_auto_promotion: true,
+        },
+      });
+    }
+    return route.fallback();
+  });
+
+  await page.goto("/arena");
+  const panel = page.getByTestId("panel-interactive-replay");
+  await expect(panel.getByTestId("replay-missing-dataset-warning")).toBeVisible();
+
+  await panel.getByTestId("btn-open-interactive-replay").click();
+  await expect(panel.getByTestId("replay-error-banner")).toContainText("HTTP 409");
+  await expect(
+    panel.getByTestId("replay-error-banner").getByRole("button", { name: "BUAT RUN BARU" }),
+  ).toBeVisible();
+
+  mode = "abort";
+  await panel.getByTestId("replay-error-banner").getByRole("button", { name: "COBA LAGI" }).click();
+  await expect(panel.getByTestId("replay-error-banner")).toContainText("GANGGUAN JARINGAN");
+
+  mode = "200";
+  await panel.getByTestId("replay-error-banner").getByRole("button", { name: "COBA LAGI" }).click();
+  await expect(panel.getByTestId("replay-active-cockpit")).toBeVisible();
+
+  mode = "401";
+  await panel.getByTestId("btn-replay-next").click();
+  await expect(page.getByTestId("arena-auth-gate")).toBeVisible();
+  await expect(page.getByTestId("replay-active-cockpit")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

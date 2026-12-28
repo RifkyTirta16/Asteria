@@ -25,6 +25,7 @@ import { Navbar } from "@/components/navbar";
 import { StatusBar } from "@/components/status-bar";
 import { Button } from "@/components/ui/button";
 import { ArenaEquityChart } from "./arena-equity-chart";
+import { InteractiveReplayPanel } from "./interactive-replay-panel";
 import { RegimeStudyPanel } from "./regime-study-panel";
 
 const ALL_PROFILES: readonly { id: ArenaProfile; label: string }[] = [
@@ -738,6 +739,21 @@ export function ArenaView() {
                 <RegimeStudyPanel
                   runId={activeRun.manifest.run_id}
                   runIncomplete={activeRun.manifest.incomplete}
+                  hasReplayDataset={
+                    runs.find((r) => r.run_id === activeRun.manifest.run_id)?.has_replay_dataset ?? true
+                  }
+                  sessionGeneration={sessionGeneration}
+                  onUnauthorized={clearSessionArenaData}
+                  onFocusLauncher={() => {
+                    launcherRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+                  }}
+                />
+
+                {/* M7 Interactive Per-Candle Replay */}
+                <InteractiveReplayPanel
+                  runId={activeRun.manifest.run_id}
+                  symbols={activeRun.manifest.symbols}
+                  totalBarsHint={activeRun.participants[0]?.equity_curve.length ?? 0}
                   hasReplayDataset={
                     runs.find((r) => r.run_id === activeRun.manifest.run_id)?.has_replay_dataset ?? true
                   }

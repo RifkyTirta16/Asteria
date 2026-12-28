@@ -28,6 +28,7 @@ from custom.engine.arena import (
 )
 from custom.engine.copilot import LIVE_EXECUTION_HARD_DISABLED, PAPER_COPILOT_ONLY
 from custom.engine.paper_trader import PAPER_TRADING_ONLY
+from custom.engine.replay import PAPER_REPLAY_ONLY, ReplaySnapshotResponse, build_replay_frame
 from custom.logging import get_logger
 from custom.research.regime_study import RegimeStudy, run_regime_study
 from custom.storage.repositories import ArenaRepository, PortfolioRepository
@@ -192,6 +193,66 @@ async def verify_arena_run_replay(
 
     verification = verify_arena_replay_equivalence(original, replayed)
     return verification.model_dump(mode="json")
+
+
+@router.get(
+    "/api/v1/arena/runs/{run_id}/replay",
+    responses={
+        400: {"description": "Invalid replay cursor or symbol"},
+        401: {"description": "Authentication required"},
+        403: {"description": "Live execution blocked"},
+        404: {"description": "Arena run not found for this account"},
+        409: {"description": "Missing or inconsistent frozen dataset"},
+    },
+)
+async def get_arena_replay_frame(
+    run_id: str,
+    current_user: CurrentUser,
+    session: DBSession,
+    cursor: int = Query(default=0, ge=0),
+    symbol: str | None = Query(default=None, max_length=24),
+) -> ReplaySnapshotResponse:
+    """Return a single zero-lookahead replay frame for a saved Arena run."""
+    if not (
+        PAPER_REPLAY_ONLY
+        and PAPER_ARENA_ONLY
+        and NO_AUTO_PROMOTION
+        and PAPER_TRADING_ONLY
+        and PAPER_COPILOT_ONLY
+        and LIVE_EXECUTION_HARD_DISABLED
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="LIVE_EXECUTION_BLOCKED")
+
+    row = await ArenaRepository(session).get_run(current_user.id, run_id)
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Arena run not found.")
+    if not row.dataset_json:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Dataset beku tidak tersedia untuk replay interaktif.",
+        )
+
+    try:
+        original = ArenaRunResult.model_validate(row.result_json)
+        dataset = deserialize_dataset_payload(row.dataset_json)
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Data Arena tidak valid untuk replay interaktif.",
+        ) from exc
+
+    try:
+        return await asyncio.to_thread(
+            build_replay_frame,
+            original,
+            dataset,
+            cursor=cursor,
+            symbol=symbol,
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        code = status.HTTP_409_CONFLICT if "hash mismatch" in msg.lower() else status.HTTP_400_BAD_REQUEST
+        raise HTTPException(status_code=code, detail=msg) from exc
 
 
 @router.post(

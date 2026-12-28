@@ -27,7 +27,7 @@ Buka [Terminal](http://127.0.0.1:3000/terminal). Launcher menyalakan FastAPI, pe
 | [Screener](http://127.0.0.1:3000/screener) dan [Terminal](http://127.0.0.1:3000/terminal) | Cari kontrak, ganti timeframe, lihat grafik tunggal atau empat grafik dan kedalaman pasar |
 | [Whales](http://127.0.0.1:3000/whales) | Eksposur wallet dan perubahan posisi yang teramati |
 | [Research](http://127.0.0.1:3000/research) | Laporan strategi, perbandingan buy-and-hold dan backtest pada periode terpisah |
-| [Arena](http://127.0.0.1:3000/arena) | Bandingkan profil dan verifikasi replay. [Studi rezim M6](docs/REGIME_STUDY.md) tersedia lewat API terpisah. |
+| [Arena](http://127.0.0.1:3000/arena) | Bandingkan profil, verifikasi replay, [studi rezim M6](docs/REGIME_STUDY.md), dan [replay interaktif per candle (M7)](docs/INTERACTIVE_REPLAY.md). |
 | [Mission Control](http://127.0.0.1:3000/mission-control) | Mulai dengan observe, periksa heartbeat dan jurnal. [Panduan M6.5](docs/OPERATIONS_M65.md) menjelaskan alasan bot menunggu, batas AI dan pemulihan. |
 | [AI Desk](http://127.0.0.1:3000/desk) | Tesis analis, keberatan skeptis, keputusan risiko dan riwayat |
 | [Portfolio](http://127.0.0.1:3000/portfolio) dan [Alerts](http://127.0.0.1:3000/alerts) | Posisi paper, jurnal, watchlist dan notifikasi per akun |
