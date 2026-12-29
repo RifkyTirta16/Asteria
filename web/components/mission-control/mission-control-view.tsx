@@ -129,6 +129,10 @@ export function MissionControlView() {
           isRefreshing={mc.isRefreshing}
           lastCheckedAt={mc.lastCheckedAt}
           lastReadySuccessAt={mc.lastReadySuccessAt}
+          consecutiveFailures={mc.consecutiveFailures}
+          recoveryCount={mc.recoveryCount}
+          lastDisconnectedAt={mc.lastDisconnectedAt}
+          lastRecoveredAt={mc.lastRecoveredAt}
           healthPhase={mc.healthPhase}
           health={mc.health}
           healthError={mc.healthError}

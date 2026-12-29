@@ -121,6 +121,10 @@ export interface MissionControlState {
   isRefreshing: boolean;
   lastCheckedAt: string | null;
   lastReadySuccessAt: string | null;
+  consecutiveFailures: number;
+  recoveryCount: number;
+  lastDisconnectedAt: string | null;
+  lastRecoveredAt: string | null;
   nowMs: number | null;
   healthPhase: ProbePhase;
   health: HealthResponse | null;
@@ -172,6 +176,10 @@ export function useMissionControl(): MissionControlState {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null);
   const [lastReadySuccessAt, setLastReadySuccessAt] = useState<string | null>(null);
+  const [consecutiveFailures, setConsecutiveFailures] = useState(0);
+  const [recoveryCount, setRecoveryCount] = useState(0);
+  const [lastDisconnectedAt, setLastDisconnectedAt] = useState<string | null>(null);
+  const [lastRecoveredAt, setLastRecoveredAt] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number | null>(null);
 
   const [healthPhase, setHealthPhase] = useState<ProbePhase>("loading");
@@ -217,6 +225,8 @@ export function useMissionControl(): MissionControlState {
   const inFlightRef = useRef(false);
   const loadingMoreRef = useRef(false);
   const actionInFlightRef = useRef(false);
+  const consecutiveFailuresRef = useRef(0);
+  const wasOfflineRef = useRef(false);
   const mountedRef = useRef(true);
   const hadAuthSessionRef = useRef(false);
   const activeUserIdRef = useRef<number | null>(null);
@@ -341,7 +351,9 @@ export function useMissionControl(): MissionControlState {
         }
 
         // 2. GET /readyz
-        if (readyRes.status === "fulfilled" && readyRes.value.status === "ready") {
+        const healthOk = healthRes.status === "fulfilled";
+        const readyOk = readyRes.status === "fulfilled" && readyRes.value.status === "ready";
+        if (readyOk) {
           setReady(readyRes.value);
           setReadyError(null);
           setReadyPhase("ready");
@@ -354,6 +366,23 @@ export function useMissionControl(): MissionControlState {
           setReady(null);
           setReadyError(describeProbeError(readyRes.reason, "/readyz"));
           setReadyPhase("error");
+        }
+
+        // Track connection stability & recovery counters purely in memory (M9)
+        if (!healthOk || !readyOk) {
+          if (consecutiveFailuresRef.current === 0) {
+            setLastDisconnectedAt(checkedIso);
+          }
+          consecutiveFailuresRef.current += 1;
+          setConsecutiveFailures(consecutiveFailuresRef.current);
+        } else {
+          if (consecutiveFailuresRef.current > 0 || wasOfflineRef.current) {
+            setRecoveryCount((count) => count + 1);
+            setLastRecoveredAt(checkedIso);
+          }
+          wasOfflineRef.current = false;
+          consecutiveFailuresRef.current = 0;
+          setConsecutiveFailures(0);
         }
 
         // 3. GET /api/v1/markets/latest
@@ -783,15 +812,21 @@ export function useMissionControl(): MissionControlState {
 
   // Trigger a fresh check when browser connectivity transitions back online or returns from BFCache
   useEffect(() => {
+    const onOffline = () => {
+      wasOfflineRef.current = true;
+      setLastDisconnectedAt(new Date().toISOString());
+    };
     const onOnline = () => {
       if (typeof document !== "undefined" && document.hidden) return;
       void refreshPeriodic();
     };
+    window.addEventListener("offline", onOffline);
     window.addEventListener("online", onOnline);
     const unsubscribeBFCache = subscribeBFCacheRestore(() => {
       void refreshNow();
     });
     return () => {
+      window.removeEventListener("offline", onOffline);
       window.removeEventListener("online", onOnline);
       unsubscribeBFCache();
     };
@@ -840,6 +875,10 @@ export function useMissionControl(): MissionControlState {
     isRefreshing,
     lastCheckedAt,
     lastReadySuccessAt,
+    consecutiveFailures,
+    recoveryCount,
+    lastDisconnectedAt,
+    lastRecoveredAt,
     nowMs,
     healthPhase,
     health,

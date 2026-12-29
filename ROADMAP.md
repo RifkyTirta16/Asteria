@@ -37,7 +37,7 @@ Status implementasi mengikuti daftar tugas. Hasil eksperimen dinilai terpisah da
 | M6.5 · Selesai | [Operasi paper](docs/OPERATIONS_M65.md) | PR #4 (`eac770d`) & PR #5 (`69ee0b4`) di `main`. Backend lulus 235 tes offline & 4 tes publik; UI Mission Control, FIX-10 & FIX-11 lulus `28/28` Playwright + integrasi live `fb06` mode `observe` + isolasi 2 akun. |
 | M7 · Selesai | [Replay interaktif](docs/INTERACTIVE_REPLAY.md) | Branch `tirta/interactive-replay-m7`: `custom/engine/replay.py`, `GET /api/v1/arena/runs/{run_id}/replay`, `InteractiveReplayPanel` di `/arena` (jeda, langkah `-1/+1`, `OOS`, kecepatan `0.5×–8×`, scrubber, anti-lookahead server & verifikasi `replay_state_hash`). |
 | M8 · Selesai | [Pemantauan seluler dan Telegram](docs/M8_MONITORING.md) | PR #7 (`2ea5985`), Vercel Daemons (`435cbb9`, `706e28c`) & sinkronisasi kolom `fb04`/`fb06` Neon Postgres (`be441f7`). Migrasi `fb07`, `MobileMonitoringCard`, `/settings#telegram`, PWA strict allowlist SW + `/offline.html`, suite Playwright M8 aktif di CI, dan alur `/start` + `/status` terverifikasi live di `https://asteria-psi-nine.vercel.app`. |
-| M9 | Operasi 24 jam | Jalankan lokal dahulu, catat gangguan, uji pemulihan dan biaya sebelum memilih VPS |
+| M9 · Berjalan | [Operasi 24 jam](docs/OPERATIONS_M9.md) | Branch `tirta/operations-24h-m9`: graceful `SIGTERM`, supervisor backoff + log insiden JSONL, probe soak baca-saja `soak_monitor.py`, telemetri pemulihan koneksi Mission Control, dan tes pemulihan otomatis selesai. Uji soak riil 24 jam lokal (`M9-SOAK-24H`) masih menunggu dijalankan. |
 | M10 · Eksperimen | Model lokal atau pelatihan | Mulai hanya bila ada dataset berversi, pembanding deterministik dan anggaran yang disetujui |
 
 ## Cara memperbarui
