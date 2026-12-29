@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 from datetime import datetime, timezone
 import hmac
 import os
 import re
+import signal
 
 from sqlalchemy.exc import IntegrityError
 
@@ -181,6 +183,7 @@ class TelegramMonitor:
             ):
                 raise TelegramUnavailable("Telegram bot identity mismatch")
             self.username = me["username"]
+            logger.info("Telegram monitor connected as @%s", self.username)
         async with self.factory() as session:
             offset = await MonitoringRepository(session).offset(self.bot_id)
         updates = await self.transport.call(
@@ -211,9 +214,14 @@ async def run(once: bool) -> None:
     if not bot_id or token.partition(":")[0] != bot_id or not token:
         raise SystemExit("Set matching ASTERIA_TELEGRAM_BOT_ID and worker-only ASTERIA_TELEGRAM_BOT_TOKEN.")
     require_master_key()
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        with contextlib.suppress(NotImplementedError):
+            loop.add_signal_handler(sig, stop_event.set)
     monitor = TelegramMonitor(get_session_factory(), TelegramTransport(token), bot_id)
     try:
-        while True:
+        while not stop_event.is_set():
             try:
                 await monitor.poll(timeout=0 if once else 20)
                 if once:
@@ -225,7 +233,8 @@ async def run(once: bool) -> None:
                         "Telegram poll failed. Check bot, database and webhook configuration."
                     ) from None
                 logger.warning("Telegram poll failed. Retrying in 15 seconds.")
-                await asyncio.sleep(15)
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(stop_event.wait(), timeout=15)
     finally:
         await dispose_engine()
 

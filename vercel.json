@@ -9,6 +9,15 @@
       "entrypoint": "custom.api.main:app"
     }
   },
+  "daemons": {
+    "telegram-monitor": {
+      "root": ".",
+      "entrypoint": "Dockerfile.telegram",
+      "instances": { "iad1": 1 },
+      "resources": { "requests": { "memory": "1Gi" } },
+      "terminationGracePeriodSeconds": 30
+    }
+  },
   "rewrites": [
     { "source": "/api/(.*)", "destination": { "service": "backend" } },
     { "source": "/healthz", "destination": { "service": "backend" } },
