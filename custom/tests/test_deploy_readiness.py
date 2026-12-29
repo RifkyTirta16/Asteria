@@ -234,3 +234,32 @@ def test_docker_compose_prod_24h_hardening():
 
     for services in (prod_services, dev_services):
         assert "SNAPSHOT_PRUNE_EVERY_CYCLES=" in services["ingestor"]
+
+
+def test_vps_deploy_kit_files_are_valid():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    caddy = (root / "deploy" / "Caddyfile").read_text(encoding="utf-8")
+    assert "{$ASTERIA_DOMAIN}" in caddy
+    assert "-Server" in caddy
+    assert "Strict-Transport-Security" in caddy
+    assert "/api/v1/ws/*" in caddy
+    assert "/healthz" in caddy
+    assert "/readyz" in caddy
+    assert "reverse_proxy 127.0.0.1:8000" in caddy
+    assert "reverse_proxy 127.0.0.1:3000" in caddy
+
+    unit = (root / "deploy" / "asteria-compose.service").read_text(encoding="utf-8")
+    assert "docker-compose.prod.yml" in unit
+    assert "docker.service" in unit
+    assert "RemainAfterExit=yes" in unit
+
+    backup_script = root / "deploy" / "backup_postgres.sh"
+    script_text = backup_script.read_text(encoding="utf-8")
+    assert "umask 077" in script_text
+    assert "pg_restore --list" in script_text
+    assert "PGPASSWORD=" not in script_text
+
+    res = subprocess.run(["bash", "-n", str(backup_script)], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr
