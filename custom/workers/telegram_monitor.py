@@ -13,7 +13,7 @@ import signal
 
 from sqlalchemy.exc import IntegrityError
 
-from custom.logging import get_logger
+from custom.logging import configure_logging, get_logger
 from custom.storage.db import dispose_engine, get_session_factory
 from custom.storage.encryption import EnvelopeEncryption, require_master_key
 from custom.storage.models import TelegramLink
@@ -77,6 +77,7 @@ class TelegramMonitor:
         self.transport = transport
         self.bot_id = bot_id
         self.username = ""
+        self.last_stage = "init"
 
     async def _send(self, chat_id: int, text: str) -> bool:
         try:
@@ -174,6 +175,7 @@ class TelegramMonitor:
 
     async def poll(self, *, timeout: int = 20) -> None:
         if not self.username:
+            self.last_stage = "getMe"
             me = await self.transport.call("getMe")
             if (
                 not isinstance(me, dict)
@@ -184,21 +186,26 @@ class TelegramMonitor:
                 raise TelegramUnavailable("Telegram bot identity mismatch")
             self.username = me["username"]
             logger.info("Telegram monitor connected as @%s", self.username)
+        self.last_stage = "db_offset"
         async with self.factory() as session:
             offset = await MonitoringRepository(session).offset(self.bot_id)
+        self.last_stage = "getUpdates"
         updates = await self.transport.call(
             "getUpdates", offset=offset, timeout=timeout, limit=50, allowed_updates=["message"]
         )
         if not isinstance(updates, list):
             raise TelegramUnavailable("Invalid Telegram response")
+        self.last_stage = "db_mark_poll"
         async with self.factory.begin() as session:
             repo = MonitoringRepository(session)
             now = _now()
             await repo.mark_poll(self.bot_id, self.username, now)
             await repo.expire(now)
+        self.last_stage = "handle"
         for update in updates:
             if isinstance(update, dict):
                 await self.handle(update)
+        self.last_stage = "db_subscribers"
         async with self.factory() as session:
             subscribers = await MonitoringRepository(session).subscribers(self.bot_id)
         for user_id in subscribers:
@@ -226,13 +233,17 @@ async def run(once: bool) -> None:
                 await monitor.poll(timeout=0 if once else 20)
                 if once:
                     return
-            except Exception:
+            except Exception as exc:
                 # Never log provider exceptions, request paths, SQL parameters or message text.
                 if once:
                     raise SystemExit(
                         "Telegram poll failed. Check bot, database and webhook configuration."
                     ) from None
-                logger.warning("Telegram poll failed. Retrying in 15 seconds.")
+                logger.warning(
+                    "Telegram poll failed at stage=%s (%s). Retrying in 15 seconds.",
+                    monitor.last_stage,
+                    type(exc).__name__,
+                )
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(stop_event.wait(), timeout=15)
     finally:
@@ -245,6 +256,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     from dotenv import load_dotenv
 
+    configure_logging()
     # Use the same environment precedence as the local launcher.
     load_dotenv(".env")
     load_dotenv("data/local.env")
