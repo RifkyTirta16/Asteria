@@ -123,7 +123,10 @@ docker compose -f docker-compose.prod.yml up -d --build
 .venv/bin/python -m custom.scripts.backup_db --db-path data/asteria_storage.db --out-dir data/backups --keep 14
 ```
 
-Pasang reverse proxy HTTPS (Caddy / Nginx + Let's Encrypt) di depan port `3000` (frontend) dan `8000` (WebSocket `/api/v1/ws/live`).
+Pasang reverse proxy HTTPS (Caddy / Nginx + Let's Encrypt) di depan port `3000` (frontend) dan `8000` (WebSocket `/api/v1/ws/live`). Template siap pakai tersedia di folder [`deploy/`](deploy/):
+- [`deploy/Caddyfile`](deploy/Caddyfile): reverse proxy TLS otomatis dengan header keamanan, HSTS, dan routing langsung `/api/v1/ws/*`, `/healthz`, `/readyz` ke FastAPI.
+- [`deploy/backup_postgres.sh`](deploy/backup_postgres.sh): backup online `pg_dump -Fc` terverifikasi `pg_restore --list` (`umask 077`, rotasi default `14` arsip).
+- [`deploy/asteria-compose.service`](deploy/asteria-compose.service): template unit systemd agar stack Compose aktif otomatis setelah VPS reboot.
 
 ---
 

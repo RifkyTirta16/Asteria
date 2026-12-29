@@ -1,0 +1,132 @@
+"""M10 experimental foundation tests: versioned dataset hash, split integrity, and deterministic baseline."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+
+import pytest
+
+from custom.data.hyperliquid import TIMEFRAME_INTERVAL_MS
+from custom.data.schemas import Candle, FundingHistoryPoint
+from custom.research.m10_benchmark import (
+    DEFAULT_M10_BASELINE_PROFILES,
+    main as benchmark_main,
+    render_baseline_markdown,
+    run_deterministic_baseline,
+)
+from custom.research.m10_dataset import (
+    build_versioned_dataset,
+    load_and_verify_versioned_dataset,
+    save_versioned_dataset,
+)
+
+
+def _make_synthetic_dataset(*, inject_gap: bool = False) -> dict[str, dict[str, object]]:
+    base_ms = int(datetime(2026, 6, 1, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
+
+    def _candles(tf: str, count: int, skip_idx: int | None = None) -> list[Candle]:
+        step = TIMEFRAME_INTERVAL_MS[tf]
+        out: list[Candle] = []
+        for idx in range(count):
+            if skip_idx is not None and idx == skip_idx:
+                continue
+            price = 90_000.0 + idx * 25.0 + ((idx % 5) - 2) * 40.0
+            out.append(
+                Candle(
+                    timestamp_ms=base_ms + idx * step,
+                    open=price - 10.0,
+                    high=price + 50.0,
+                    low=price - 45.0,
+                    close=price + 10.0,
+                    volume=120.0 + idx,
+                )
+            )
+        return out
+
+    c_1h = _candles("1h", 260, skip_idx=50 if inject_gap else None)
+    c_4h = _candles("4h", 260)
+    funding = [
+        FundingHistoryPoint(
+            symbol="BTC",
+            timestamp_ms=base_ms + idx * TIMEFRAME_INTERVAL_MS["1h"],
+            funding_rate_hourly=0.00001,
+        )
+        for idx in range(260)
+    ]
+    return {"BTC": {"candles": {"1h": c_1h, "4h": c_4h}, "funding": funding}}
+
+
+def test_m10_versioned_dataset_hash_splits_gap_and_tamper_detection(tmp_path):
+    ds = _make_synthetic_dataset(inject_gap=False)
+    manifest_1, bundle_1 = build_versioned_dataset(ds, symbols=["BTC"], timeframes=("1h", "4h"))
+    manifest_2, _ = build_versioned_dataset(ds, symbols=["BTC"], timeframes=("1h", "4h"))
+
+    assert manifest_1["dataset_hash"] == manifest_2["dataset_hash"]
+    assert manifest_1["dataset_id"] == manifest_2["dataset_id"]
+    assert manifest_1["complete"] is True
+    assert manifest_1["gap_counts"]["BTC"]["1h"] == 0
+    assert manifest_1["paper_only"] is True
+    assert manifest_1["no_auto_promotion"] is True
+
+    splits = manifest_1["splits"]
+    assert splits["train"]["end_ms"] < splits["val"]["start_ms"]
+    assert splits["val"]["end_ms"] < splits["test"]["start_ms"]
+
+    _, bundle_path = save_versioned_dataset(tmp_path, manifest_1, bundle_1)
+    loaded_manifest, loaded_ds = load_and_verify_versioned_dataset(bundle_path)
+    assert loaded_manifest["dataset_hash"] == manifest_1["dataset_hash"]
+    assert len(loaded_ds["BTC"]["candles"]["1h"]) == 260
+
+    # Tampering a single candle close must trigger SHA-256 verification failure.
+    tampered = json.loads(bundle_path.read_text(encoding="utf-8"))
+    tampered["data"]["BTC"]["candles"]["1h"][10]["close"] += 1.0
+    tampered_path = tmp_path / "tampered.json"
+    tampered_path.write_text(json.dumps(tampered), encoding="utf-8")
+    with pytest.raises(ValueError, match="Dataset hash mismatch"):
+        load_and_verify_versioned_dataset(tampered_path)
+
+    # Gap detection marks dataset incomplete honestly.
+    gap_manifest, _ = build_versioned_dataset(
+        _make_synthetic_dataset(inject_gap=True),
+        symbols=["BTC"],
+        timeframes=("1h", "4h"),
+    )
+    assert gap_manifest["complete"] is False
+    assert gap_manifest["gap_counts"]["BTC"]["1h"] == 1
+
+
+def test_m10_deterministic_baseline_scorecard_and_cli(tmp_path):
+    ds = _make_synthetic_dataset(inject_gap=False)
+    manifest, bundle = build_versioned_dataset(ds, symbols=["BTC"], timeframes=("1h", "4h"))
+    _, bundle_path = save_versioned_dataset(tmp_path, manifest, bundle)
+
+    scorecard = run_deterministic_baseline(ds, manifest, train_ratio=0.6)
+    assert scorecard["paper_only"] is True
+    assert scorecard["no_auto_promotion"] is True
+    assert scorecard["budget_approved_usd"] == 0.0
+    assert scorecard["worker_activation_allowed"] is False
+    assert scorecard["dataset_hash"] == manifest["dataset_hash"]
+    assert [p["profile"] for p in scorecard["profiles"]] == list(DEFAULT_M10_BASELINE_PROFILES)
+
+    md = render_baseline_markdown(scorecard)
+    assert "Scorecard Baseline Deterministik · M10" in md
+    assert "$0 (belum disetujui)" in md
+    assert "NO_AUTO_PROMOTION" in md
+
+    out_json = tmp_path / "scorecard.json"
+    out_md = tmp_path / "scorecard.md"
+    rc = benchmark_main(
+        [
+            "--dataset",
+            str(bundle_path),
+            "--out-json",
+            str(out_json),
+            "--out-md",
+            str(out_md),
+        ]
+    )
+    assert rc == 0
+    saved = json.loads(out_json.read_text(encoding="utf-8"))
+    assert saved["dataset_hash"] == manifest["dataset_hash"]
+    assert out_md.is_file()
