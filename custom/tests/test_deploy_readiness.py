@@ -177,24 +177,59 @@ def test_serverless_pg_additive_ddl_covers_fb04_and_fb06_columns():
         assert "IF NOT EXISTS" in stmt
 
 
+def _extract_compose_services(compose_text: str) -> dict[str, str]:
+    """Parse top-level Compose service blocks using stdlib only (no PyYAML required in CI)."""
+    services: dict[str, str] = {}
+    in_services = False
+    current_name: str | None = None
+    buf: list[str] = []
+
+    def _flush() -> None:
+        if current_name is not None:
+            services[current_name] = "\n".join(buf)
+
+    for line in compose_text.splitlines():
+        if not in_services:
+            if line.strip() == "services:":
+                in_services = True
+            continue
+        if line and not line[0].isspace():
+            _flush()
+            break
+        if line.startswith("  ") and not line.startswith("    ") and line.strip().endswith(":"):
+            _flush()
+            current_name = line.strip()[:-1]
+            buf = []
+        elif current_name is not None:
+            buf.append(line)
+    else:
+        _flush()
+    return services
+
+
 def test_docker_compose_prod_24h_hardening():
     from pathlib import Path
-    import yaml
 
     root = Path(__file__).resolve().parents[2]
-    prod = yaml.safe_load((root / "docker-compose.prod.yml").read_text(encoding="utf-8"))
-    dev = yaml.safe_load((root / "docker-compose.yml").read_text(encoding="utf-8"))
+    prod_text = (root / "docker-compose.prod.yml").read_text(encoding="utf-8")
+    dev_text = (root / "docker-compose.yml").read_text(encoding="utf-8")
 
-    prod_services = prod["services"]
+    assert "x-logging: &default-logging" in prod_text
+    assert "driver: json-file" in prod_text
+    assert 'max-size: "10m"' in prod_text
+    assert 'max-file: "5"' in prod_text
+
+    prod_services = _extract_compose_services(prod_text)
+    dev_services = _extract_compose_services(dev_text)
+
     for name in ("postgres", "redis", "backend", "ingestor", "automation", "telegram", "frontend"):
-        svc = prod_services[name]
-        assert svc.get("restart") == "unless-stopped", f"{name} missing restart policy"
-        assert svc.get("logging", {}).get("driver") == "json-file", f"{name} missing json-file logging"
+        block = prod_services[name]
+        assert "restart: unless-stopped" in block, f"{name} missing restart policy"
+        assert "logging: *default-logging" in block, f"{name} missing json-file logging"
 
     for name in ("backend", "ingestor", "automation", "telegram"):
-        assert prod_services[name].get("stop_grace_period") == "30s"
-        assert dev["services"][name].get("stop_grace_period") == "30s"
+        assert "stop_grace_period: 30s" in prod_services[name]
+        assert "stop_grace_period: 30s" in dev_services[name]
 
-    for cfg in (prod, dev):
-        env_entries = cfg["services"]["ingestor"]["environment"]
-        assert any(str(entry).startswith("SNAPSHOT_PRUNE_EVERY_CYCLES=") for entry in env_entries)
+    for services in (prod_services, dev_services):
+        assert "SNAPSHOT_PRUNE_EVERY_CYCLES=" in services["ingestor"]
