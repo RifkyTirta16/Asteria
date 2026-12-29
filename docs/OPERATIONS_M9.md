@@ -15,14 +15,19 @@ Tujuan M9 adalah membuktikan stabilitas Asteria (API, ingestor, automation runne
    - Menutup loop polling segera saat sinyal diterima tanpa menunggu sisa `POLL_SECONDS`, lalu menutup koneksi database lewat `dispose_engine()`.
 3. **Probe Soak 24 Jam baca-saja** — [soak_monitor.py](../custom/scripts/soak_monitor.py)
    - Memeriksa `/healthz`, `/readyz`, dan `/api/v1/markets/latest` (tanpa mengirim order, kredensial, atau data pribadi).
-   - Mencatat latensi API, umur snapshot pasar, status `paper_trading_only` & `live_execution_hard_disabled`, ukuran file SQLite (beserta `-wal`/`-shm`), dan pemakaian RSS monitor.
-   - Menghasilkan laporan Markdown ringkas (`runtime/soak_report.md`).
+   - Mencatat latensi API, umur snapshot pasar, status `paper_trading_only` & `live_execution_hard_disabled`, ukuran file SQLite (beserta `-wal`/`-shm`), laju pertumbuhan DB per jam, dan pemakaian RSS monitor.
+   - Memperbarui laporan Markdown (`runtime/soak_report.md`) secara atomik di setiap sampel (dan saat menerima `SIGTERM`/`SIGINT`), lengkap dengan tabel **Evaluasi Kriteria M9-SOAK-24H**.
+   - Flag `--summarize-only`: meringkas file JSONL yang sudah ada ke `--report-out` tanpa mengirim probe jaringan baru.
 4. **Telemetri stabilitas koneksi di Mission Control**
    - Kartu **KONEKSI & SINKRONISASI** menampilkan `Gangguan Beruntun` dan `Pemulihan Sesi` (murni di memori tab, tanpa storage API).
 5. **Retensi snapshot & kompaksi `raw_json` otomatis** — [snapshots.py](../custom/storage/repos/snapshots.py) & [market_ingestor.py](../custom/workers/market_ingestor.py)
    - Temuan awal soak riil (`M9-SOAK-24H`) menunjukkan pertumbuhan ~450 KiB/menit (~650–680 MiB/hari) bila `market_snapshots.raw_json` dan tabel bantu tidak dipangkas.
    - `MarketIngestor` menjalankan `SnapshotRepository.prune_snapshots()` secara berkala (default siklus ke-1 lalu tiap 10 siklus) dengan menjaga **baris terbaru per kunci** (simbol/alamat) tetap utuh, mengosongkan `raw_json` historis menjadi `{}`, dan memangkas baris lama.
    - Variabel lingkungan opsional: `SNAPSHOT_PRUNE_EVERY_CYCLES` (`10`), `SNAPSHOT_MARKET_RETENTION_HOURS` (`24`), `SNAPSHOT_AUX_RETENTION_MINUTES` (`30`), dan `SNAPSHOT_WHALE_DELTA_RETENTION_HOURS` (`168`).
+6. **Hardening Docker Compose & preflight 24/7** — [docker-compose.prod.yml](../docker-compose.prod.yml), [docker-compose.yml](../docker-compose.yml), & [preflight_deploy.py](../custom/scripts/preflight_deploy.py)
+   - `docker-compose.prod.yml`: seluruh 7 service memakai `restart: unless-stopped` dan rotasi log `json-file` (`max-size: 10m`, `max-file: 5`).
+   - `backend`, `ingestor`, `automation`, dan `telegram` memakai `stop_grace_period: 30s` agar penutupan `SIGTERM` selesai rapi.
+   - `preflight_deploy.py --check` memvalidasi konsistensi `ASTERIA_TELEGRAM_BOT_ID` dan prefix numerik `ASTERIA_TELEGRAM_BOT_TOKEN` tanpa pernah mencetak nilai token.
 
 ## 2. Menjalankan Uji Soak 24 Jam Lokal
 
