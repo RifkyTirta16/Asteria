@@ -17,10 +17,17 @@ export type BacktestResult = {
   out_of_sample: WindowResult;
 };
 
-type BacktestJob = { job_id: string } & (
-  | { status: "queued" | "running" }
-  | { status: "completed"; result: BacktestResult }
-  | { status: "failed"; error: string }
+export type BacktestJob = {
+  job_id: string;
+  symbol?: string;
+  strategy_profile?: string;
+  days?: number;
+  created_at?: string;
+  completed_at?: string | null;
+} & (
+  | { status: "queued" | "running"; result?: null; error?: null }
+  | { status: "completed"; result: BacktestResult; error?: null }
+  | { status: "failed"; error: string; result?: null }
 );
 
 interface ReportMetrics extends Partial<WindowResult> {
@@ -157,4 +164,8 @@ export async function apiCreateBacktest(body?: {
 
 export async function apiGetBacktest(job_id: string): Promise<BacktestJob> {
   return apiRequest(`/api/v1/backtests/${job_id}`);
+}
+
+export async function apiListBacktests(limit = 5, signal?: AbortSignal): Promise<{ jobs: BacktestJob[] }> {
+  return apiRequest(`/api/v1/backtests?limit=${limit}`, { signal });
 }

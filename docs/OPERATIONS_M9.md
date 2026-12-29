@@ -28,6 +28,10 @@ Tujuan M9 adalah membuktikan stabilitas Asteria (API, ingestor, automation runne
    - `docker-compose.prod.yml`: seluruh 7 service memakai `restart: unless-stopped` dan rotasi log `json-file` (`max-size: 10m`, `max-file: 5`).
    - `backend`, `ingestor`, `automation`, dan `telegram` memakai `stop_grace_period: 30s` agar penutupan `SIGTERM` selesai rapi.
    - `preflight_deploy.py --check` memvalidasi konsistensi `ASTERIA_TELEGRAM_BOT_ID` dan prefix numerik `ASTERIA_TELEGRAM_BOT_TOKEN` tanpa pernah mencetak nilai token.
+7. **Persistensi backtest (`fb08`), pruning serverless & backup SQLite** — [backtests.py](../custom/storage/repos/backtests.py), [serverless.py](../custom/api/services/serverless.py), & [backup_db.py](../custom/scripts/backup_db.py)
+   - Status dan hasil pekerjaan `POST /api/v1/backtests` kini bertahan di tabel `backtest_jobs` (SQLite & PostgreSQL), tersedia melalui `GET /api/v1/backtests`, dan pekerjaan yang terputus saat restart direkonsiliasi otomatis menjadi `failed`.
+   - `ensure_serverless_live_snapshots` memanggil `prune_snapshots()` agar database Neon Free tidak membengkak.
+   - `python -m custom.scripts.backup_db --db-path data/asteria_storage.db --out-dir data/backups --keep 14` membuat backup online (`0o600`), memvalidasi `PRAGMA quick_check`, dan merotasi salinan lama.
 
 ## 2. Menjalankan Uji Soak 24 Jam Lokal
 

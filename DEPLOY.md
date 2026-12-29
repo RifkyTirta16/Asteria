@@ -19,7 +19,7 @@ Untuk percobaan gratis, periksa paket sebelum membuat layanan. [Blueprint Render
 5. Kosongkan `NEXT_PUBLIC_API_URL` agar permintaan memakai origin halaman. Jangan arahkan variabel publik ke localhost atau mengisinya dengan secret. Isi `NEXT_PUBLIC_WS_URL` hanya jika menyediakan server WebSocket Asteria yang sesuai.
 6. Setelah deploy, cek `/healthz`, `/readyz` dan `/api/v1/markets/latest` pada domain web. Pastikan `database_backend` bernilai `postgresql` untuk data yang perlu bertahan. Tanpa Redis, `redis_connected: false` dapat terjadi secara normal. Uji login, simpan satu item watchlist dan periksa lagi setelah reload.
 
-**Batas preview.** Tanpa URL database, aplikasi di Vercel memakai SQLite di `/tmp` yang bisa hilang atau berbeda antar-instance. Jangan masukkan kunci BYOK atau data penting dalam kondisi tersebut. Pengambilan data sesuai permintaan tidak menjamin alert dan evaluasi posisi otomatis berjalan ketika web ditutup. Status backtest berada di memori proses sehingga request berikutnya bisa kehilangan pekerjaan jika dilayani instance lain. Untuk pengumpulan kontinu, gunakan arsitektur di bawah.
+**Batas preview.** Tanpa URL database, aplikasi di Vercel memakai SQLite di `/tmp` yang bisa hilang atau berbeda antar-instance. Jangan masukkan kunci BYOK atau data penting dalam kondisi tersebut. Pengambilan data sesuai permintaan tidak menjamin alert dan evaluasi posisi otomatis berjalan ketika web ditutup. Sejak revisi `fb08`, riwayat pekerjaan backtest disimpan di database (`backtest_jobs`) dan dipangkas otomatis bersama snapshot pasar (`prune_snapshots`). Untuk pengumpulan kontinu, gunakan arsitektur di bawah.
 
 Preview Vercel saja tidak menjalankan loop otomasi. Respons Start baru menyimpan perintah. Periksa heartbeat dan keputusan melalui [panduan operasi](docs/OPERATIONS_M65.md). Blueprint Render yang ada belum menambahkan runner. Jalankan layanan terpisah bila dibutuhkan setelah mengecek biayanya.
 
@@ -118,6 +118,9 @@ set -a && source .env && set +a
 
 # 4. Build & jalankan seluruh stack
 docker compose -f docker-compose.prod.yml up -d --build
+
+# 5. Backup & verifikasi SQLite lokal/staging (opsional bila memakai SQLite)
+.venv/bin/python -m custom.scripts.backup_db --db-path data/asteria_storage.db --out-dir data/backups --keep 14
 ```
 
 Pasang reverse proxy HTTPS (Caddy / Nginx + Let's Encrypt) di depan port `3000` (frontend) dan `8000` (WebSocket `/api/v1/ws/live`).

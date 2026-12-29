@@ -471,7 +471,13 @@ def test_backtest_job_user_isolation(client, monkeypatch):
     r = client.get(f"/api/v1/backtests/{job_id}", headers=headers_a)
     assert r.status_code == 200
     assert r.json()["result"] == {"symbol": "BTC", "strategy_profile": "regime_filtered", "days": 7}
+    r_list_a = client.get("/api/v1/backtests?limit=5", headers=headers_a)
+    assert r_list_a.status_code == 200
+    assert any(item["job_id"] == job_id for item in r_list_a.json()["jobs"])
     _login(client, B)
+    r_list_b = client.get("/api/v1/backtests?limit=5", headers=_csrf(client))
+    assert r_list_b.status_code == 200
+    assert r_list_b.json()["jobs"] == []
     r = client.get(f"/api/v1/backtests/{job_id}", headers=_csrf(client))
     assert r.status_code == 403, r.text
 

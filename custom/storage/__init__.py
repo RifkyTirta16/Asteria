@@ -18,6 +18,7 @@ from custom.storage.repositories import (
     SnapshotRepository,
 )
 from custom.storage.models import (  # noqa: F401
+    BacktestJob,
     User,
     RefreshSession,
     UserLLMCredential,
@@ -51,4 +52,5 @@ __all__ = [
     "CopilotRepository",
     "DebateRepository",
     "SnapshotRepository",
+    "BacktestJob",
 ]

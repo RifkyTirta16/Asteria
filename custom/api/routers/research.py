@@ -1,11 +1,10 @@
-"""Research reports and per-user in-process backtest jobs."""
+"""Research reports and persistent per-user backtest jobs."""
 
 from __future__ import annotations
 
 import asyncio
 import secrets
-from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, status
 
@@ -16,13 +15,12 @@ from custom.api.security import rate_limiter
 from custom.api.services.access import enforce_csrf
 from custom.api.services.reports import load_real_research_report
 from custom.logging import get_logger
+from custom.storage.db import get_session_factory
+from custom.storage.repos.backtests import BacktestJobRepository, serialize_backtest_job
 
 logger = get_logger(__name__)
 
 router = APIRouter()
-
-
-_backtest_jobs: dict[str, dict[str, Any]] = {}
 
 
 @router.get("/api/v1/research/reports")
@@ -30,20 +28,31 @@ async def research_reports():
     return load_real_research_report()
 
 
-async def _run_backtest_job(job_id: str, symbol: str, strategy_profile: str) -> None:
-    job = _backtest_jobs.get(job_id)
-    if job is None:
-        return
-    job["status"] = "running"
+async def _run_backtest_job(job_id: str, symbol: str, strategy_profile: str, days: int) -> None:
+    factory = get_session_factory()
     try:
-        job["result"] = await asyncio.to_thread(run_walk_forward, symbol, strategy_profile, job["days"])
-        job["status"] = "completed"
+        async with factory() as session:
+            await BacktestJobRepository(session).mark_running(job_id)
+            await session.commit()
+    except Exception as exc:
+        logger.warning("Failed to mark backtest job %s running: %s", job_id, type(exc).__name__)
+        return
+
+    try:
+        result = await asyncio.to_thread(run_walk_forward, symbol, strategy_profile, days)
     except Exception as exc:
         logger.warning("Backtest job %s failed: %r", job_id, exc)
-        job["status"] = "failed"
-        job["error"] = "Simulasi gagal. Periksa simbol dan ketersediaan riwayat candle serta funding."
-    finally:
-        job["completed_at"] = datetime.now(timezone.utc).isoformat()
+        async with factory() as session:
+            await BacktestJobRepository(session).mark_failed(
+                job_id,
+                "Simulasi gagal. Periksa simbol dan ketersediaan riwayat candle serta funding.",
+            )
+            await session.commit()
+        return
+
+    async with factory() as session:
+        await BacktestJobRepository(session).mark_completed(job_id, result)
+        await session.commit()
 
 
 @router.post("/api/v1/backtests")
@@ -59,33 +68,44 @@ async def create_backtest(
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limited")
     symbol = (req.symbol if req else "BTC").strip().upper()
     profile = req.strategy_profile if req else "regime_filtered"
-    active = [job for job in _backtest_jobs.values() if job["status"] in ("queued", "running")]
-    if len(active) >= 2 or any(job["user_id"] == current_user.id for job in active):
-        raise HTTPException(status_code=429, detail="Simulasi sedang berjalan. Coba lagi setelah selesai.")
-    while len(_backtest_jobs) >= 100:
-        oldest = next(k for k, v in _backtest_jobs.items() if v["status"] in ("completed", "failed"))
-        del _backtest_jobs[oldest]
+    days = int(req.days if req else 7)
+    repo = BacktestJobRepository(session)
+    total_active, user_active = await repo.active_counts(current_user.id)
+    if total_active >= 2 or user_active >= 1:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Simulasi sedang berjalan. Coba lagi setelah selesai.",
+        )
     job_id = secrets.token_hex(8)
-    _backtest_jobs[job_id] = {
-        "days": req.days if req else 7,
-        "job_id": job_id,
-        "user_id": current_user.id,
-        "symbol": symbol,
-        "strategy_profile": profile,
-        "status": "queued",
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "result": None,
-        "error": None,
-    }
-    background_tasks.add_task(_run_backtest_job, job_id, symbol, profile)
+    await repo.create_job(
+        job_id=job_id,
+        user_id=current_user.id,
+        symbol=symbol,
+        strategy_profile=profile,
+        days=days,
+    )
+    await repo.prune_user_history(current_user.id, keep=50)
+    await session.commit()
+    background_tasks.add_task(_run_backtest_job, job_id, symbol, profile, days)
     return {"job_id": job_id, "status": "queued"}
 
 
+@router.get("/api/v1/backtests")
+async def list_backtests(
+    current_user: CurrentUser,
+    session: DBSession,
+    limit: int = 10,
+):
+    safe_limit = max(1, min(int(limit), 50))
+    rows = await BacktestJobRepository(session).list_for_user(current_user.id, limit=safe_limit)
+    return {"jobs": [serialize_backtest_job(row) for row in rows]}
+
+
 @router.get("/api/v1/backtests/{job_id}")
-async def get_backtest(job_id: str, current_user: CurrentUser):
-    job = _backtest_jobs.get(job_id)
-    if not job:
+async def get_backtest(job_id: str, current_user: CurrentUser, session: DBSession):
+    job = await BacktestJobRepository(session).get_job(job_id)
+    if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
-    if job["user_id"] != current_user.id:
+    if job.user_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not your job")
-    return job
+    return serialize_backtest_job(job)

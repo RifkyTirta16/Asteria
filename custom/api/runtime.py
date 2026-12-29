@@ -21,6 +21,7 @@ from custom.engine.paper_trader import PAPER_TRADING_ONLY
 from custom.logging import get_logger
 from custom.storage.db import create_all as db_create_all
 from custom.storage.db import Base, get_database_url, get_session_factory
+from custom.storage.repos.backtests import BacktestJobRepository
 from custom.workers.market_ingestor import REDIS_CHANNEL
 
 logger = get_logger(__name__)
@@ -92,6 +93,15 @@ async def lifespan(_app: FastAPI):
             conn = await session.connection()
             await conn.run_sync(check_existing)
         await db_create_all()
+    if not IS_VERCEL:
+        try:
+            async with get_session_factory()() as session:
+                reconciled = await BacktestJobRepository(session).reconcile_interrupted(stale_minutes=0)
+                await session.commit()
+            if reconciled:
+                logger.info("Reconciled %d interrupted backtest job(s) on startup", reconciled)
+        except Exception as exc:
+            logger.warning("Interrupted backtest job reconciliation skipped: %s", type(exc).__name__)
     redis_url = os.getenv("REDIS_URL", "").strip()
     if redis_url:
         try:

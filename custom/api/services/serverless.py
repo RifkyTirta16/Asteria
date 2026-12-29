@@ -132,5 +132,11 @@ async def ensure_serverless_live_snapshots(session: Any) -> None:
                 positions_json=[p.model_dump(mode="json") for p in (whale.positions or [])],
                 fetch_error=whale.fetch_error,
             )
+        try:
+            prune_stats = await repo.prune_snapshots()
+            if any(prune_stats.values()):
+                logger.info("Serverless snapshot retention pruned/compacted: %s", prune_stats)
+        except Exception as exc:
+            logger.warning("Serverless snapshot retention prune failed: %s", type(exc).__name__)
         await session.commit()
         _serverless_last_seed_mono = time.monotonic()
