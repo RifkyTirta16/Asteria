@@ -314,6 +314,7 @@ export function useMissionControl(): MissionControlState {
       if (inFlightRef.current) return;
       inFlightRef.current = true;
       setIsRefreshing(true);
+      const startGeneration = sessionGenerationRef.current;
       try {
         const [healthRes, readyRes, marketsRes, portfolioRes] = await Promise.allSettled([
           apiHealth(),
@@ -367,6 +368,8 @@ export function useMissionControl(): MissionControlState {
         }
 
         // 4. GET /api/v1/portfolio (private, auth-gated, wiped on session change/expiry)
+        // Guard against a session expiry or logout that fired while the request was in-flight.
+        if (startGeneration !== sessionGenerationRef.current) return;
         let authenticatedUserReady = false;
         let accountSwitched = false;
         if (portfolioRes.status === "fulfilled") {

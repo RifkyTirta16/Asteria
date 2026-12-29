@@ -132,7 +132,7 @@ jobs:
         working-directory: web
         run: npm run build
 
-      - name: Verify production terminal, Mission Control, and Strategy Arena in Chromium with offline fixtures
+      - name: Verify production terminal, Mission Control, Strategy Arena, and M8 PWA/Telegram in Chromium with offline fixtures
         working-directory: web
         env:
           ASTERIA_TEST_URL: http://127.0.0.1:3317
@@ -144,4 +144,6 @@ jobs:
           curl --fail --retry 8 --retry-connrefused --retry-delay 1 --silent --show-error --output /dev/null "$ASTERIA_TEST_URL/terminal"
           curl --fail --retry 8 --retry-connrefused --retry-delay 1 --silent --show-error --output /dev/null "$ASTERIA_TEST_URL/mission-control"
           curl --fail --retry 8 --retry-connrefused --retry-delay 1 --silent --show-error --output /dev/null "$ASTERIA_TEST_URL/arena"
-          npm run test:e2e -- tests/terminal-offline.spec.ts tests/mission-control.spec.ts tests/arena.spec.ts --workers=1
+          curl --fail --retry 8 --retry-connrefused --retry-delay 1 --silent --show-error --output /dev/null "$ASTERIA_TEST_URL/settings"
+          curl --fail --retry 8 --retry-connrefused --retry-delay 1 --silent --show-error --output /dev/null "$ASTERIA_TEST_URL/manifest.webmanifest"
+          npm run test:e2e -- tests/terminal-offline.spec.ts tests/mission-control.spec.ts tests/arena.spec.ts tests/m8-monitoring.spec.ts tests/m8-pwa-sw.spec.ts --workers=1
