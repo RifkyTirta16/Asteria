@@ -57,6 +57,10 @@ class MarketIngestor:
         database_url: Optional[str] = None,
         enable_redis: bool = True,
         db_path_for_test: Optional[str] = None,
+        prune_every_n_cycles: int = 10,
+        market_retention_hours: float = 24.0,
+        aux_retention_minutes: float = 30.0,
+        whale_delta_retention_hours: float = 168.0,
     ) -> None:
         self.symbols = symbols or DEFAULT_SYMBOLS
         self.collection_interval_seconds = max(1.0, float(collection_interval_seconds))
@@ -64,6 +68,10 @@ class MarketIngestor:
         self.database_url = database_url or os.getenv("DATABASE_URL")
         self.enable_redis = enable_redis
         self.db_path_for_test = db_path_for_test
+        self.prune_every_n_cycles = max(0, int(prune_every_n_cycles))
+        self.market_retention_hours = max(0.5, float(market_retention_hours))
+        self.aux_retention_minutes = max(1.0, float(aux_retention_minutes))
+        self.whale_delta_retention_hours = max(1.0, float(whale_delta_retention_hours))
 
         self._redis: Optional[aioredis.Redis] = None
         self._engine = None
@@ -209,6 +217,23 @@ class MarketIngestor:
         self.collection_count += 1
         self.ws_connected = self._ws_feed is not None and self._ws_feed.is_running
 
+        if self.prune_every_n_cycles > 0 and (
+            self.collection_count == 1 or self.collection_count % self.prune_every_n_cycles == 0
+        ):
+            try:
+                async with self._session_factory() as prune_session:
+                    prune_stats = await SnapshotRepository(prune_session).prune_snapshots(
+                        now_utc=now,
+                        market_retention_hours=self.market_retention_hours,
+                        aux_retention_minutes=self.aux_retention_minutes,
+                        whale_delta_retention_hours=self.whale_delta_retention_hours,
+                    )
+                    await prune_session.commit()
+                if any(prune_stats.values()):
+                    logger.info("Snapshot retention pruned/compacted: %s", prune_stats)
+            except Exception as exc:
+                logger.warning("Snapshot retention prune failed: %s", type(exc).__name__)
+
         # Publish latest snapshot to Redis for WebSocket fan-out.
         payload = {
             "collected_at_utc": snapshot.collected_at_utc.isoformat(),
@@ -333,9 +358,17 @@ def _run_cli() -> None:
     raw_syms = os.getenv("SYMBOLS", "BTC,ETH,SOL")
     symbols = tuple(s.strip().upper() for s in raw_syms.split(",") if s.strip()) or DEFAULT_SYMBOLS
     interval = float(os.getenv("COLLECTION_INTERVAL_SECONDS", "30"))
+    prune_every = int(os.getenv("SNAPSHOT_PRUNE_EVERY_CYCLES", "10"))
+    market_retention_hours = float(os.getenv("SNAPSHOT_MARKET_RETENTION_HOURS", "24"))
+    aux_retention_minutes = float(os.getenv("SNAPSHOT_AUX_RETENTION_MINUTES", "30"))
+    whale_delta_retention_hours = float(os.getenv("SNAPSHOT_WHALE_DELTA_RETENTION_HOURS", "168"))
     ingestor = MarketIngestor(
         symbols=symbols,
         collection_interval_seconds=interval,
+        prune_every_n_cycles=prune_every,
+        market_retention_hours=market_retention_hours,
+        aux_retention_minutes=aux_retention_minutes,
+        whale_delta_retention_hours=whale_delta_retention_hours,
     )
 
     async def _main() -> None:

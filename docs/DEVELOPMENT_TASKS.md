@@ -47,6 +47,7 @@ Status yang digunakan adalah Planned (antrean), In Progress (sedang dikerjakan),
 | M9-2 | Codex & Gemini | Lulus lokal | CLI baca-saja `custom/scripts/soak_monitor.py` (probe `/healthz`, `/readyz`, `/api/v1/markets/latest`, ukuran DB, RSS, ringkasan ketersediaan, pemulihan, `paper_only_verified`, dan laporan Markdown). |
 | M9-3 | Gemini | Lulus lokal | Kartu `KONEKSI & SINKRONISASI` di `/mission-control` menampilkan `Gangguan Beruntun` dan `Pemulihan Sesi` (murni di memori tab) + tes Playwright desktop & mobile `360px`. |
 | M9-4 | Codex & Gemini | Lulus lokal | Suite `custom/tests/test_m9_operations_recovery.py` (pemulihan outage/stale snapshot, restart idempoten, backoff/circuit breaker, probe/summary/Markdown soak) + [runbook M9](OPERATIONS_M9.md). |
+| M9-5 | Codex & Gemini | Lulus lokal | Temuan soak awal (~450 KiB/menit ≈ ~650–680 MiB/hari) diperbaiki lewat `SnapshotRepository.prune_snapshots()` + kompaksi `raw_json` historis di `MarketIngestor` (menjaga baris terbaru per kunci tetap utuh, kompatibel SQLite & PostgreSQL) + `test_m9_snapshot_retention_and_compaction`. |
 | M9-SOAK-24H | Pemilik / Lokal | Menunggu dijalankan | Jalankan `local --supervise` + `soak_monitor --duration-seconds 86400` di mesin lokal selama 24 jam penuh; lampirkan `soak_report.md` (tanpa secret/identitas) sebelum memilih VPS. |
 
 ## M8 · Pemantauan seluler dan Telegram
