@@ -2312,3 +2312,41 @@ test("M6.5 Tahap 2 (FIX-10): AI policy form saves provider/limits/clear/zero, bl
   await expect(page.getByTestId("ai-policy-form")).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+test("M9 connection stability tracks consecutive failures, recovery count, and fits mobile 360px", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  const { state, errors } = await setupMissionControlFixtures(page);
+
+  await page.goto("/mission-control");
+  const failures = page.getByTestId("connection-consecutive-failures");
+  const recoveries = page.getByTestId("connection-recovery-count");
+  await expect(failures).toHaveText("0");
+  await expect(recoveries).toContainText("0×");
+
+  // Simulate /readyz 503 outage -> consecutive failure increments (>= 1x)
+  state.readyStatus = 503;
+  state.readyBody = { detail: "db unavailable" };
+  await page.getByRole("button", { name: "PERIKSA ULANG" }).click();
+  await expect(failures).toHaveText(/^[1-9]\d*×$/);
+  await expect(recoveries).toContainText("0×");
+
+  // Simulate recovery -> consecutive failures reset to 0 and recovery count becomes 1× with UTC stamp
+  state.readyStatus = 200;
+  state.readyBody = {
+    status: "ready",
+    paper_trading_only: true,
+    live_execution_hard_disabled: true,
+  };
+  await page.getByRole("button", { name: "PERIKSA ULANG" }).click();
+  await expect(failures).toHaveText("0");
+  await expect(recoveries).toContainText("1×");
+  await expect(recoveries).toContainText("UTC");
+
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(overflow).toBe(false);
+  expect(errors).toEqual([]);
+});

@@ -1,0 +1,76 @@
+# M9 · Operasi 24 Jam & Uji Pemulihan
+
+[Roadmap](../ROADMAP.md) · [Tugas](DEVELOPMENT_TASKS.md) · [Operasi Lokal M6.5](OPERATIONS_M65.md) · [Deployment](../DEPLOY.md)
+
+Tujuan M9 adalah membuktikan stabilitas Asteria (API, ingestor, automation runner, pemantauan M8, dan pertumbuhan database) selama **24 jam kontinu** dalam mode **paper-only** sebelum memutuskan migrasi ke VPS berbayar.
+
+## 1. Peralatan yang Tersedia
+
+1. **Launcher dengan supervisor backoff** — [local.py](../custom/scripts/local.py)
+   - Flag `--supervise`: menghidupkan ulang layanan yang berhenti mendadak (`api`, `ingestor`, `automation`, `web`, dan opsional `telegram`) dengan exponential backoff `2 → 4 → 8 → 16 → 32 → 60 detik`.
+   - Circuit breaker otomatis menghentikan supervisi jika satu layanan mengalami `>= 10` restart dalam 10 menit.
+   - Setiap kejadian (`started`, `crashed`, `restarted`, `crash_loop_abort`, `shutdown`) ditulis ke `runtime/soak_incidents.jsonl` tanpa secret/token/env.
+   - Flag `--with-telegram`: menyertakan worker Telegram **hanya** bila `ASTERIA_TELEGRAM_BOT_ID` dan `ASTERIA_TELEGRAM_BOT_TOKEN` sudah cocok di environment proses.
+2. **Shutdown bersih `SIGTERM`/`SIGINT`** — [automation_runner.py](../custom/workers/automation_runner.py)
+   - Menutup loop polling segera saat sinyal diterima tanpa menunggu sisa `POLL_SECONDS`, lalu menutup koneksi database lewat `dispose_engine()`.
+3. **Probe Soak 24 Jam baca-saja** — [soak_monitor.py](../custom/scripts/soak_monitor.py)
+   - Memeriksa `/healthz`, `/readyz`, dan `/api/v1/markets/latest` (tanpa mengirim order, kredensial, atau data pribadi).
+   - Mencatat latensi API, umur snapshot pasar, status `paper_trading_only` & `live_execution_hard_disabled`, ukuran file SQLite (beserta `-wal`/`-shm`), dan pemakaian RSS monitor.
+   - Menghasilkan laporan Markdown ringkas (`runtime/soak_report.md`).
+4. **Telemetri stabilitas koneksi di Mission Control**
+   - Kartu **KONEKSI & SINKRONISASI** menampilkan `Gangguan Beruntun` dan `Pemulihan Sesi` (murni di memori tab, tanpa storage API).
+
+## 2. Menjalankan Uji Soak 24 Jam Lokal
+
+Jalankan pada terminal terpisah di root repo:
+
+```bash
+# Terminal 1 — stack lokal tersupervisi (mode paper-only)
+.venv/bin/python -m custom.scripts.local --supervise
+
+# Terminal 2 — monitor soak baca-saja selama 24 jam (interval 60 detik)
+.venv/bin/python -m custom.scripts.soak_monitor \
+  --api-url http://127.0.0.1:8000 \
+  --db-path data/asteria_storage.db \
+  --interval-seconds 60 \
+  --duration-seconds 86400 \
+  --jsonl-out runtime/soak_samples.jsonl \
+  --incidents-in runtime/soak_incidents.jsonl \
+  --report-out runtime/soak_report.md
+```
+
+Untuk uji cepat (*smoke test*) 1 menit:
+
+```bash
+.venv/bin/python -m custom.scripts.soak_monitor --interval-seconds 5 --duration-seconds 30
+```
+
+> **Jangan** menyalakan `--with-telegram` pada mesin lokal jika daemon Telegram `@Zuixuabot` masih aktif di Vercel Daemons — dua poller pada token bot yang sama akan memicu `HTTP 409 Conflict`.
+
+## 3. Daftar Periksa Uji Pemulihan (*Recovery Drill*)
+
+1. Hentikan proses `ingestor` sementara selama 3 menit → pastikan Mission Control dan `soak_monitor` mencatat `degraded` / `stale_market_data` tanpa memutus API.
+2. Pastikan supervisor menghidupkan ulang `ingestor` → pastikan `recovery_count` bertambah dan snapshot kembali `fresh`.
+3. Hentikan `automation_runner` dengan `SIGTERM` → pastikan log mencatat `Automation runner stopped cleanly` dan restart pada candle yang sama menghasilkan `already_claimed` (tanpa keputusan/posisi ganda).
+4. Matikan koneksi jaringan browser sejenak → pastikan `Gangguan Beruntun` naik, lalu kembali `0` dengan `Pemulihan Sesi` naik saat koneksi pulih.
+5. Periksa `runtime/soak_report.md`: tidak boleh ada email, token, ID chat, atau saldo pengguna.
+
+## 4. Kriteria Lulus Soak 24 Jam (`M9-SOAK-24H`)
+
+- Total sampel `>= 1.400` (interval 60 detik selama ~24 jam).
+- Ketersediaan API (`healthy + degraded`) `>= 99%`.
+- `paper_only_verified = true` di **100%** sampel yang terjangkau.
+- Nol crash-loop (`crash_loop_abort = 0`).
+- Nol keputusan/order ganda pada candle tertutup yang sama.
+- Pertumbuhan database wajar dan terukur untuk estimasi ukuran disk VPS.
+
+## 5. Perbandingan Biaya Hosting Sebelum Memilih VPS
+
+| Opsi | Perkiraan Biaya | Kelebihan | Batasan |
+| --- | --- | --- | --- |
+| **Lokal (PC sendiri)** | $0/bln | Gratis, aman untuk soak 24 jam & riset | Bergantung listrik/internet rumah |
+| **Vercel Hobby + Neon Free** | $0/bln | Preview & UI cepat, TLS otomatis, daemon beta tersedia | Kuota *Provisioned Memory* bulanan Hobby terbatas untuk worker 24/7 |
+| **Railway / Render Starter** | ~$7–15/bln per stack | Worker 24/7 tanpa batas serverless | Biaya bertambah per service (API, ingestor, automation, DB, Redis) |
+| **VPS 2 vCPU / 2–4 GiB (Docker Compose)** | ~$5–12/bln flat | Biaya tetap, semua worker + PostgreSQL + Redis + Telegram dalam 1 mesin | Perlu backup & pembaruan OS mandiri |
+
+*Angka biaya adalah estimasi umum per Desember 2026 — periksa harga terbaru penyedia sebelum berlangganan.*

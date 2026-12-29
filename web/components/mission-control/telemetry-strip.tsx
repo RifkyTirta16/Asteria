@@ -19,6 +19,10 @@ interface TelemetryStripProps {
   isRefreshing: boolean;
   lastCheckedAt: string | null;
   lastReadySuccessAt: string | null;
+  consecutiveFailures: number;
+  recoveryCount: number;
+  lastDisconnectedAt: string | null;
+  lastRecoveredAt: string | null;
   healthPhase: ProbePhase;
   health: HealthResponse | null;
   healthError: string | null;
@@ -52,6 +56,10 @@ export function TelemetryStrip({
   isRefreshing,
   lastCheckedAt,
   lastReadySuccessAt,
+  consecutiveFailures,
+  recoveryCount,
+  lastDisconnectedAt,
+  lastRecoveredAt,
   healthPhase,
   health,
   healthError,
@@ -335,6 +343,41 @@ export function TelemetryStrip({
                 <dt className="text-[#7c8da6]">Interval Polling</dt>
                 <dd className="text-[#9fb0c7]">
                   {Math.round(MISSION_CONTROL_POLL_MS / 1000)} dtk (non-tumpang tindih)
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-[#7c8da6]">Gangguan Beruntun</dt>
+                <dd
+                  data-testid="connection-consecutive-failures"
+                  className={
+                    consecutiveFailures > 0 ? "text-amber-300 font-bold" : "text-emerald-400 font-bold"
+                  }
+                  title={
+                    lastDisconnectedAt
+                      ? `Terakhir putus: ${formatUtcTimestamp(lastDisconnectedAt)}`
+                      : undefined
+                  }
+                >
+                  {consecutiveFailures > 0 ? `${consecutiveFailures}×` : "0"}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-[#7c8da6]">Pemulihan Sesi</dt>
+                <dd
+                  data-testid="connection-recovery-count"
+                  className="text-[#cbd5e1] text-right"
+                  title={
+                    lastRecoveredAt ? `Pulih terakhir: ${formatUtcTimestamp(lastRecoveredAt)}` : undefined
+                  }
+                >
+                  <span className={recoveryCount > 0 ? "text-cyan-300 font-bold" : "text-[#a7b7ce]"}>
+                    {recoveryCount}×
+                  </span>
+                  {lastRecoveredAt && (
+                    <span className="block text-[10px] text-[#7c8da6]">
+                      {formatUtcTimestamp(lastRecoveredAt)}
+                    </span>
+                  )}
                 </dd>
               </div>
             </dl>

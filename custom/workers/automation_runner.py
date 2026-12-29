@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 from datetime import datetime, timedelta, timezone
+import signal
 
 from custom.api.services.accounts import ensure_utc
 from custom.data.hyperliquid import TIMEFRAME_INTERVAL_MS, compute_timeframe_indicators
 from custom.data.schemas import MarketWhaleSnapshot, OnChainFlowSummary, PerpMarketData
-from custom.logging import get_logger
+from custom.logging import configure_logging, get_logger
 from custom.storage.db import dispose_engine, get_session_factory
 from custom.storage.repos.ai_memory import AIMemoryRepository
 from custom.storage.repositories import AutomationRepository, SnapshotRepository
@@ -147,10 +149,18 @@ async def run_once(factory, *, now_utc=None, maintenance=True, transport=None):
 
 
 async def run(once):
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    if not once:
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            with contextlib.suppress(NotImplementedError):
+                loop.add_signal_handler(sig, stop_event.set)
     try:
         factory = get_session_factory()
         last_day = None
-        while True:
+        if not once:
+            logger.info("Automation runner started (poll=%ss)", POLL_SECONDS)
+        while not stop_event.is_set():
             try:
                 day = datetime.now(timezone.utc).date()
                 results = await run_once(factory, maintenance=last_day != day)
@@ -162,12 +172,16 @@ async def run(once):
                 logger.error("Automation poll failed (%s)", type(exc).__name__)
                 if once:
                     return 1
-            await asyncio.sleep(POLL_SECONDS)
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(stop_event.wait(), timeout=POLL_SECONDS)
+        logger.info("Automation runner stopped cleanly")
+        return 0
     finally:
         await dispose_engine()
 
 
 if __name__ == "__main__":
+    configure_logging()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true")
     raise SystemExit(asyncio.run(run(parser.parse_args().once)))
