@@ -1,14 +1,17 @@
 "use client";
 
 import { useDataRefresh } from "@/lib/use-data-refresh";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Navbar } from "@/components/navbar";
+import { PwaInstallCard } from "@/components/pwa/pwa-install-card";
+import { TelegramMonitoringPanel } from "@/components/settings/telegram-monitoring-panel";
 import { StatusBar } from "@/components/status-bar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   apiErrorDetail,
   apiErrorStatus,
+  apiMe,
   apiSettingsRisk,
   apiSettingsRiskPut,
   type RiskConfig,
@@ -17,15 +20,37 @@ import {
   apiSettingsByokList,
   type ByokHint,
 } from "@/lib/api";
+import { subscribeBFCacheRestore, subscribeSessionEnded } from "@/lib/session-sync";
+
+function subscribeOnline(onStoreChange: () => void): () => void {
+  window.addEventListener("online", onStoreChange);
+  window.addEventListener("offline", onStoreChange);
+  return () => {
+    window.removeEventListener("online", onStoreChange);
+    window.removeEventListener("offline", onStoreChange);
+  };
+}
+
+function getOnlineSnapshot(): boolean {
+  return typeof navigator === "undefined" ? true : navigator.onLine;
+}
+
+function getOnlineServerSnapshot(): boolean {
+  return true;
+}
+
+const DEFAULT_RISK_CONFIG: RiskConfig = {
+  max_risk_per_trade_pct: 0.02,
+  max_leverage: 10.0,
+  min_risk_reward: 2.0,
+  mandatory_stop_loss: true,
+  kill_switch_active: true,
+};
 
 export default function SettingsPage() {
-  const [riskConfig, setRiskConfig] = useState<RiskConfig>({
-    max_risk_per_trade_pct: 0.02,
-    max_leverage: 10.0,
-    min_risk_reward: 2.0,
-    mandatory_stop_loss: true,
-    kill_switch_active: true,
-  });
+  const isOnline = useSyncExternalStore(subscribeOnline, getOnlineSnapshot, getOnlineServerSnapshot);
+
+  const [riskConfig, setRiskConfig] = useState<RiskConfig>(DEFAULT_RISK_CONFIG);
   const [riskPctDisplay, setRiskPctDisplay] = useState("2.00");
   const [provider, setProvider] = useState("gemini");
   const [apiKey, setApiKey] = useState("");
@@ -34,31 +59,105 @@ export default function SettingsPage() {
   const [savedTone, setSavedTone] = useState<"ok" | "err">("ok");
   const [access, setAccess] = useState<"loading" | "ready" | "login" | "error">("loading");
   const [loadingRisk, setLoadingRisk] = useState(false);
+  const [userId, setUserId] = useState<number | null>(null);
+  const [sessionGeneration, setSessionGeneration] = useState(0);
+
+  const mountedRef = useRef(true);
+  const generationRef = useRef(0);
+  const activeUserIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      generationRef.current += 1;
+    };
+  }, []);
+
+  const clearPrivateState = useCallback((nextAccess: "login" | "error" = "login") => {
+    generationRef.current += 1;
+    activeUserIdRef.current = null;
+    setUserId(null);
+    setSessionGeneration((g) => g + 1);
+    setRiskConfig(DEFAULT_RISK_CONFIG);
+    setRiskPctDisplay("2.00");
+    setApiKey("");
+    setByokHints([]);
+    setSaved("");
+    setAccess(nextAccess);
+  }, []);
 
   const loadSettings = useCallback(async () => {
+    const gen = ++generationRef.current;
     try {
-      const data = await apiSettingsRisk();
+      const [me, data] = await Promise.all([apiMe(), apiSettingsRisk()]);
+      if (!mountedRef.current || gen !== generationRef.current) return;
+
+      if (activeUserIdRef.current !== null && activeUserIdRef.current !== me.user_id) {
+        setApiKey("");
+        setByokHints([]);
+        setSaved("Sesi akun berubah — data pengaturan sebelumnya dibersihkan.");
+        setSavedTone("ok");
+        setSessionGeneration((g) => g + 1);
+      }
+      activeUserIdRef.current = me.user_id;
+      setUserId(me.user_id);
       setRiskConfig(data);
       setRiskPctDisplay(((data.max_risk_per_trade_pct ?? 0.02) * 100).toFixed(2));
     } catch (err: unknown) {
-      setAccess(apiErrorStatus(err) === 401 ? "login" : "error");
+      if (!mountedRef.current || gen !== generationRef.current) return;
+      if (apiErrorStatus(err) === 401) {
+        clearPrivateState("login");
+      } else {
+        setAccess("error");
+      }
       return;
     }
     try {
       const hints = await apiSettingsByokList();
+      if (!mountedRef.current || gen !== generationRef.current) return;
       setByokHints(hints);
       setAccess("ready");
     } catch (err: unknown) {
-      setAccess(apiErrorStatus(err) === 401 ? "login" : "error");
+      if (!mountedRef.current || gen !== generationRef.current) return;
+      if (apiErrorStatus(err) === 401) {
+        clearPrivateState("login");
+      } else {
+        setAccess("error");
+      }
     }
-  }, []);
+  }, [clearPrivateState]);
 
   useDataRefresh(loadSettings);
 
+  useEffect(() => {
+    const onExpired = () => {
+      if (!mountedRef.current) return;
+      clearPrivateState("login");
+    };
+    window.addEventListener("asteria-session-expired", onExpired);
+    const unsubscribeLogout = subscribeSessionEnded(onExpired);
+    const unsubscribeBFCache = subscribeBFCacheRestore(() => {
+      if (!mountedRef.current) return;
+      void loadSettings();
+    });
+    return () => {
+      window.removeEventListener("asteria-session-expired", onExpired);
+      unsubscribeLogout();
+      unsubscribeBFCache();
+    };
+  }, [clearPrivateState, loadSettings]);
+
   const handleRiskSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isOnline) {
+      setSavedTone("err");
+      setSaved("Koneksi offline — perubahan risiko tidak dikirim atau diantrekan.");
+      return;
+    }
     setLoadingRisk(true);
     setSaved("");
+    const gen = generationRef.current;
     try {
       const pctNum = parseFloat(riskPctDisplay);
       const frac = Number.isFinite(pctNum) ? Math.min(0.02, Math.max(0.001, pctNum / 100.0)) : 0.02;
@@ -67,56 +166,101 @@ export default function SettingsPage() {
         max_leverage: parseFloat(riskConfig.max_leverage.toString()),
         min_risk_reward: parseFloat(riskConfig.min_risk_reward.toString()),
       });
+      if (!mountedRef.current || gen !== generationRef.current) return;
       setRiskConfig(data);
       setRiskPctDisplay(((data.max_risk_per_trade_pct ?? 0.02) * 100).toFixed(2));
       setSavedTone("ok");
       setSaved("Konfigurasi risiko disimpan (diklamp server ke koridor aman).");
     } catch (err: unknown) {
+      if (!mountedRef.current || gen !== generationRef.current) return;
+      if (apiErrorStatus(err) === 401) {
+        clearPrivateState("login");
+        return;
+      }
       setSavedTone("err");
       setSaved(apiErrorDetail(err) || "Gagal menyimpan konfigurasi risiko (pastikan sudah login).");
     } finally {
-      setLoadingRisk(false);
+      if (mountedRef.current) setLoadingRisk(false);
     }
   };
 
   const handleByokSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isOnline) {
+      setSavedTone("err");
+      setSaved("Koneksi offline — kunci BYOK tidak dikirim atau diantrekan.");
+      return;
+    }
     setSaved("");
+    const gen = generationRef.current;
     try {
       const data = await apiSettingsByok({ provider, secret_key: apiKey });
+      if (!mountedRef.current || gen !== generationRef.current) return;
       setSavedTone("ok");
-      setSaved(`Kunci ${provider.toUpperCase()} disimpan & dienkripsi AES-256-GCM (hint: …${data.key_hint_last4 ?? apiKey.slice(-4)}).`);
+      setSaved(
+        `Kunci ${provider.toUpperCase()} disimpan & dienkripsi AES-256-GCM (hint: …${data.key_hint_last4 ?? apiKey.slice(-4)}).`,
+      );
       setApiKey("");
       await loadSettings();
     } catch (err: unknown) {
+      if (!mountedRef.current || gen !== generationRef.current) return;
+      if (apiErrorStatus(err) === 401) {
+        clearPrivateState("login");
+        return;
+      }
       setSavedTone("err");
       setSaved(apiErrorDetail(err) || "Gagal menyimpan kunci BYOK (pastikan sudah login).");
     }
   };
 
   const handleByokDelete = async (p: string) => {
+    if (!isOnline) {
+      setSavedTone("err");
+      setSaved("Koneksi offline — pencabutan kunci BYOK tidak dikirim atau diantrekan.");
+      return;
+    }
     if (!window.confirm(`Cabut kunci BYOK ${p.toUpperCase()}?`)) return;
+    const gen = generationRef.current;
     try {
       await apiSettingsByokDelete(p);
+      if (!mountedRef.current || gen !== generationRef.current) return;
       setSavedTone("ok");
       setSaved(`Kunci BYOK ${p.toUpperCase()} berhasil dicabut.`);
       await loadSettings();
     } catch (err: unknown) {
+      if (!mountedRef.current || gen !== generationRef.current) return;
+      if (apiErrorStatus(err) === 401) {
+        clearPrivateState("login");
+        return;
+      }
       setSavedTone("err");
       setSaved(apiErrorDetail(err) || "Gagal mencabut kunci BYOK.");
     }
   };
 
-  if (access !== "ready") return (
-    <>
-      <Navbar />
-      <main className="p-6 text-sm" role="status">
-        {access === "login" ? <a className="text-amber-400 underline" href="/login">Login untuk mengelola risiko dan kunci BYOK</a>
-          : access === "loading" ? "Memuat pengaturan…" :
-          <Button onClick={loadSettings}>Gagal memuat pengaturan. Coba lagi</Button>}
-      </main>
-    </>
-  );
+  if (access !== "ready")
+    return (
+      <div className="min-h-screen flex flex-col bg-[#05070a] text-[#e6edf3]">
+        <Navbar />
+        <main className="flex-1 p-4 sm:p-6 space-y-4 max-w-5xl w-full mx-auto">
+          <div className="p-3 terminal-panel text-sm" role="status">
+            {access === "login" ? (
+              <a className="text-amber-400 underline" href="/login">
+                Login untuk mengelola risiko dan kunci BYOK
+              </a>
+            ) : access === "loading" ? (
+              "Memuat pengaturan…"
+            ) : (
+              <Button onClick={() => void loadSettings()}>Gagal memuat pengaturan. Coba lagi</Button>
+            )}
+          </div>
+          <PwaInstallCard />
+        </main>
+        <StatusBar />
+      </div>
+    );
+
+  const sessionKey = `${userId ?? "anon"}-${sessionGeneration}`;
 
   return (
     <div className="min-h-screen flex flex-col bg-[#05070a] text-[#e6edf3]">
@@ -125,10 +269,11 @@ export default function SettingsPage() {
       <main className="flex-1 p-3 space-y-3 max-w-5xl w-full mx-auto">
         <div className="terminal-panel px-3 py-2 font-mono">
           <div className="text-xs font-bold text-amber-400 tracking-widest">
-            ACCOUNT RISK CORRIDOR &amp; ENCRYPTED BYOK VAULT
+            ACCOUNT RISK CORRIDOR, BYOK VAULT &amp; TELEGRAM MONITORING
           </div>
           <div className="text-[11px] text-[#8b9bb4]">
-            Parameter risiko diklamp keras oleh Python RiskGate di server. Kunci LLM dienkripsi envelope AES-256-GCM dan tidak pernah dikembalikan ke browser.
+            Parameter risiko diklamp keras oleh Python RiskGate di server. Kunci LLM dienkripsi envelope
+            AES-256-GCM dan tidak pernah dikembalikan ke browser.
           </div>
         </div>
 
@@ -143,6 +288,14 @@ export default function SettingsPage() {
             {saved}
           </div>
         )}
+
+        {/* M8-UI-2: Telegram Pairing & Notification Settings */}
+        <TelegramMonitoringPanel
+          key={sessionKey}
+          sessionKey={sessionKey}
+          isOnline={isOnline}
+          onSessionExpired={() => clearPrivateState("login")}
+        />
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
           {/* Risk Corridor */}
@@ -187,7 +340,7 @@ export default function SettingsPage() {
                   <code>min_rr ≥ 2.0</code> · <code>mandatory_stop_loss = TRUE</code> ·{" "}
                   <code>LIVE_EXECUTION_HARD_DISABLED = TRUE</code>
                 </div>
-                <Button type="submit" disabled={loadingRisk} className="w-full">
+                <Button type="submit" disabled={loadingRisk || !isOnline} className="w-full">
                   {loadingRisk ? "SAVING…" : "SIMPAN KONFIGURASI RISIKO"}
                 </Button>
               </form>
@@ -196,9 +349,7 @@ export default function SettingsPage() {
 
           {/* BYOK Vault */}
           <section className="terminal-panel">
-            <div className="terminal-panel-header px-3 py-1.5">
-              LLM BYOK VAULT (AES-256-GCM ENVELOPE)
-            </div>
+            <div className="terminal-panel-header px-3 py-1.5">LLM BYOK VAULT (AES-256-GCM ENVELOPE)</div>
             <div className="p-3 space-y-3">
               <form onSubmit={handleByokSave} className="space-y-3">
                 <div className="space-y-1">
@@ -225,7 +376,7 @@ export default function SettingsPage() {
                   onChange={(e) => setApiKey(e.target.value)}
                 />
 
-                <Button type="submit" className="w-full" disabled={!apiKey.trim()}>
+                <Button type="submit" className="w-full" disabled={!apiKey.trim() || !isOnline}>
                   SIMPAN &amp; ENKRIPSI KUNCI BYOK
                 </Button>
               </form>
@@ -246,7 +397,12 @@ export default function SettingsPage() {
                         <span className="font-bold text-amber-400 uppercase">{h.provider}</span>
                         <span className="ml-2 text-[#8b9bb4]">••••{h.key_hint_last4 || "****"}</span>
                       </div>
-                      <Button variant="outline" size="sm" onClick={() => handleByokDelete(h.provider)}>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={!isOnline}
+                        onClick={() => void handleByokDelete(h.provider)}
+                      >
                         REVOKE
                       </Button>
                     </div>
@@ -256,6 +412,9 @@ export default function SettingsPage() {
             </div>
           </section>
         </div>
+
+        {/* M8-UI-3: PWA Installation Card */}
+        <PwaInstallCard />
       </main>
 
       <StatusBar />
