@@ -59,6 +59,7 @@ export default function SettingsPage() {
   const [savedTone, setSavedTone] = useState<"ok" | "err">("ok");
   const [access, setAccess] = useState<"loading" | "ready" | "login" | "error">("loading");
   const [loadingRisk, setLoadingRisk] = useState(false);
+  const [riskLoadError, setRiskLoadError] = useState<string | null>(null);
   const [userId, setUserId] = useState<number | null>(null);
   const [sessionGeneration, setSessionGeneration] = useState(0);
 
@@ -84,26 +85,15 @@ export default function SettingsPage() {
     setApiKey("");
     setByokHints([]);
     setSaved("");
+    setRiskLoadError(null);
     setAccess(nextAccess);
   }, []);
 
   const loadSettings = useCallback(async () => {
     const gen = ++generationRef.current;
+    let me;
     try {
-      const [me, data] = await Promise.all([apiMe(), apiSettingsRisk()]);
-      if (!mountedRef.current || gen !== generationRef.current) return;
-
-      if (activeUserIdRef.current !== null && activeUserIdRef.current !== me.user_id) {
-        setApiKey("");
-        setByokHints([]);
-        setSaved("Sesi akun berubah — data pengaturan sebelumnya dibersihkan.");
-        setSavedTone("ok");
-        setSessionGeneration((g) => g + 1);
-      }
-      activeUserIdRef.current = me.user_id;
-      setUserId(me.user_id);
-      setRiskConfig(data);
-      setRiskPctDisplay(((data.max_risk_per_trade_pct ?? 0.02) * 100).toFixed(2));
+      me = await apiMe();
     } catch (err: unknown) {
       if (!mountedRef.current || gen !== generationRef.current) return;
       if (apiErrorStatus(err) === 401) {
@@ -113,19 +103,46 @@ export default function SettingsPage() {
       }
       return;
     }
-    try {
-      const hints = await apiSettingsByokList();
-      if (!mountedRef.current || gen !== generationRef.current) return;
-      setByokHints(hints);
-      setAccess("ready");
-    } catch (err: unknown) {
-      if (!mountedRef.current || gen !== generationRef.current) return;
-      if (apiErrorStatus(err) === 401) {
-        clearPrivateState("login");
-      } else {
-        setAccess("error");
-      }
+    if (!mountedRef.current || gen !== generationRef.current) return;
+
+    if (activeUserIdRef.current !== null && activeUserIdRef.current !== me.user_id) {
+      setApiKey("");
+      setByokHints([]);
+      setSaved("Sesi akun berubah — data pengaturan sebelumnya dibersihkan.");
+      setSavedTone("ok");
+      setSessionGeneration((g) => g + 1);
     }
+    activeUserIdRef.current = me.user_id;
+    setUserId(me.user_id);
+    // Render Telegram & PWA panels as soon as session auth is verified,
+    // even if Risk/BYOK hit a transient backend error.
+    setAccess("ready");
+
+    const [riskRes, byokRes] = await Promise.allSettled([apiSettingsRisk(), apiSettingsByokList()]);
+    if (!mountedRef.current || gen !== generationRef.current) return;
+
+    const riskErr = riskRes.status === "rejected" ? apiErrorStatus(riskRes.reason) : undefined;
+    const byokErr = byokRes.status === "rejected" ? apiErrorStatus(byokRes.reason) : undefined;
+    if (riskErr === 401 || byokErr === 401) {
+      clearPrivateState("login");
+      return;
+    }
+
+    const errors: string[] = [];
+    if (riskRes.status === "fulfilled") {
+      setRiskConfig(riskRes.value);
+      setRiskPctDisplay(((riskRes.value.max_risk_per_trade_pct ?? 0.02) * 100).toFixed(2));
+    } else {
+      errors.push(apiErrorDetail(riskRes.reason) || "Gagal memuat konfigurasi risiko.");
+    }
+
+    if (byokRes.status === "fulfilled") {
+      setByokHints(byokRes.value);
+    } else {
+      errors.push(apiErrorDetail(byokRes.reason) || "Gagal memuat daftar kunci BYOK.");
+    }
+
+    setRiskLoadError(errors.length > 0 ? errors.join(" ") : null);
   }, [clearPrivateState]);
 
   useDataRefresh(loadSettings);
@@ -286,6 +303,18 @@ export default function SettingsPage() {
             }`}
           >
             {saved}
+          </div>
+        )}
+
+        {riskLoadError && (
+          <div
+            role="alert"
+            className="p-2.5 border border-amber-500/50 bg-amber-950/30 font-mono text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2"
+          >
+            <span>Sebagian pengaturan gagal dimuat: {riskLoadError}</span>
+            <Button variant="outline" size="sm" onClick={() => void loadSettings()} disabled={!isOnline}>
+              COBA LAGI
+            </Button>
           </div>
         )}
 

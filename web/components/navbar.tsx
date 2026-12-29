@@ -22,17 +22,72 @@ const DESK_TABS = [
     key: "M",
     desc: "API health, DB readiness, snapshot freshness & autonomous guardrails",
   },
-  { href: "/screener", label: "SCREENER", key: "2", desc: "Full Hyperliquid perpetuals universe screener (175+ contracts)" },
-  { href: "/terminal", label: "CRYPTO", key: "3", desc: "Candlestick OHLC / Quad 2x2, L2 ladder & 1-Click Paper Copilot" },
-  { href: "/derivatives", label: "DERIVATIVES", key: "4", desc: "Funding APR, OI, spread bps & 15m/1h/4h regime matrix" },
-  { href: "/whales", label: "WHALES", key: "5", desc: "Classified mainnet vaults, bagholder alerts & delta feed" },
-  { href: "/analytics", label: "ANALYTICS", key: "6", desc: "Cross-asset correlation heatmap, realized vol & beta vs BTC" },
-  { href: "/news", label: "NEWS", key: "7", desc: "Live public crypto & macro RSS wire with category filters" },
-  { href: "/alerts", label: "ALERTS", key: "A", desc: "Per-user Watchlist & real-time deterministic price/funding alerts" },
-  { href: "/desk", label: "AI DESK", key: "8", desc: "2-stage Analyst -> Bear Skeptic -> Hardcoded RiskGate" },
-  { href: "/arena", label: "ARENA", key: "G", desc: "Frozen-manifest multi-profile comparison & replay verification" },
-  { href: "/research", label: "BACKTEST", key: "9", desc: "202.71d walk-forward benchmark & Graduation Gate" },
-  { href: "/portfolio", label: "PORTFOLIO", key: "0", desc: "Isolated-margin paper positions, trades & kill-switch" },
+  {
+    href: "/screener",
+    label: "SCREENER",
+    key: "2",
+    desc: "Full Hyperliquid perpetuals universe screener (175+ contracts)",
+  },
+  {
+    href: "/terminal",
+    label: "CRYPTO",
+    key: "3",
+    desc: "Candlestick OHLC / Quad 2x2, L2 ladder & 1-Click Paper Copilot",
+  },
+  {
+    href: "/derivatives",
+    label: "DERIVATIVES",
+    key: "4",
+    desc: "Funding APR, OI, spread bps & 15m/1h/4h regime matrix",
+  },
+  {
+    href: "/whales",
+    label: "WHALES",
+    key: "5",
+    desc: "Classified mainnet vaults, bagholder alerts & delta feed",
+  },
+  {
+    href: "/analytics",
+    label: "ANALYTICS",
+    key: "6",
+    desc: "Cross-asset correlation heatmap, realized vol & beta vs BTC",
+  },
+  {
+    href: "/news",
+    label: "NEWS",
+    key: "7",
+    desc: "Live public crypto & macro RSS wire with category filters",
+  },
+  {
+    href: "/alerts",
+    label: "ALERTS",
+    key: "A",
+    desc: "Per-user Watchlist & real-time deterministic price/funding alerts",
+  },
+  {
+    href: "/desk",
+    label: "AI DESK",
+    key: "8",
+    desc: "2-stage Analyst -> Bear Skeptic -> Hardcoded RiskGate",
+  },
+  {
+    href: "/arena",
+    label: "ARENA",
+    key: "G",
+    desc: "Frozen-manifest multi-profile comparison & replay verification",
+  },
+  {
+    href: "/research",
+    label: "BACKTEST",
+    key: "9",
+    desc: "202.71d walk-forward benchmark & Graduation Gate",
+  },
+  {
+    href: "/portfolio",
+    label: "PORTFOLIO",
+    key: "0",
+    desc: "Isolated-margin paper positions, trades & kill-switch",
+  },
   { href: "/settings", label: "SETTINGS", key: "-", desc: "Risk corridor & AES-256-GCM BYOK vault" },
 ];
 
@@ -89,10 +144,15 @@ export function Navbar() {
       const ov = await apiMarketsOverview();
       const markets = Object.values(ov.markets || {});
       setTickerMarkets(markets);
-      setFeed(markets.length && markets.every((m) => {
-        const age = Date.now() - Date.parse(m.recorded_at_utc || "");
-        return age >= -30000 && age < 90000;
-      }) ? "LIVE" : "STALE");
+      setFeed(
+        markets.length &&
+          markets.every((m) => {
+            const age = Date.now() - Date.parse(m.recorded_at_utc || "");
+            return age >= -30000 && age < 90000;
+          })
+          ? "LIVE"
+          : "STALE",
+      );
     } catch {
       setFeed("OFFLINE");
     }
@@ -151,7 +211,7 @@ export function Navbar() {
   const filteredCommands = DESK_TABS.filter(
     (t) =>
       t.label.toLowerCase().includes(trimmedCmd.toLowerCase()) ||
-      t.desc.toLowerCase().includes(trimmedCmd.toLowerCase())
+      t.desc.toLowerCase().includes(trimmedCmd.toLowerCase()),
   );
   const tickerCandidate = /^[A-Za-z0-9]{1,24}$/.test(trimmedCmd) ? trimmedCmd.toUpperCase() : "";
 
@@ -179,30 +239,49 @@ export function Navbar() {
               className="hidden sm:flex items-center justify-between gap-2 h-6 px-2 bg-[#0c1118] border border-[#232d3f] hover:border-amber-500/60 text-[11px] text-[#7c8da6] w-40 lg:w-56 transition-colors shrink-0"
             >
               <span className="whitespace-nowrap truncate">Jump / ticker…</span>
-              <kbd className="px-1 bg-[#161e2b] text-[#a7b7ce] text-[10px] border border-[#283447] shrink-0">Ctrl+K</kbd>
+              <kbd className="px-1 bg-[#161e2b] text-[#a7b7ce] text-[10px] border border-[#283447] shrink-0">
+                Ctrl+K
+              </kbd>
             </button>
 
-            <span className={`hidden lg:inline-flex text-[11px] ${feed === "LIVE" ? "text-emerald-400" : "text-amber-400"}`}>
+            <span
+              className={`hidden lg:inline-flex text-[11px] ${feed === "LIVE" ? "text-emerald-400" : "text-amber-400"}`}
+            >
               ● {feed}
             </span>
           </div>
 
-          <div className="flex items-center gap-2.5 text-[11px] shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 text-[11px] shrink-0">
             <span className="hidden xl:inline text-[#7c8da6] tabular-nums">{utcNow}</span>
             {authLoaded && user && (
-              <Link
-                href="/alerts"
-                className={`px-2 py-0.5 border text-[10px] font-bold tracking-wider transition-colors ${
-                  unreadAlerts > 0
-                    ? "bg-amber-500/20 border-amber-400 text-amber-300"
-                    : "bg-[#111722] border-[#243042] text-[#8b9bb4] hover:border-amber-500/60"
-                }`}
-              >
-                ALERTS{unreadAlerts > 0 ? ` (${unreadAlerts})` : ""}
-              </Link>
+              <>
+                <Link
+                  href="/settings#telegram"
+                  prefetch={false}
+                  className={`px-1.5 sm:px-2 py-0.5 border text-[10px] font-bold tracking-wider transition-colors ${
+                    pathname === "/settings"
+                      ? "bg-amber-500/20 border-amber-400 text-amber-300"
+                      : "bg-[#111722] border-[#243042] text-[#8b9bb4] hover:border-amber-500/60"
+                  }`}
+                >
+                  <span className="sm:hidden">TG</span>
+                  <span className="hidden sm:inline">TELEGRAM</span>
+                </Link>
+                <Link
+                  href="/alerts"
+                  className={`px-1.5 sm:px-2 py-0.5 border text-[10px] font-bold tracking-wider transition-colors ${
+                    unreadAlerts > 0
+                      ? "bg-amber-500/20 border-amber-400 text-amber-300"
+                      : "bg-[#111722] border-[#243042] text-[#8b9bb4] hover:border-amber-500/60"
+                  }`}
+                >
+                  ALERTS{unreadAlerts > 0 ? ` (${unreadAlerts})` : ""}
+                </Link>
+              </>
             )}
-            <span className="px-2 py-0.5 bg-red-950/70 border border-red-500/50 text-red-400 text-[10px] font-bold tracking-widest">
-              PAPER ONLY
+            <span className="px-1.5 sm:px-2 py-0.5 bg-red-950/70 border border-red-500/50 text-red-400 text-[10px] font-bold tracking-wider sm:tracking-widest whitespace-nowrap">
+              <span className="sm:hidden">PAPER</span>
+              <span className="hidden sm:inline">PAPER ONLY</span>
             </span>
 
             {authLoaded && user ? (
@@ -276,7 +355,11 @@ export function Navbar() {
                 >
                   <span className="font-bold text-[#e6edf3]">{m.symbol}-PERP</span>
                   <span className="text-cyan-300 font-semibold">
-                    ${m.mark_price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 3 })}
+                    $
+                    {m.mark_price.toLocaleString(undefined, {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 3,
+                    })}
                   </span>
                   <span className={apr >= 0 ? "text-emerald-400" : "text-red-400"}>
                     FND {apr >= 0 ? "+" : ""}
@@ -343,9 +426,7 @@ export function Navbar() {
                   className="w-full flex items-center justify-between px-3 py-2 text-left bg-[#0c141d] hover:bg-[#142030] transition-colors"
                 >
                   <div>
-                    <div className="text-xs font-bold text-cyan-300">
-                      OPEN CHART: {tickerCandidate}-PERP
-                    </div>
+                    <div className="text-xs font-bold text-cyan-300">OPEN CHART: {tickerCandidate}-PERP</div>
                     <div className="text-[11px] text-[#8b9bb4]">
                       Buka candlestick OHLCV + L2 Orderbook live di Crypto Desk
                     </div>

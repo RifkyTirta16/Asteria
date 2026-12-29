@@ -7,9 +7,12 @@ import os
 import time
 from typing import Any
 
+from sqlalchemy import text
+
 from custom.data.collector import collect_market_whale_snapshot
 from custom.logging import get_logger
 from custom.storage.db import create_all as db_create_all
+from custom.storage.db import get_database_url, get_engine
 from custom.storage.repositories import SnapshotRepository
 
 logger = get_logger(__name__)
@@ -26,6 +29,27 @@ _serverless_last_seed_mono: float = 0.0
 _SERVERLESS_SEED_TTL_SECONDS = 45.0
 
 
+SERVERLESS_PG_ADDITIVE_DDL: tuple[str, ...] = (
+    "ALTER TABLE automation_states ADD COLUMN IF NOT EXISTS ai_requires_opinion BOOLEAN NOT NULL DEFAULT FALSE",
+    "ALTER TABLE automation_states ADD COLUMN IF NOT EXISTS ai_budget_version INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE automation_states ADD COLUMN IF NOT EXISTS ai_retention_days INTEGER NOT NULL DEFAULT 90",
+    "ALTER TABLE automation_states ADD COLUMN IF NOT EXISTS advisor_provider VARCHAR(16)",
+    "ALTER TABLE automation_decisions ADD COLUMN IF NOT EXISTS regime VARCHAR(24)",
+    "ALTER TABLE automation_decisions ADD COLUMN IF NOT EXISTS factors_json JSON",
+    "ALTER TABLE automation_decisions ADD COLUMN IF NOT EXISTS ai_usage_id INTEGER",
+    (
+        "CREATE INDEX IF NOT EXISTS ix_automation_decisions_lookup "
+        "ON automation_decisions (user_id, symbol, timeframe, regime, strategy_version, candle_close_at)"
+    ),
+    "ALTER TABLE paper_accounts ADD COLUMN IF NOT EXISTS risk_day_utc VARCHAR(10)",
+    "ALTER TABLE paper_accounts ADD COLUMN IF NOT EXISTS day_start_equity DOUBLE PRECISION",
+    "ALTER TABLE paper_positions ADD COLUMN IF NOT EXISTS last_funding_at TIMESTAMPTZ",
+    "ALTER TABLE paper_positions ADD COLUMN IF NOT EXISTS funding_usd DOUBLE PRECISION NOT NULL DEFAULT 0",
+    "ALTER TABLE paper_positions ADD COLUMN IF NOT EXISTS automation_decision_id VARCHAR(64)",
+    "ALTER TABLE paper_positions ADD COLUMN IF NOT EXISTS entry_fee_usd DOUBLE PRECISION",
+)
+
+
 async def ensure_serverless_db_ready() -> None:
     global _serverless_bootstrapped
     if _serverless_bootstrapped:
@@ -33,8 +57,15 @@ async def ensure_serverless_db_ready() -> None:
     async with _serverless_bootstrap_lock:
         if _serverless_bootstrapped:
             return
-        # Idempotently ensures all 18 tables exist on both Neon Postgres & ephemeral SQLite
+        # Idempotently ensures all tables exist on both Neon Postgres & ephemeral SQLite
         await db_create_all()
+        # create_all() never adds columns from fb04/fb06 to existing PostgreSQL tables
+        db_url = get_database_url()
+        if db_url.startswith("postgresql"):
+            engine = get_engine(db_url)
+            async with engine.begin() as conn:
+                for stmt in SERVERLESS_PG_ADDITIVE_DDL:
+                    await conn.execute(text(stmt))
         _serverless_bootstrapped = True
 
 

@@ -134,3 +134,28 @@ def test_neon_postgres_asyncpg_url_preparation():
     assert "channel_binding" not in clean_url
     assert "ssl" in kwargs["connect_args"]
     assert kwargs["connect_args"]["statement_cache_size"] == 0
+
+
+def test_serverless_pg_additive_ddl_covers_fb04_and_fb06_columns():
+    from custom.api.services.serverless import SERVERLESS_PG_ADDITIVE_DDL
+
+    joined = "\n".join(SERVERLESS_PG_ADDITIVE_DDL)
+    for required in (
+        "ai_requires_opinion",
+        "ai_budget_version",
+        "ai_retention_days",
+        "advisor_provider",
+        "regime",
+        "factors_json",
+        "ai_usage_id",
+        "ix_automation_decisions_lookup",
+        "risk_day_utc",
+        "day_start_equity",
+        "last_funding_at",
+        "funding_usd",
+        "automation_decision_id",
+        "entry_fee_usd",
+    ):
+        assert required in joined, f"Missing additive DDL coverage for {required}"
+    for stmt in SERVERLESS_PG_ADDITIVE_DDL:
+        assert "IF NOT EXISTS" in stmt
