@@ -19,6 +19,10 @@ Tujuan M9 adalah membuktikan stabilitas Asteria (API, ingestor, automation runne
    - Menghasilkan laporan Markdown ringkas (`runtime/soak_report.md`).
 4. **Telemetri stabilitas koneksi di Mission Control**
    - Kartu **KONEKSI & SINKRONISASI** menampilkan `Gangguan Beruntun` dan `Pemulihan Sesi` (murni di memori tab, tanpa storage API).
+5. **Retensi snapshot & kompaksi `raw_json` otomatis** — [snapshots.py](../custom/storage/repos/snapshots.py) & [market_ingestor.py](../custom/workers/market_ingestor.py)
+   - Temuan awal soak riil (`M9-SOAK-24H`) menunjukkan pertumbuhan ~450 KiB/menit (~650–680 MiB/hari) bila `market_snapshots.raw_json` dan tabel bantu tidak dipangkas.
+   - `MarketIngestor` menjalankan `SnapshotRepository.prune_snapshots()` secara berkala (default siklus ke-1 lalu tiap 10 siklus) dengan menjaga **baris terbaru per kunci** (simbol/alamat) tetap utuh, mengosongkan `raw_json` historis menjadi `{}`, dan memangkas baris lama.
+   - Variabel lingkungan opsional: `SNAPSHOT_PRUNE_EVERY_CYCLES` (`10`), `SNAPSHOT_MARKET_RETENTION_HOURS` (`24`), `SNAPSHOT_AUX_RETENTION_MINUTES` (`30`), dan `SNAPSHOT_WHALE_DELTA_RETENTION_HOURS` (`168`).
 
 ## 2. Menjalankan Uji Soak 24 Jam Lokal
 

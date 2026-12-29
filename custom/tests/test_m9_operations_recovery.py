@@ -20,7 +20,7 @@ from custom.scripts.soak_monitor import (
 from custom.storage.db import Base
 from custom.storage.models import AutomationDecision, PaperAccount, User
 from custom.storage.repositories import AutomationRepository, SnapshotRepository
-from custom.workers.automation_runner import run_account, run_once
+from custom.workers.automation_runner import closed_snapshot, run_account, run_once
 
 BASE_UTC = datetime(2026, 12, 30, 2, 5, 0, tzinfo=timezone.utc)
 
@@ -254,3 +254,176 @@ def test_soak_monitor_probe_summary_and_markdown_report(tmp_path):
     assert "75.00%" in md
     assert "YA (TERVERIFIKASI)" in md
     assert "1 / 1" in md
+
+
+@pytest.mark.asyncio
+async def test_m9_snapshot_retention_and_compaction(m9_factory):
+    factory, _user_id, _account_id = m9_factory
+    now = BASE_UTC
+    async with factory() as session:
+        repo = SnapshotRepository(session)
+        # BTC market snapshots: 30h (delete), 2h (compact raw_json), 1m (keep full)
+        await repo.add_market_snapshot(
+            symbol="BTC",
+            source="ingestor_rest",
+            recorded_at_utc=now - timedelta(hours=30),
+            mark_price=91000.0,
+            raw_json=_make_closed_snapshot_json("BTC", now - timedelta(hours=30), price=91000.0),
+        )
+        await repo.add_market_snapshot(
+            symbol="BTC",
+            source="ingestor_rest",
+            recorded_at_utc=now - timedelta(hours=2),
+            mark_price=94000.0,
+            raw_json=_make_closed_snapshot_json("BTC", now - timedelta(hours=2), price=94000.0),
+        )
+        await repo.add_market_snapshot(
+            symbol="BTC",
+            source="ingestor_rest",
+            recorded_at_utc=now - timedelta(minutes=1),
+            mark_price=95000.0,
+            raw_json=_make_closed_snapshot_json("BTC", now - timedelta(minutes=1), price=95000.0),
+        )
+        # SOL single stale snapshot (48h) must remain preserved with full raw_json
+        await repo.add_market_snapshot(
+            symbol="SOL",
+            source="ingestor_rest",
+            recorded_at_utc=now - timedelta(hours=48),
+            mark_price=180.0,
+            raw_json=_make_closed_snapshot_json("SOL", now - timedelta(hours=48), price=180.0),
+        )
+        # Orderbook L2: 2h (delete), 1m (keep)
+        await repo.add_orderbook_l2(
+            symbol="BTC",
+            recorded_at_utc=now - timedelta(hours=2),
+            best_bid=93999.0,
+            best_ask=94001.0,
+        )
+        await repo.add_orderbook_l2(
+            symbol="BTC",
+            recorded_at_utc=now - timedelta(minutes=1),
+            best_bid=94999.0,
+            best_ask=95001.0,
+        )
+        # Whale positions: 0xaaa has 2h (delete) & 1m (keep); 0xbbb has only 3h (keep)
+        await repo.add_whale_position(
+            address="0xaaa",
+            label="Whale A",
+            wallet_type="hl",
+            recorded_at_utc=now - timedelta(hours=2),
+            account_value_usd=1_000_000.0,
+            total_notional_usd=500_000.0,
+            positions_json=[],
+        )
+        await repo.add_whale_position(
+            address="0xaaa",
+            label="Whale A",
+            wallet_type="hl",
+            recorded_at_utc=now - timedelta(minutes=1),
+            account_value_usd=1_050_000.0,
+            total_notional_usd=520_000.0,
+            positions_json=[],
+        )
+        await repo.add_whale_position(
+            address="0xbbb",
+            label="Whale B",
+            wallet_type="hl",
+            recorded_at_utc=now - timedelta(hours=3),
+            account_value_usd=2_000_000.0,
+            total_notional_usd=800_000.0,
+            positions_json=[],
+        )
+        # Exchange flows: 2h (delete), 1m (keep)
+        await repo.add_exchange_flow(
+            status="ok",
+            recorded_at_utc=now - timedelta(hours=2),
+            net_inflow_eth=10.0,
+        )
+        await repo.add_exchange_flow(
+            status="ok",
+            recorded_at_utc=now - timedelta(minutes=1),
+            net_inflow_eth=-5.0,
+        )
+        # Whale deltas: 200h (delete), 12h (keep)
+        await repo.add_whale_delta(
+            address="0xaaa",
+            label="Whale A",
+            wallet_type="hl",
+            symbol="BTC",
+            event_type="open",
+            side="long",
+            delta_notional_usd=100_000.0,
+            new_notional_usd=100_000.0,
+            recorded_at_utc=now - timedelta(hours=200),
+        )
+        await repo.add_whale_delta(
+            address="0xaaa",
+            label="Whale A",
+            wallet_type="hl",
+            symbol="BTC",
+            event_type="increase",
+            side="long",
+            delta_notional_usd=50_000.0,
+            new_notional_usd=150_000.0,
+            recorded_at_utc=now - timedelta(hours=12),
+        )
+        await session.commit()
+
+    async with factory() as session:
+        stats = await SnapshotRepository(session).prune_snapshots(
+            now_utc=now,
+            market_retention_hours=24.0,
+            aux_retention_minutes=30.0,
+            whale_delta_retention_hours=168.0,
+        )
+        await session.commit()
+
+    assert stats == {
+        "market_compacted": 1,
+        "market_deleted": 1,
+        "orderbook_deleted": 1,
+        "whale_positions_deleted": 1,
+        "exchange_flows_deleted": 1,
+        "whale_deltas_deleted": 1,
+    }
+
+    async with factory() as session:
+        repo = SnapshotRepository(session)
+        btc_history = await repo.list_market_history("BTC")
+        assert len(btc_history) == 2
+        assert btc_history[0].mark_price == pytest.approx(94000.0)
+        assert btc_history[0].raw_json == {}
+        assert btc_history[1].mark_price == pytest.approx(95000.0)
+        assert btc_history[1].raw_json.get("symbol") == "BTC"
+        parsed = closed_snapshot(btc_history[1], "BTC", now)
+        assert parsed.markets["BTC"].mark_price == pytest.approx(95000.0)
+
+        sol_latest = await repo.latest_market("SOL")
+        assert sol_latest is not None
+        assert sol_latest.raw_json.get("symbol") == "SOL"
+
+        ob_latest = await repo.latest_orderbook("BTC")
+        assert ob_latest is not None and ob_latest.best_bid == pytest.approx(94999.0)
+
+        whales = await repo.latest_whales()
+        assert {w.address for w in whales} == {"0xaaa", "0xbbb"}
+        whale_a = next(w for w in whales if w.address == "0xaaa")
+        assert whale_a.total_notional_usd == pytest.approx(520_000.0)
+
+        flow_latest = await repo.latest_exchange_flow()
+        assert flow_latest is not None and flow_latest.net_inflow_eth == pytest.approx(-5.0)
+
+        deltas = await repo.list_whale_deltas()
+        assert len(deltas) == 1
+        assert deltas[0].new_notional_usd == pytest.approx(150_000.0)
+
+        # Second run at the same timestamp must be idempotent
+        second_stats = await repo.prune_snapshots(
+            now_utc=now,
+            market_retention_hours=24.0,
+            aux_retention_minutes=30.0,
+            whale_delta_retention_hours=168.0,
+        )
+        await session.commit()
+
+    assert all(value == 0 for value in second_stats.values())
