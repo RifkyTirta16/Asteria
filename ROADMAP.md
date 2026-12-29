@@ -2,7 +2,7 @@
 
 **Acuan awal [093042b](https://github.com/RifkyTirta16/Asteria/commit/093042b0e024f50a35b854bd5438d5aea1820aa1)**
 
-M1–M5 sudah terintegrasi di main. M6 menguji filter tambahan di simulasi terisolasi. M6.5 menghubungkan kontrol bot ke worker lokal, jurnal dan batas biaya AI. Hasil riset tidak boleh mengaktifkan strategi pada worker. Eksekusi uang asli tetap dilarang.
+M1–M5, M6.5 dan M7 sudah terintegrasi di main. M6 tetap eksperimen simulasi. M8 menambahkan pemantauan paper dari ponsel dan Telegram pribadi. Hasil riset tidak boleh mengaktifkan strategi pada worker. Eksekusi uang asli tetap dilarang.
 
 **Mulai dari [pembagian tugas](docs/DEVELOPMENT_TASKS.md)** · [Arsitektur](docs/ARCHITECTURE.md) · [Cara menguji](docs/TESTING.md) · [Cara menjalankan](README.md)
 
@@ -36,7 +36,7 @@ Status implementasi mengikuti daftar tugas. Hasil eksperimen dinilai terpisah da
 | M6 · Eksperimen | [Studi rezim lanjutan](docs/REGIME_STUDY.md) | [Uji 30 dan 180 hari](custom/reports/regime_study_180d.md) selesai. Kandidat tertinggal 2,22 poin persentase pada evaluasi 180 hari. Pertahankan sebagai eksperimen. |
 | M6.5 · Selesai | [Operasi paper](docs/OPERATIONS_M65.md) | PR #4 (`eac770d`) & PR #5 (`69ee0b4`) di `main`. Backend lulus 235 tes offline & 4 tes publik; UI Mission Control, FIX-10 & FIX-11 lulus `28/28` Playwright + integrasi live `fb06` mode `observe` + isolasi 2 akun. |
 | M7 · Selesai | [Replay interaktif](docs/INTERACTIVE_REPLAY.md) | Branch `tirta/interactive-replay-m7`: `custom/engine/replay.py`, `GET /api/v1/arena/runs/{run_id}/replay`, `InteractiveReplayPanel` di `/arena` (jeda, langkah `-1/+1`, `OOS`, kecepatan `0.5×–8×`, scrubber, anti-lookahead server & verifikasi `replay_state_hash`). |
-| M8 | Telegram dan PWA | Mulai dari laporan baca-saja untuk pemilik terverifikasi. Uji pencabutan akses dan privasi cache. |
+| M8 · Berjalan | [Pemantauan seluler dan Telegram](docs/M8_MONITORING.md) | Backend di `tirta/m8-monitoring` dengan migrasi `fb07`, API baca-saja, pemasangan dua langkah, notifikasi opt-in dan pencabutan akses. [Gemini](GEMINI.md) mengerjakan UI, PWA serta uji cache dan sesi. Integrasi dengan bot asli dan uji PWA di perangkat masih terbuka. |
 | M9 | Operasi 24 jam | Jalankan lokal dahulu, catat gangguan, uji pemulihan dan biaya sebelum memilih VPS |
 | M10 · Eksperimen | Model lokal atau pelatihan | Mulai hanya bila ada dataset berversi, pembanding deterministik dan anggaran yang disetujui |
 

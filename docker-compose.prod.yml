@@ -39,6 +39,7 @@ services:
     environment:
       - DATABASE_URL=postgresql+asyncpg://asteria:${PG_PASSWORD}@postgres:5432/asteria
       - REDIS_URL=redis://redis:6379/0
+      - ASTERIA_TELEGRAM_BOT_ID=${ASTERIA_TELEGRAM_BOT_ID:-}
       - PAPER_TRADING_ONLY=True
       - LIVE_EXECUTION_HARD_DISABLED=True
       - COOKIE_SECURE=true
@@ -81,6 +82,22 @@ services:
       - .env
     environment:
       - DATABASE_URL=postgresql+asyncpg://asteria:${PG_PASSWORD}@postgres:5432/asteria
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  telegram:
+    profiles: ["telegram"]
+    entrypoint: ["python", "-m", "custom.workers.telegram_monitor"]
+    build:
+      context: .
+      dockerfile: custom/workers/Dockerfile.ingestor
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://asteria:${PG_PASSWORD}@postgres:5432/asteria
+      - ASTERIA_MASTER_KEY=${ASTERIA_MASTER_KEY:-}
+      - ASTERIA_TELEGRAM_BOT_ID=${ASTERIA_TELEGRAM_BOT_ID:-}
+      - ASTERIA_TELEGRAM_BOT_TOKEN
     depends_on:
       backend:
         condition: service_healthy

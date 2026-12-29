@@ -13,6 +13,7 @@ services:
     environment:
       - DATABASE_URL=sqlite+aiosqlite:///./data/asteria_storage.db
       - REDIS_URL=redis://redis:6379/0
+      - ASTERIA_TELEGRAM_BOT_ID=${ASTERIA_TELEGRAM_BOT_ID:-}
       - PAPER_TRADING_ONLY=True
       - LIVE_EXECUTION_HARD_DISABLED=True
       - COOKIE_SECURE=false
@@ -79,6 +80,24 @@ services:
       - redisdata:/data
     ports:
       - "6379:6379"
+    restart: unless-stopped
+
+  telegram:
+    profiles: ["telegram"]
+    entrypoint: ["python", "-m", "custom.workers.telegram_monitor"]
+    build:
+      context: .
+      dockerfile: custom/workers/Dockerfile.ingestor
+    environment:
+      - DATABASE_URL=sqlite+aiosqlite:///./data/asteria_storage.db
+      - ASTERIA_MASTER_KEY=${ASTERIA_MASTER_KEY:-}
+      - ASTERIA_TELEGRAM_BOT_ID=${ASTERIA_TELEGRAM_BOT_ID:-}
+      - ASTERIA_TELEGRAM_BOT_TOKEN
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      backend:
+        condition: service_healthy
     restart: unless-stopped
 
   frontend:

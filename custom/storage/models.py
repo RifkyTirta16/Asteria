@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     Float,
@@ -756,9 +757,43 @@ class ArenaRun(Base):
     __table_args__ = (Index("ix_arena_runs_user_created", "user_id", "created_at"),)
 
 
+class TelegramPoller(Base):
+    """A bot's public identity, last successful poll and durable update cursor."""
+
+    __tablename__ = "telegram_pollers"
+
+    bot_id: Mapped[str] = mapped_column(String(24), primary_key=True)
+    username: Mapped[str] = mapped_column(String(32), nullable=False)
+    heartbeat_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    next_update: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+
+
+class TelegramLink(Base):
+    """One expiring challenge or verified private chat per owner."""
+
+    __tablename__ = "telegram_links"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    bot_id: Mapped[str] = mapped_column(ForeignKey("telegram_pollers.bot_id"), nullable=False, index=True)
+    start_digest: Mapped[Optional[str]] = mapped_column(String(64), unique=True)
+    code_digest: Mapped[Optional[str]] = mapped_column(String(64))
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    chat_digest: Mapped[Optional[str]] = mapped_column(String(64), unique=True)
+    chat_ciphertext: Mapped[Optional[str]] = mapped_column(Text)
+    encrypted_dek: Mapped[Optional[str]] = mapped_column(Text)
+    linked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    notifications: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    last_status_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    last_notice_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    last_signature: Mapped[Optional[str]] = mapped_column(String(128))
+    delivery_failed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
 __all__ = [
     "Base",
     "User",
+    "TelegramPoller",
+    "TelegramLink",
     "RefreshSession",
     "UserLLMCredential",
     "PaperAccount",

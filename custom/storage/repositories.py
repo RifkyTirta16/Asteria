@@ -23,6 +23,7 @@ from custom.storage.repos.automation import (
 from custom.storage.repos.base import _MAX_LEVERAGE, _MAX_RISK_PER_TRADE_PCT, _MIN_RISK_REWARD, RepositoryBase
 from custom.storage.repos.copilot import CopilotRepository, DebateRepository
 from custom.storage.repos.journals import JournalRepository
+from custom.storage.repos.monitoring import MonitoringRepository
 from custom.storage.repos.portfolio import PortfolioRepository
 from custom.storage.repos.snapshots import SnapshotRepository
 from custom.storage.repos.users import BYOKRepository, UserRepository
@@ -37,6 +38,7 @@ __all__ = [
     "SnapshotRepository",
     "WatchlistAlertRepository",
     "JournalRepository",
+    "MonitoringRepository",
     "AIMemoryRepository",
     "ArenaRepository",
     "AutomationRepository",

@@ -34,6 +34,16 @@ Buka [Terminal](http://127.0.0.1:3000/terminal). Launcher menyalakan FastAPI, pe
 
 Daftar lewat [Register](http://127.0.0.1:3000/register) untuk fitur akun. Gunakan host yang sama selama login agar cookie tetap tersedia. Data publik memerlukan internet. Setelah pertama kali menyala, beri waktu bagi worker untuk menyimpan snapshot pertama.
 
+### Pemantauan seluler M8
+
+`GET /api/v1/monitoring/status` membaca status paper milik sesi aktif. [Panduan M8](docs/M8_MONITORING.md) menjelaskan cara memasangkan chat pribadi, membaca laporan dan mencabut akses. Notifikasi bersifat opsional. Worker Telegram terpisah dari empat layanan lokal, sehingga instalasi biasa tetap berjalan tanpa token. PWA dan formulir web menunggu [implementasi Gemini](GEMINI.md).
+
+Setelah migrasi `fb07`, siapkan `ASTERIA_TELEGRAM_BOT_ID` dan kunci enkripsi yang sama untuk API serta worker. Berikan `ASTERIA_TELEGRAM_BOT_TOKEN` hanya pada proses worker khusus lalu jalankan dari root repo.
+
+```sh
+.venv/bin/python -m custom.workers.telegram_monitor
+```
+
 ### Konfigurasi dan data
 
 - Launcher membaca variabel proses, lalu `.env` dan `data/local.env` sebagai cadangan. Lihat [.env.example](.env.example) untuk nama variabel. Kunci lokal dibuat sekali jika berkas cadangan belum ada.
