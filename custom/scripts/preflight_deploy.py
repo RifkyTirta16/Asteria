@@ -86,6 +86,23 @@ def validate_production_env(env: Mapping[str, str]) -> list[str]:
     if cookie_secure not in ("true", "1", "yes"):
         errors.append("COOKIE_SECURE must be 'true' in HTTPS public production.")
 
+    bot_id = env.get("ASTERIA_TELEGRAM_BOT_ID", "").strip()
+    bot_token = env.get("ASTERIA_TELEGRAM_BOT_TOKEN", "").strip()
+    if bot_id and not bot_id.isdigit():
+        errors.append("ASTERIA_TELEGRAM_BOT_ID must contain digits only.")
+    if bot_token:
+        prefix, sep, suffix = bot_token.partition(":")
+        if not sep or not prefix.isdigit() or not suffix.strip():
+            errors.append(
+                "ASTERIA_TELEGRAM_BOT_TOKEN has invalid format (expected <numeric_bot_id>:<secret>)."
+            )
+        elif not bot_id:
+            errors.append("ASTERIA_TELEGRAM_BOT_ID is required when ASTERIA_TELEGRAM_BOT_TOKEN is set.")
+        elif prefix != bot_id:
+            errors.append(
+                "ASTERIA_TELEGRAM_BOT_TOKEN numeric prefix does not match ASTERIA_TELEGRAM_BOT_ID."
+            )
+
     return errors
 
 

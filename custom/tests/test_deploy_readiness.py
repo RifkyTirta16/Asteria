@@ -110,6 +110,22 @@ def test_preflight_validator_and_url_normalization():
     }
     assert validate_production_env(good_env) == []
 
+    tg_good = dict(good_env, ASTERIA_TELEGRAM_BOT_ID="123456789", ASTERIA_TELEGRAM_BOT_TOKEN="123456789:secret")
+    assert validate_production_env(tg_good) == []
+
+    tg_bad_id = dict(good_env, ASTERIA_TELEGRAM_BOT_ID="not-digits")
+    assert any("digits only" in err for err in validate_production_env(tg_bad_id))
+
+    secret_val = "SuperSecretTokenValue"
+    tg_mismatch = dict(
+        good_env,
+        ASTERIA_TELEGRAM_BOT_ID="111111",
+        ASTERIA_TELEGRAM_BOT_TOKEN=f"222222:{secret_val}",
+    )
+    mismatch_errs = validate_production_env(tg_mismatch)
+    assert any("does not match" in err for err in mismatch_errs)
+    assert all(secret_val not in err for err in mismatch_errs)
+
     bad_env = {
         "ASTERIA_MASTER_KEY": "not-base64",
         "API_JWT_SECRET": "dev-short",
@@ -159,3 +175,26 @@ def test_serverless_pg_additive_ddl_covers_fb04_and_fb06_columns():
         assert required in joined, f"Missing additive DDL coverage for {required}"
     for stmt in SERVERLESS_PG_ADDITIVE_DDL:
         assert "IF NOT EXISTS" in stmt
+
+
+def test_docker_compose_prod_24h_hardening():
+    from pathlib import Path
+    import yaml
+
+    root = Path(__file__).resolve().parents[2]
+    prod = yaml.safe_load((root / "docker-compose.prod.yml").read_text(encoding="utf-8"))
+    dev = yaml.safe_load((root / "docker-compose.yml").read_text(encoding="utf-8"))
+
+    prod_services = prod["services"]
+    for name in ("postgres", "redis", "backend", "ingestor", "automation", "telegram", "frontend"):
+        svc = prod_services[name]
+        assert svc.get("restart") == "unless-stopped", f"{name} missing restart policy"
+        assert svc.get("logging", {}).get("driver") == "json-file", f"{name} missing json-file logging"
+
+    for name in ("backend", "ingestor", "automation", "telegram"):
+        assert prod_services[name].get("stop_grace_period") == "30s"
+        assert dev["services"][name].get("stop_grace_period") == "30s"
+
+    for cfg in (prod, dev):
+        env_entries = cfg["services"]["ingestor"]["environment"]
+        assert any(str(entry).startswith("SNAPSHOT_PRUNE_EVERY_CYCLES=") for entry in env_entries)

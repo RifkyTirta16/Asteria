@@ -2,6 +2,12 @@
 # Gunakan: docker compose -f docker-compose.prod.yml up -d --build
 # Wajib di .env produksi: ASTERIA_MASTER_KEY (32B base64), API_JWT_SECRET, PG_PASSWORD, CORS_ORIGINS
 
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -18,6 +24,8 @@ services:
       retries: 5
     secrets:
       - pg_password
+    restart: unless-stopped
+    logging: *default-logging
 
   redis:
     image: redis:7-alpine
@@ -29,6 +37,8 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    restart: unless-stopped
+    logging: *default-logging
 
   backend:
     build:
@@ -50,7 +60,9 @@ services:
         condition: service_healthy
     ports:
       - "8000:8000"
+    stop_grace_period: 30s
     restart: unless-stopped
+    logging: *default-logging
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/healthz"]
       interval: 15s
@@ -68,10 +80,16 @@ services:
       - REDIS_URL=redis://redis:6379/0
       - SYMBOLS=BTC,ETH,SOL
       - COLLECTION_INTERVAL_SECONDS=30
+      - SNAPSHOT_PRUNE_EVERY_CYCLES=${SNAPSHOT_PRUNE_EVERY_CYCLES:-10}
+      - SNAPSHOT_MARKET_RETENTION_HOURS=${SNAPSHOT_MARKET_RETENTION_HOURS:-24}
+      - SNAPSHOT_AUX_RETENTION_MINUTES=${SNAPSHOT_AUX_RETENTION_MINUTES:-30}
+      - SNAPSHOT_WHALE_DELTA_RETENTION_HOURS=${SNAPSHOT_WHALE_DELTA_RETENTION_HOURS:-168}
     depends_on:
       backend:
         condition: service_healthy
+    stop_grace_period: 30s
     restart: unless-stopped
+    logging: *default-logging
 
   automation:
     entrypoint: ["python", "-m", "custom.workers.automation_runner"]
@@ -85,7 +103,9 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    stop_grace_period: 30s
     restart: unless-stopped
+    logging: *default-logging
 
   telegram:
     profiles: ["telegram"]
@@ -101,7 +121,9 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    stop_grace_period: 30s
     restart: unless-stopped
+    logging: *default-logging
 
   frontend:
     build:
@@ -117,6 +139,7 @@ services:
     ports:
       - "3000:3000"
     restart: unless-stopped
+    logging: *default-logging
 
 volumes:
   pgdata:

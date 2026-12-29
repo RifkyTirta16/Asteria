@@ -13,6 +13,7 @@ from custom.data.hyperliquid import TIMEFRAME_INTERVAL_MS, compute_timeframe_ind
 from custom.data.schemas import Candle, OrderbookSummary, PerpMarketData
 from custom.scripts.local import SupervisorPolicy, record_incident
 from custom.scripts.soak_monitor import (
+    main as soak_main,
     probe_once,
     render_soak_markdown,
     summarize_soak_samples,
@@ -247,6 +248,8 @@ def test_soak_monitor_probe_summary_and_markdown_report(tmp_path):
     assert summary["outage_streaks"] == 1
     assert summary["recovery_count"] == 1
     assert summary["db_growth_bytes"] == 2048
+    assert summary["elapsed_seconds"] == pytest.approx(180.0)
+    assert summary["db_growth_bytes_per_hour"] == pytest.approx(40960.0)
     assert summary["paper_only_verified"] is True
 
     md = render_soak_markdown(summary, incidents=[{"event": "crashed"}, {"event": "restarted"}])
@@ -254,6 +257,36 @@ def test_soak_monitor_probe_summary_and_markdown_report(tmp_path):
     assert "75.00%" in md
     assert "YA (TERVERIFIKASI)" in md
     assert "1 / 1" in md
+    assert "Evaluasi Kriteria M9-SOAK-24H" in md
+    assert "40.0 KiB" in md
+
+    jsonl_path = tmp_path / "soak_samples.jsonl"
+    incidents_path = tmp_path / "soak_incidents.jsonl"
+    report_path = tmp_path / "soak_report.md"
+    jsonl_path.write_text(
+        "\n".join(json.dumps(s) for s in (s1, s2, s3, s4)) + "\n",
+        encoding="utf-8",
+    )
+    incidents_path.write_text(
+        "\n".join(json.dumps(ev) for ev in ({"event": "crashed"}, {"event": "restarted"})) + "\n",
+        encoding="utf-8",
+    )
+    rc = soak_main(
+        [
+            "--summarize-only",
+            "--jsonl-out",
+            str(jsonl_path),
+            "--incidents-in",
+            str(incidents_path),
+            "--report-out",
+            str(report_path),
+        ]
+    )
+    assert rc == 0
+    written = report_path.read_text(encoding="utf-8")
+    assert "Evaluasi Kriteria M9-SOAK-24H" in written
+    assert "BERJALAN (4/1400)" in written
+    assert not report_path.with_name(report_path.name + ".tmp").exists()
 
 
 @pytest.mark.asyncio

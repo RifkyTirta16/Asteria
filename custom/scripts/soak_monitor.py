@@ -10,8 +10,10 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import resource
+import signal
 import time
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
@@ -145,6 +147,7 @@ def summarize_soak_samples(samples: list[dict[str, Any]]) -> dict[str, Any]:
             "availability_pct": 0.0,
             "started_at_utc": None,
             "ended_at_utc": None,
+            "elapsed_seconds": 0.0,
             "max_api_latency_ms": 0.0,
             "max_snapshot_age_seconds": None,
             "outage_streaks": 0,
@@ -152,6 +155,7 @@ def summarize_soak_samples(samples: list[dict[str, Any]]) -> dict[str, Any]:
             "db_size_start_bytes": None,
             "db_size_end_bytes": None,
             "db_growth_bytes": None,
+            "db_growth_bytes_per_hour": None,
             "paper_only_verified": False,
         }
 
@@ -185,21 +189,41 @@ def summarize_soak_samples(samples: list[dict[str, Any]]) -> dict[str, Any]:
         for s in reachable
     )
 
+    started_at_utc = samples[0].get("timestamp_utc")
+    ended_at_utc = samples[-1].get("timestamp_utc")
+    start_dt = _parse_iso_utc(started_at_utc)
+    end_dt = _parse_iso_utc(ended_at_utc)
+    elapsed_seconds = (
+        round(max(0.0, (end_dt - start_dt).total_seconds()), 2)
+        if start_dt is not None and end_dt is not None
+        else 0.0
+    )
+    db_growth_bytes = (
+        (db_sizes[-1] - db_sizes[0]) if len(db_sizes) >= 2 else (0 if db_sizes else None)
+    )
+    db_growth_bytes_per_hour = (
+        round(db_growth_bytes * (3600.0 / elapsed_seconds), 1)
+        if db_growth_bytes is not None and elapsed_seconds >= 60.0
+        else None
+    )
+
     return {
         "total_samples": total,
         "healthy_samples": healthy,
         "degraded_samples": degraded,
         "outage_samples": outages,
         "availability_pct": availability,
-        "started_at_utc": samples[0].get("timestamp_utc"),
-        "ended_at_utc": samples[-1].get("timestamp_utc"),
+        "started_at_utc": started_at_utc,
+        "ended_at_utc": ended_at_utc,
+        "elapsed_seconds": elapsed_seconds,
         "max_api_latency_ms": round(max(latencies), 2) if latencies else 0.0,
         "max_snapshot_age_seconds": round(max(ages), 2) if ages else None,
         "outage_streaks": outage_streaks,
         "recovery_count": recovery_count,
         "db_size_start_bytes": db_sizes[0] if db_sizes else None,
         "db_size_end_bytes": db_sizes[-1] if db_sizes else None,
-        "db_growth_bytes": (db_sizes[-1] - db_sizes[0]) if len(db_sizes) >= 2 else (0 if db_sizes else None),
+        "db_growth_bytes": db_growth_bytes,
+        "db_growth_bytes_per_hour": db_growth_bytes_per_hour,
         "paper_only_verified": paper_only_verified,
     }
 
@@ -223,7 +247,18 @@ def render_soak_markdown(
     incident_rows = incidents or []
     crash_count = sum(1 for item in incident_rows if item.get("event") == "crashed")
     restart_count = sum(1 for item in incident_rows if item.get("event") == "restarted")
+    crash_loop_aborts = sum(1 for item in incident_rows if item.get("event") == "crash_loop_abort")
     paper_badge = "YA (TERVERIFIKASI)" if summary.get("paper_only_verified") else "PERLU PEMERIKSAAN"
+    total_samples = int(summary.get("total_samples", 0) or 0)
+    availability_pct = float(summary.get("availability_pct", 0.0) or 0.0)
+    growth_rate = summary.get("db_growth_bytes_per_hour")
+    growth_rate_label = _fmt_bytes(round(float(growth_rate))) if growth_rate is not None else "—"
+
+    samples_status = "LULUS" if total_samples >= 1400 else f"BERJALAN ({total_samples}/1400)"
+    avail_status = "LULUS" if availability_pct >= 99.0 else f"BELUM LULUS ({availability_pct:.2f}%)"
+    paper_status = "LULUS" if summary.get("paper_only_verified") else "PERLU PEMERIKSAAN"
+    crash_loop_status = "LULUS" if crash_loop_aborts == 0 else f"GAGAL ({crash_loop_aborts})"
+
     lines = [
         "# Laporan Uji Ketahanan (Soak) Asteria · M9",
         "",
@@ -234,18 +269,28 @@ def render_soak_markdown(
         "",
         "| Metrik | Nilai |",
         "| --- | --- |",
-        f"| Total sampel | {summary.get('total_samples', 0)} |",
+        f"| Total sampel | {total_samples} |",
         f"| Sehat (`healthy`) | {summary.get('healthy_samples', 0)} |",
         f"| Degraded (snapshot lama/kosong) | {summary.get('degraded_samples', 0)} |",
         f"| Outage (`/healthz` atau `/readyz` gagal) | {summary.get('outage_samples', 0)} |",
-        f"| Ketersediaan API | {summary.get('availability_pct', 0.0):.2f}% |",
+        f"| Ketersediaan API | {availability_pct:.2f}% |",
         f"| Latensi maksimum API | {summary.get('max_api_latency_ms', 0.0):.2f} ms |",
         f"| Umur snapshot maksimum | {summary.get('max_snapshot_age_seconds') if summary.get('max_snapshot_age_seconds') is not None else '—'} dtk |",
         f"| Rangkaian outage | {summary.get('outage_streaks', 0)} |",
         f"| Pemulihan teramati | {summary.get('recovery_count', 0)} |",
         f"| Ukuran DB awal → akhir | {_fmt_bytes(summary.get('db_size_start_bytes'))} → {_fmt_bytes(summary.get('db_size_end_bytes'))} |",
         f"| Pertumbuhan DB | {_fmt_bytes(summary.get('db_growth_bytes'))} |",
+        f"| Pertumbuhan DB / jam | {growth_rate_label} |",
         f"| Crash / restart supervisor | {crash_count} / {restart_count} |",
+        "",
+        "## Evaluasi Kriteria M9-SOAK-24H",
+        "",
+        "| Kriteria | Status |",
+        "| --- | --- |",
+        f"| Total sampel >= 1.400 | {samples_status} |",
+        f"| Ketersediaan API >= 99,0% | {avail_status} |",
+        f"| Paper-Only & Hard-Lock Live | {paper_status} |",
+        f"| Crash-loop supervisor = 0 | {crash_loop_status} |",
         "",
         "## Catatan",
         "",
@@ -253,6 +298,13 @@ def render_soak_markdown(
         "- Hasil soak dipakai untuk menilai stabilitas proses dan pertumbuhan disk sebelum memilih VPS.",
     ]
     return "\n".join(lines) + "\n"
+
+
+def _write_report_atomic(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(path.name + ".tmp")
+    tmp_path.write_text(content, encoding="utf-8")
+    os.replace(tmp_path, path)
 
 
 def _load_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -280,32 +332,69 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--interval-seconds", type=float, default=60.0)
     parser.add_argument("--duration-seconds", type=float, default=86400.0)
     parser.add_argument("--once", action="store_true")
+    parser.add_argument(
+        "--summarize-only",
+        action="store_true",
+        help="Summarize existing JSONL samples and incidents into report-out without probing.",
+    )
     parser.add_argument("--jsonl-out", type=Path, default=Path("runtime/soak_samples.jsonl"))
     parser.add_argument("--incidents-in", type=Path, default=Path("runtime/soak_incidents.jsonl"))
     parser.add_argument("--report-out", type=Path, default=Path("runtime/soak_report.md"))
     args = parser.parse_args(argv)
+
+    if args.summarize_only:
+        existing_samples = _load_jsonl(args.jsonl_out)
+        summary = summarize_soak_samples(existing_samples)
+        incidents = _load_jsonl(args.incidents_in)
+        report = render_soak_markdown(summary, incidents=incidents)
+        _write_report_atomic(args.report_out, report)
+        print(
+            f"Ringkasan soak diperbarui: {summary['total_samples']} sampel, "
+            f"availability={summary['availability_pct']:.2f}%, "
+            f"report={args.report_out}"
+        )
+        return 0 if summary["total_samples"] > 0 else 1
 
     interval = max(1.0, float(args.interval_seconds))
     duration = 0.0 if args.once else max(interval, float(args.duration_seconds))
     args.jsonl_out.parent.mkdir(parents=True, exist_ok=True)
     args.report_out.parent.mkdir(parents=True, exist_ok=True)
 
+    stop_requested = False
+
+    def _request_stop(_signum: int, _frame: Any) -> None:
+        nonlocal stop_requested
+        stop_requested = True
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, _request_stop)
+
     samples: list[dict[str, Any]] = []
     deadline = time.monotonic() + duration
-    while True:
+    while not stop_requested:
         sample = probe_once(args.api_url, db_path=args.db_path)
         samples.append(sample)
         with open(args.jsonl_out, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(sample, sort_keys=True) + "\n")
-        if args.once or time.monotonic() >= deadline:
+        live_summary = summarize_soak_samples(samples)
+        live_incidents = _load_jsonl(args.incidents_in)
+        _write_report_atomic(
+            args.report_out,
+            render_soak_markdown(live_summary, incidents=live_incidents),
+        )
+        if args.once or stop_requested or time.monotonic() >= deadline:
             break
-        remaining = deadline - time.monotonic()
-        time.sleep(min(interval, max(0.1, remaining)))
+        sleep_until = min(deadline, time.monotonic() + interval)
+        while not stop_requested:
+            remaining = sleep_until - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.5, remaining))
 
     summary = summarize_soak_samples(samples)
     incidents = _load_jsonl(args.incidents_in)
     report = render_soak_markdown(summary, incidents=incidents)
-    args.report_out.write_text(report, encoding="utf-8")
+    _write_report_atomic(args.report_out, report)
     print(
         f"Soak selesai: {summary['total_samples']} sampel, "
         f"availability={summary['availability_pct']:.2f}%, "

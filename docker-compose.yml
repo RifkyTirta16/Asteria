@@ -28,6 +28,7 @@ services:
       - redis
     ports:
       - "8000:8000"
+    stop_grace_period: 30s
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/healthz"]
@@ -47,12 +48,17 @@ services:
       - REDIS_URL=redis://redis:6379/0
       - SYMBOLS=BTC,ETH,SOL
       - COLLECTION_INTERVAL_SECONDS=30
+      - SNAPSHOT_PRUNE_EVERY_CYCLES=${SNAPSHOT_PRUNE_EVERY_CYCLES:-10}
+      - SNAPSHOT_MARKET_RETENTION_HOURS=${SNAPSHOT_MARKET_RETENTION_HOURS:-24}
+      - SNAPSHOT_AUX_RETENTION_MINUTES=${SNAPSHOT_AUX_RETENTION_MINUTES:-30}
+      - SNAPSHOT_WHALE_DELTA_RETENTION_HOURS=${SNAPSHOT_WHALE_DELTA_RETENTION_HOURS:-168}
     volumes:
       - ./custom:/app/custom:ro
       - ./data:/app/data
     depends_on:
       backend:
         condition: service_healthy
+    stop_grace_period: 30s
     restart: unless-stopped
 
   automation:
@@ -71,6 +77,7 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    stop_grace_period: 30s
     restart: unless-stopped
 
   redis:
@@ -98,6 +105,7 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    stop_grace_period: 30s
     restart: unless-stopped
 
   frontend:
