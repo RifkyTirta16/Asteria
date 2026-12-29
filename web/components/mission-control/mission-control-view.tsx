@@ -8,6 +8,7 @@ import { ActivityPanel } from "./activity-panel";
 import { AiBudgetPanel } from "./ai-budget-panel";
 import { BotControlPanel } from "./bot-control-panel";
 import { DecisionJournalPanel } from "./decision-journal-panel";
+import { MobileMonitoringCard } from "./mobile-monitoring-card";
 import { PerformancePanel } from "./performance-panel";
 import { SnapshotFreshnessPanel } from "./snapshot-freshness-panel";
 import { StatusBadge } from "./status-badge";
@@ -107,6 +108,18 @@ export function MissionControlView() {
             </Button>
           </div>
         )}
+
+        {/* M8-UI-1: Read-only Mobile Monitoring Summary (prioritized near top for small screens) */}
+        <MobileMonitoringCard
+          isOnline={mc.isOnline}
+          isRefreshing={mc.isRefreshing}
+          sessionState={mc.sessionState}
+          monitoringPhase={mc.monitoringPhase}
+          monitoringStatus={mc.monitoringStatus}
+          monitoringError={mc.monitoringError}
+          nowMs={mc.nowMs}
+          onRetry={mc.refreshNow}
+        />
 
         {/* Row 1: 4-Card Live System Telemetry Strip */}
         <TelemetryStrip

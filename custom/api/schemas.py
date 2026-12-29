@@ -194,3 +194,13 @@ class ArenaCompareRequest(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
     run_id_a: str = Field(min_length=1, max_length=64)
     run_id_b: str = Field(min_length=1, max_length=64)
+
+
+class TelegramConfirmation(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False, extra="forbid", strict=True)
+    code: str = Field(pattern=r"^[a-f0-9]{16}$")
+
+
+class TelegramPreferences(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False, extra="forbid", strict=True)
+    notifications: bool

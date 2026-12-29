@@ -14,6 +14,7 @@ Jalankan dari root repo setelah [instalasi lokal](../README.md#mulai-lokal). Gun
 | G1–G3 | TypeScript, lint, format, build dan Playwright. Periksa sesi berubah, keyboard, layar sempit, status kosong dan kegagalan jaringan. |
 | M6 | [Uji studi rezim](REGIME_STUDY.md#validasi-dan-pengulangan) mencakup batas rasio, data hilang, pemisahan periode, otorisasi dan dampak pada ledger. |
 | M6.5 | Jalankan `.venv/bin/python -m pytest -q custom/tests/test_m65_operational.py`. Gunakan database uji, akun sementara dan transport HTTP tiruan untuk BYOK. Periksa satu keputusan per candle setelah restart dan pembatalan saat menunggu AI. [Panduan operasi](OPERATIONS_M65.md). |
+| M8 | Jalankan `.venv/bin/python -m pytest -q custom/tests/test_m8_monitoring.py`. Gunakan Telegram tiruan dan database sementara. Periksa migrasi `fb06 → fb07 → fb06 → fb07`, dua akun, pencabutan saat kirim, persaingan worker serta [uji privasi PWA](M8_MONITORING.md#privasi-pwa-dan-uji-penerimaan). |
 | I1 | Jalankan kedua suite, server sementara dan [tes browser lengkap](../README.md#tes-browser). Cocokkan UI, keputusan dan ledger. |
 
 ### Tes terarah untuk C1

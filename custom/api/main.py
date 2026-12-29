@@ -15,6 +15,7 @@ from custom.api.routers import (
     copilot,
     desk,
     markets,
+    monitoring,
     portfolio,
     research,
     settings,
@@ -60,6 +61,10 @@ async def security_headers(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Paper-Trading"] = "true"
+    if request.url.path.startswith("/api/") or request.url.path in {"/healthz", "/readyz"}:
+        # Private responses and errors must never be reused across PWA sessions.
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["Vary"] = ", ".join(filter(None, [response.headers.get("Vary"), "Cookie"]))
     return response
 
 
@@ -68,6 +73,7 @@ for module in (
     automation,
     arena,
     markets,
+    monitoring,
     analytics,
     desk,
     portfolio,

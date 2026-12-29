@@ -66,7 +66,7 @@ def upgrade_local(path: Path, backups: Path) -> Path | None:
         if layout and (current is None or (current == "fb01" and "user_watchlists" in layout)):
             with tempfile.TemporaryDirectory() as tmp:
                 ref = Path(tmp) / "reference.db"
-                for rev in ("fb01", "fb02", "fb03", "fb04", "fb05", "fb06"):
+                for rev in ("fb01", "fb02", "fb03", "fb04", "fb05", "fb06", "fb07"):
                     _alembic(ref, "upgrade", rev)
                     with closing(sqlite3.connect(ref)) as reference:
                         if _layout(reference) == layout:

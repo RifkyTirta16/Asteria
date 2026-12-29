@@ -4,6 +4,10 @@
 
 Tujuan halaman `/mission-control` adalah menjawab apakah data masih segar, mengapa bot berhenti dan kapan keputusan terakhir dibuat.
 
+## M8 · Pemantauan seluler
+
+Gunakan [kontrak pemantauan](M8_MONITORING.md) untuk ringkasan sesi dan pengaturan tautan Telegram. Laporan bersifat baca-saja. Kontrol web tetap mengikuti kontrak C3 dan validasi server yang ada.
+
 ## G1 · Sumber yang sudah ada di FastAPI
 
 | Sumber | Tampilan | Batas interpretasi |

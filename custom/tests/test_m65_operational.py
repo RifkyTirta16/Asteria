@@ -265,7 +265,7 @@ def test_local_upgrade_recognizes_only_matching_schema(tmp_path):
     with sqlite3.connect(backup) as copy:
         assert copy.execute("SELECT version_num FROM alembic_version").fetchone() == ("fb01",)
     with sqlite3.connect(db) as conn:
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("fb06",)
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("fb07",)
     assert upgrade_local(db, tmp_path / "private") is None
     _alembic(db, "downgrade", "fb05")
     _alembic(db, "upgrade", "head")

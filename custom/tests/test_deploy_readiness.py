@@ -36,6 +36,8 @@ def test_alembic_upgrade_downgrade_roundtrip_creates_all_tables(tmp_path):
     conn.close()
 
     expected_tables = {
+        "telegram_pollers",
+        "telegram_links",
         "users",
         "refresh_sessions",
         "user_llm_credentials",
@@ -73,6 +75,7 @@ def test_alembic_upgrade_downgrade_roundtrip_creates_all_tables(tmp_path):
         row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
     }
     conn.close()
+    assert {"telegram_links", "telegram_pollers"}.isdisjoint(tables_after_down)
     assert "user_watchlists" not in tables_after_down
     assert "trade_journals" not in tables_after_down
     assert "users" in tables_after_down

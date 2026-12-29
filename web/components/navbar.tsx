@@ -12,6 +12,7 @@ import {
   type AuthUser,
   type OverviewMarketItem,
 } from "@/lib/api";
+import { broadcastSessionEnded, subscribeSessionEnded } from "@/lib/session-sync";
 
 const DESK_TABS = [
   { href: "/dashboard", label: "DASHBOARD", key: "1", desc: "Multi-widget market, regime & whale pulse" },
@@ -52,6 +53,7 @@ export function Navbar() {
     let mounted = true;
     const expired = () => setUser(null);
     window.addEventListener("asteria-session-expired", expired);
+    const unsubscribeBroadcast = subscribeSessionEnded(expired);
     apiMe()
       .then((u) => {
         if (mounted) {
@@ -67,6 +69,7 @@ export function Navbar() {
       });
     return () => {
       window.removeEventListener("asteria-session-expired", expired);
+      unsubscribeBroadcast();
       mounted = false;
     };
   }, [pathname]);
@@ -140,6 +143,7 @@ export function Navbar() {
       // ignore if already logged out
     }
     setUser(null);
+    broadcastSessionEnded();
     router.push("/login");
   };
 

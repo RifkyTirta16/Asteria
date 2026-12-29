@@ -9,18 +9,22 @@ import {
   apiErrorStatus,
   apiHealth,
   apiMarketsLatest,
+  apiMonitoringStatus,
   apiPortfolio,
   apiReady,
   createAutomationRequestId,
+  isMonitoringStatusResponse,
   type AutomationAction,
   type AutomationEventItem,
   type AutomationMode,
   type AutomationStatusResponse,
   type HealthResponse,
   type MarketQuote,
+  type MonitoringStatusResponse,
   type Portfolio,
   type ReadyResponse,
 } from "@/lib/api";
+import { subscribeBFCacheRestore, subscribeSessionEnded } from "@/lib/session-sync";
 import {
   AUTOMATION_EVENTS_PAGE_LIMIT,
   deriveOverallPosture,
@@ -136,6 +140,9 @@ export interface MissionControlState {
   automationPhase: AutomationPhase;
   automationStatus: AutomationStatusResponse | null;
   automationError: string | null;
+  monitoringPhase: AutomationPhase;
+  monitoringStatus: MonitoringStatusResponse | null;
+  monitoringError: string | null;
   heartbeat: HeartbeatFreshnessSummary;
   eventsPhase: AutomationPhase;
   events: AutomationEventItem[];
@@ -190,6 +197,10 @@ export function useMissionControl(): MissionControlState {
   const [automationStatus, setAutomationStatus] = useState<AutomationStatusResponse | null>(null);
   const [automationError, setAutomationError] = useState<string | null>(null);
 
+  const [monitoringPhase, setMonitoringPhase] = useState<AutomationPhase>("idle");
+  const [monitoringStatus, setMonitoringStatus] = useState<MonitoringStatusResponse | null>(null);
+  const [monitoringError, setMonitoringError] = useState<string | null>(null);
+
   const [eventsPhase, setEventsPhase] = useState<AutomationPhase>("idle");
   const [events, setEvents] = useState<AutomationEventItem[]>([]);
   const [eventsNextCursor, setEventsNextCursor] = useState<string | null>(null);
@@ -211,6 +222,9 @@ export function useMissionControl(): MissionControlState {
   const activeUserIdRef = useRef<number | null>(null);
   const sessionGenerationRef = useRef(0);
   const c2UnavailableRef = useRef(false);
+  const monitoringUnavailableRef = useRef(false);
+  const monitoringLoadedOnceRef = useRef(false);
+  const monitoringControllerRef = useRef<AbortController | null>(null);
   const hasLoadedMoreRef = useRef(false);
   const automationLoadedOnceRef = useRef(false);
   const lastStatusVersionRef = useRef<number | null>(null);
@@ -219,7 +233,18 @@ export function useMissionControl(): MissionControlState {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      monitoringControllerRef.current?.abort();
+      monitoringControllerRef.current = null;
     };
+  }, []);
+
+  const clearMonitoringData = useCallback((nextPhase: AutomationPhase) => {
+    monitoringControllerRef.current?.abort();
+    monitoringControllerRef.current = null;
+    monitoringLoadedOnceRef.current = false;
+    setMonitoringStatus(null);
+    setMonitoringError(null);
+    setMonitoringPhase(nextPhase);
   }, []);
 
   const clearAutomationData = useCallback((nextPhase: AutomationPhase) => {
@@ -248,6 +273,7 @@ export function useMissionControl(): MissionControlState {
       sessionGenerationRef.current += 1;
       activeUserIdRef.current = null;
       c2UnavailableRef.current = false;
+      monitoringUnavailableRef.current = false;
       setPortfolio(null);
       setPortfolioVerifiedAt(null);
       setPortfolioError(null);
@@ -255,19 +281,22 @@ export function useMissionControl(): MissionControlState {
       setAccountSwitchedNotice(null);
       setSessionState(nextSession);
       clearAutomationData("idle");
+      clearMonitoringData("idle");
     },
-    [clearAutomationData],
+    [clearAutomationData, clearMonitoringData],
   );
 
-  // Immediately clear all private account + automation data when session expires globally
+  // Immediately clear all private account + automation + monitoring data when session expires or logs out across tabs
   useEffect(() => {
     const onSessionExpired = () => {
       if (!mountedRef.current) return;
       clearPrivateAccountData(hadAuthSessionRef.current ? "expired" : "unauthenticated");
     };
     window.addEventListener("asteria-session-expired", onSessionExpired);
+    const unsubscribeBroadcast = subscribeSessionEnded(onSessionExpired);
     return () => {
       window.removeEventListener("asteria-session-expired", onSessionExpired);
+      unsubscribeBroadcast();
     };
   }, [clearPrivateAccountData]);
 
@@ -347,7 +376,9 @@ export function useMissionControl(): MissionControlState {
             accountSwitched = true;
             sessionGenerationRef.current += 1;
             c2UnavailableRef.current = false;
+            monitoringUnavailableRef.current = false;
             clearAutomationData("loading");
+            clearMonitoringData("loading");
             setPortfolio(null);
             setAccountSwitchedNotice(
               "Sesi akun berubah — data akun sebelumnya dibersihkan dan diganti dengan sesi aktif.",
@@ -378,23 +409,94 @@ export function useMissionControl(): MissionControlState {
           }
         }
 
-        // 5. G2/G3 Automation contract endpoints (strictly session-gated, auto-latched on 404/501)
+        // 5. G2/G3 Automation + M8 Monitoring contract endpoints (strictly session-gated)
         if (!authenticatedUserReady) return;
-        if (c2UnavailableRef.current && !forceC2Probe && !accountSwitched) return;
-
         const generation = sessionGenerationRef.current;
-        if (!automationLoadedOnceRef.current) {
+
+        const shouldFetchC2 = !(c2UnavailableRef.current && !forceC2Probe && !accountSwitched);
+        const shouldFetchMonitoring = !(
+          monitoringUnavailableRef.current &&
+          !forceC2Probe &&
+          !accountSwitched
+        );
+        if (!shouldFetchC2 && !shouldFetchMonitoring) return;
+
+        if (shouldFetchC2 && !automationLoadedOnceRef.current) {
           automationLoadedOnceRef.current = true;
           setAutomationPhase("loading");
           setEventsPhase("loading");
         }
 
-        const [autoStatusRes, autoEventsRes] = await Promise.allSettled([
-          apiAutomationStatus(),
-          apiAutomationEvents({ limit: AUTOMATION_EVENTS_PAGE_LIMIT }),
+        let monitoringSignal: AbortSignal | undefined;
+        if (shouldFetchMonitoring) {
+          monitoringControllerRef.current?.abort();
+          const controller = new AbortController();
+          monitoringControllerRef.current = controller;
+          monitoringSignal = controller.signal;
+          if (!monitoringLoadedOnceRef.current) {
+            monitoringLoadedOnceRef.current = true;
+            setMonitoringPhase("loading");
+          }
+        }
+
+        const monitoringPromise = shouldFetchMonitoring
+          ? apiMonitoringStatus({ signal: monitoringSignal })
+          : null;
+
+        const [autoStatusRes, autoEventsRes, monitoringRes] = await Promise.allSettled([
+          shouldFetchC2 ? apiAutomationStatus() : Promise.resolve(null),
+          shouldFetchC2
+            ? apiAutomationEvents({ limit: AUTOMATION_EVENTS_PAGE_LIMIT })
+            : Promise.resolve(null),
+          monitoringPromise ?? Promise.resolve(null),
         ]);
 
         if (!mountedRef.current || generation !== sessionGenerationRef.current) return;
+
+        const monitoringErrCode =
+          monitoringRes.status === "rejected" ? apiErrorStatus(monitoringRes.reason) : undefined;
+        if (monitoringErrCode === 401) {
+          clearPrivateAccountData("expired");
+          return;
+        }
+
+        // Handle GET /api/v1/monitoring/status independently from C2 automation
+        if (shouldFetchMonitoring) {
+          if (monitoringRes.status === "fulfilled" && monitoringRes.value !== null) {
+            if (isMonitoringStatusResponse(monitoringRes.value)) {
+              monitoringUnavailableRef.current = false;
+              setMonitoringStatus(monitoringRes.value);
+              setMonitoringError(null);
+              setMonitoringPhase("ready");
+            } else {
+              // Ignore unexpected empty/non-M8 payloads safely without breaking Mission Control
+              monitoringUnavailableRef.current = true;
+              setMonitoringStatus(null);
+              setMonitoringError(null);
+              setMonitoringPhase("unavailable");
+            }
+          } else if (monitoringRes.status === "rejected") {
+            if (isAbortOrTimeout(monitoringRes.reason) && monitoringSignal?.aborted) {
+              // Aborted due to newer request or session switch; ignore quietly unless timed out
+              if (monitoringRes.reason instanceof Error && monitoringRes.reason.name === "TimeoutError") {
+                setMonitoringStatus(null);
+                setMonitoringError(describeProbeError(monitoringRes.reason, "/api/v1/monitoring/status"));
+                setMonitoringPhase("error");
+              }
+            } else if (isUnsupportedC2Status(monitoringErrCode)) {
+              monitoringUnavailableRef.current = true;
+              setMonitoringStatus(null);
+              setMonitoringError(null);
+              setMonitoringPhase("unavailable");
+            } else {
+              setMonitoringStatus(null);
+              setMonitoringError(describeProbeError(monitoringRes.reason, "/api/v1/monitoring/status"));
+              setMonitoringPhase("error");
+            }
+          }
+        }
+
+        if (!shouldFetchC2) return;
 
         const statusErrCode =
           autoStatusRes.status === "rejected" ? apiErrorStatus(autoStatusRes.reason) : undefined;
@@ -407,7 +509,7 @@ export function useMissionControl(): MissionControlState {
         }
 
         // Handle GET /api/v1/automation/status
-        if (autoStatusRes.status === "fulfilled") {
+        if (autoStatusRes.status === "fulfilled" && autoStatusRes.value !== null) {
           c2UnavailableRef.current = false;
           const nextStatus = autoStatusRes.value;
           if (lastStatusVersionRef.current !== null && lastStatusVersionRef.current !== nextStatus.version) {
@@ -425,14 +527,14 @@ export function useMissionControl(): MissionControlState {
           c2UnavailableRef.current = true;
           clearAutomationData("unavailable");
           return;
-        } else {
+        } else if (autoStatusRes.status === "rejected") {
           setAutomationStatus(null);
           setAutomationError(describeProbeError(autoStatusRes.reason, "/api/v1/automation/status"));
           setAutomationPhase("error");
         }
 
         // Handle GET /api/v1/automation/events
-        if (autoEventsRes.status === "fulfilled") {
+        if (autoEventsRes.status === "fulfilled" && autoEventsRes.value !== null) {
           const incoming = Array.isArray(autoEventsRes.value.items) ? autoEventsRes.value.items : [];
           if (hasLoadedMoreRef.current && !accountSwitched) {
             setEvents((prev) => mergeAutomationEvents(prev, incoming));
@@ -447,7 +549,7 @@ export function useMissionControl(): MissionControlState {
           setEventsNextCursor(null);
           setEventsError(null);
           setEventsPhase("unavailable");
-        } else {
+        } else if (autoEventsRes.status === "rejected") {
           setEventsError(describeProbeError(autoEventsRes.reason, "/api/v1/automation/events"));
           setEventsPhase("error");
         }
@@ -458,7 +560,7 @@ export function useMissionControl(): MissionControlState {
         }
       }
     },
-    [clearAutomationData, clearPrivateAccountData],
+    [clearAutomationData, clearMonitoringData, clearPrivateAccountData],
   );
 
   const refreshPeriodic = useCallback(() => runRefresh(false), [runRefresh]);
@@ -467,6 +569,16 @@ export function useMissionControl(): MissionControlState {
   const submitCommand = useCallback(
     async (cmd: PendingAutomationAction): Promise<boolean> => {
       if (actionInFlightRef.current || sessionState !== "authenticated") return false;
+      if (!isOnline) {
+        setActionFeedback({
+          tone: "error",
+          title: "KONEKSI OFFLINE — AKSI DIBLOKIR",
+          detail:
+            "Perintah kontrol bot tidak dapat dikirim atau diantrekan saat perangkat offline. Pulihkan koneksi lalu periksa ulang status.",
+          requestId: cmd.requestId,
+        });
+        return false;
+      }
       actionInFlightRef.current = true;
       setActionBusy(true);
       setActiveAction(cmd.action);
@@ -577,7 +689,7 @@ export function useMissionControl(): MissionControlState {
         }
       }
     },
-    [clearPrivateAccountData, sessionState],
+    [clearPrivateAccountData, isOnline, sessionState],
   );
 
   const executeAction = useCallback(
@@ -591,6 +703,15 @@ export function useMissionControl(): MissionControlState {
         automationPhase !== "ready" ||
         !automationStatus
       ) {
+        return false;
+      }
+      if (!isOnline) {
+        setActionFeedback({
+          tone: "error",
+          title: "KONEKSI OFFLINE — AKSI DIBLOKIR",
+          detail:
+            "Perintah kontrol bot tidak dapat dikirim atau diantrekan saat perangkat offline. Pulihkan koneksi lalu periksa ulang status.",
+        });
         return false;
       }
       if (!automationStatus.allowed_actions.includes(action)) {
@@ -609,7 +730,7 @@ export function useMissionControl(): MissionControlState {
       };
       return submitCommand(cmd);
     },
-    [automationPhase, automationStatus, forbiddenActions, sessionState, submitCommand],
+    [automationPhase, automationStatus, forbiddenActions, isOnline, sessionState, submitCommand],
   );
 
   const retryPendingAction = useCallback(async (): Promise<boolean> => {
@@ -657,17 +778,21 @@ export function useMissionControl(): MissionControlState {
 
   const wsConnected = useMarketStream(handleStreamSnapshot);
 
-  // Trigger a fresh check when browser connectivity transitions back online
+  // Trigger a fresh check when browser connectivity transitions back online or returns from BFCache
   useEffect(() => {
     const onOnline = () => {
       if (typeof document !== "undefined" && document.hidden) return;
       void refreshPeriodic();
     };
     window.addEventListener("online", onOnline);
+    const unsubscribeBFCache = subscribeBFCacheRestore(() => {
+      void refreshNow();
+    });
     return () => {
       window.removeEventListener("online", onOnline);
+      unsubscribeBFCache();
     };
-  }, [refreshPeriodic]);
+  }, [refreshNow, refreshPeriodic]);
 
   const freshness = useMemo(
     () => evaluateMarketFreshness(markets, nowMs, marketsPhase),
@@ -731,6 +856,9 @@ export function useMissionControl(): MissionControlState {
     automationPhase,
     automationStatus,
     automationError,
+    monitoringPhase,
+    monitoringStatus,
+    monitoringError,
     heartbeat,
     eventsPhase,
     events,
