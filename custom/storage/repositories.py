@@ -14,6 +14,7 @@ Batas risiko server (tidak boleh diubah oleh user melalui API):
 from custom.storage.repos.ai_memory import AIMemoryRepository
 from custom.storage.repos.alerts import WatchlistAlertRepository
 from custom.storage.repos.arena import ArenaRepository
+from custom.storage.repos.backtests import BacktestJobRepository
 from custom.storage.repos.automation import (
     AutomationConflictError,
     AutomationForbiddenError,
@@ -41,6 +42,7 @@ __all__ = [
     "MonitoringRepository",
     "AIMemoryRepository",
     "ArenaRepository",
+    "BacktestJobRepository",
     "AutomationRepository",
     "AutomationConflictError",
     "AutomationForbiddenError",

@@ -460,3 +460,96 @@ async def test_m9_snapshot_retention_and_compaction(m9_factory):
         await session.commit()
 
     assert all(value == 0 for value in second_stats.values())
+
+
+@pytest.mark.asyncio
+async def test_backtest_job_persists_and_reconciles_interrupted_on_restart(m9_factory):
+    from custom.storage.repos.backtests import BacktestJobRepository
+
+    factory, user_id, _account_id = m9_factory
+    t0 = BASE_UTC
+
+    async with factory() as session:
+        repo = BacktestJobRepository(session)
+        await repo.create_job(
+            job_id="job_done_1",
+            user_id=user_id,
+            symbol="BTC",
+            strategy_profile="regime_filtered",
+            days=7,
+            now_utc=t0 - timedelta(minutes=30),
+        )
+        await repo.mark_completed("job_done_1", {"symbol": "BTC"}, now_utc=t0 - timedelta(minutes=29))
+        await repo.create_job(
+            job_id="job_done_2",
+            user_id=user_id,
+            symbol="ETH",
+            strategy_profile="regime_filtered",
+            days=14,
+            now_utc=t0 - timedelta(minutes=20),
+        )
+        await repo.mark_completed("job_done_2", {"symbol": "ETH"}, now_utc=t0 - timedelta(minutes=19))
+        await repo.create_job(
+            job_id="job_orphan_q",
+            user_id=user_id,
+            symbol="SOL",
+            strategy_profile="baseline_legacy",
+            days=7,
+            now_utc=t0 - timedelta(minutes=5),
+        )
+        await repo.create_job(
+            job_id="job_orphan_r",
+            user_id=user_id,
+            symbol="BTC",
+            strategy_profile="structural_trend_v2",
+            days=30,
+            now_utc=t0 - timedelta(minutes=2),
+        )
+        await repo.mark_running("job_orphan_r")
+        await session.commit()
+
+    async with factory() as session:
+        repo = BacktestJobRepository(session)
+        reconciled = await repo.reconcile_interrupted(now_utc=t0, stale_minutes=0)
+        assert reconciled == 2
+        await session.commit()
+
+        done_1 = await repo.get_job("job_done_1")
+        orphan_q = await repo.get_job("job_orphan_q")
+        orphan_r = await repo.get_job("job_orphan_r")
+        assert done_1 is not None and done_1.status == "completed"
+        assert orphan_q is not None and orphan_q.status == "failed" and orphan_q.error
+        assert orphan_r is not None and orphan_r.status == "failed" and orphan_r.error
+
+        pruned = await repo.prune_user_history(user_id, keep=2)
+        await session.commit()
+        assert pruned == 2
+        remaining = await repo.list_for_user(user_id, limit=10)
+        assert [j.job_id for j in remaining] == ["job_orphan_r", "job_orphan_q"]
+
+
+def test_backup_db_online_backup_verify_and_rotation(tmp_path):
+    import sqlite3
+    import stat
+    from custom.scripts.backup_db import main as backup_main
+
+    src = tmp_path / "asteria_test.db"
+    out_dir = tmp_path / "backups"
+    con = sqlite3.connect(src)
+    con.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, val TEXT)")
+    con.execute("INSERT INTO items (val) VALUES ('paper_only')")
+    con.commit()
+    con.close()
+
+    for _ in range(3):
+        rc = backup_main(["--db-path", str(src), "--out-dir", str(out_dir), "--keep", "2"])
+        assert rc == 0
+
+    backups = sorted(out_dir.glob("asteria_test-*.db"))
+    assert len(backups) == 2
+    assert stat.S_IMODE(backups[-1].stat().st_mode) == 0o600
+    assert backup_main(["--verify-only", str(backups[-1])]) == 0
+
+    corrupt = out_dir / "corrupt.db"
+    corrupt.write_bytes(b"not a sqlite database")
+    assert backup_main(["--verify-only", str(corrupt)]) == 1

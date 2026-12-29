@@ -789,11 +789,35 @@ class TelegramLink(Base):
     delivery_failed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 
+class BacktestJob(Base):
+    __tablename__ = "backtest_jobs"
+
+    job_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    symbol: Mapped[str] = mapped_column(String(16), nullable=False)
+    strategy_profile: Mapped[str] = mapped_column(String(64), nullable=False)
+    days: Mapped[int] = mapped_column(Integer, nullable=False, default=7)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="queued")
+    result_json: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    completed_at_utc: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index("ix_backtest_jobs_user_created", "user_id", "created_at_utc"),
+    )
+
+
 __all__ = [
     "Base",
     "User",
     "TelegramPoller",
     "TelegramLink",
+    "BacktestJob",
     "RefreshSession",
     "UserLLMCredential",
     "PaperAccount",

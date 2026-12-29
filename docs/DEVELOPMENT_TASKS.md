@@ -49,7 +49,8 @@ Status yang digunakan adalah Planned (antrean), In Progress (sedang dikerjakan),
 | M9-4 | Codex & Gemini | Lulus lokal | Suite `custom/tests/test_m9_operations_recovery.py` (pemulihan outage/stale snapshot, restart idempoten, backoff/circuit breaker, probe/summary/Markdown soak) + [runbook M9](OPERATIONS_M9.md). |
 | M9-5 | Codex & Gemini | Lulus lokal | Temuan soak awal (~450 KiB/menit ≈ ~650–680 MiB/hari) diperbaiki lewat `SnapshotRepository.prune_snapshots()` + kompaksi `raw_json` historis di `MarketIngestor` (menjaga baris terbaru per kunci tetap utuh, kompatibel SQLite & PostgreSQL) + `test_m9_snapshot_retention_and_compaction`. |
 | M9-6 | Codex & Gemini | Lulus lokal | Hardening operasi 24/7: refresh laporan atomik & `--summarize-only` + laju pertumbuhan DB/jam + evaluasi kriteria & `SIGTERM` flush di `soak_monitor.py`, rotasi log `json-file` + `restart: unless-stopped` + `stop_grace_period: 30s` + env `SNAPSHOT_*` di `docker-compose*.yml`, serta validasi konsistensi Telegram di `preflight_deploy.py` (tanpa membocorkan token). |
-| M9-SOAK-24H | Pemilik / Lokal | Menunggu dijalankan | Jalankan `local --supervise` + `soak_monitor --duration-seconds 86400` di mesin lokal selama 24 jam penuh; lampirkan `soak_report.md` (tanpa secret/identitas) sebelum memilih VPS. |
+| M9-7 | Codex & Gemini | Lulus lokal | Persistensi pekerjaan backtest (migrasi `fb08`, `BacktestJobRepository`, `GET /api/v1/backtests`, rekonsiliasi restart, UI **Riwayat Simulasi Tersimpan** di `BacktestRunner`), `prune_snapshots()` di `serverless.py`, dan CLI backup online terverifikasi `custom/scripts/backup_db.py`. |
+| M9-SOAK-24H | Pemilik / Lokal | Sedang berjalan | Unit `asteria-m9-soak-stack.service` & `asteria-m9-soak-monitor.service` aktif di lokal selama 24 jam penuh; lampirkan `runtime/soak_report.md` (tanpa secret/identitas) saat durasi selesai. |
 
 ## M8 · Pemantauan seluler dan Telegram
 
