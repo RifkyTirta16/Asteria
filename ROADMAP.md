@@ -17,7 +17,7 @@ Nomor di tabel pertama mengikuti [roadmap lama yang diarsipkan di Git](https://g
 | 4–5C | Eksperimen | [Riset ranging](custom/research/fase5c_ranging_research.py), [snapshot](custom/data/snapshot_store.py) dan [laporan walk-forward](custom/reports/walk_forward_ranging_180d_report.md) tersedia. |
 | 6 | Tersedia | [Penyimpanan per pengguna dan migrasi](custom/storage). Lihat C2 dan C3 untuk uji klaim serta idempotensi. |
 | 7–8 | Tersedia | [FastAPI](custom/api/routers), [web](web/app), [tes browser](web/tests), dan pekerjaan backtest persisten (`fb08`) yang direkonsiliasi saat restart. |
-| 9 | Sebagian | [CI](.github/workflows/ci.yml), [panduan deployment](DEPLOY.md), retensi snapshot, backup SQLite terverifikasi, dan supervisor M9 tersedia. Uji soak riil 24 jam (`M9-SOAK-24H`) sedang berjalan. |
+| 9 | Tersedia | [CI](.github/workflows/ci.yml), [panduan deployment](DEPLOY.md), retensi snapshot, backup SQLite terverifikasi, supervisor M9, dan bukti soak riil 24 jam tanpa pengawasan (`1.441/1.441` healthy, `100.00%`, `0` crash) di [laporan soak 24 jam](custom/reports/m9_soak_24h_report.md). |
 
 [Laporan strategi v2](custom/reports/strategy_research_v2_180d_report.md) mencatat **0 dari 4 profil** lolos keenam kriteria pada data di luar periode pengembangan. Simpan hasil tersebut sebagai pembanding saat menguji strategi baru.
 
@@ -37,7 +37,7 @@ Status implementasi mengikuti daftar tugas. Hasil eksperimen dinilai terpisah da
 | M6.5 · Selesai | [Operasi paper](docs/OPERATIONS_M65.md) | PR #4 (`eac770d`) & PR #5 (`69ee0b4`) di `main`. Backend lulus 235 tes offline & 4 tes publik; UI Mission Control, FIX-10 & FIX-11 lulus `28/28` Playwright + integrasi live `fb06` mode `observe` + isolasi 2 akun. |
 | M7 · Selesai | [Replay interaktif](docs/INTERACTIVE_REPLAY.md) | Branch `tirta/interactive-replay-m7`: `custom/engine/replay.py`, `GET /api/v1/arena/runs/{run_id}/replay`, `InteractiveReplayPanel` di `/arena` (jeda, langkah `-1/+1`, `OOS`, kecepatan `0.5×–8×`, scrubber, anti-lookahead server & verifikasi `replay_state_hash`). |
 | M8 · Selesai | [Pemantauan seluler dan Telegram](docs/M8_MONITORING.md) | PR #7 (`2ea5985`), Vercel Daemons (`435cbb9`, `706e28c`) & sinkronisasi kolom `fb04`/`fb06` Neon Postgres (`be441f7`). Migrasi `fb07`, `MobileMonitoringCard`, `/settings#telegram`, PWA strict allowlist SW + `/offline.html`, suite Playwright M8 aktif di CI, dan alur `/start` + `/status` terverifikasi live di `https://asteria-psi-nine.vercel.app`. |
-| M9 · Berjalan | [Operasi 24 jam](docs/OPERATIONS_M9.md) | `M9-1`..`M9-8` selesai & ter-merge (graceful `SIGTERM`, supervisor backoff, `soak_monitor` live report atomik, retensi snapshot `M9-5`, hardening Compose/preflight `M9-6`, persistensi backtest `fb08` + pruning serverless + backup SQLite `M9-7`, serta kit VPS `deploy/` `M9-8`). Hanya uji soak riil 24 jam (`M9-SOAK-24H`) yang sedang berjalan. |
+| M9 · Selesai | [Operasi 24 jam](docs/OPERATIONS_M9.md) | `M9-1`..`M9-9` selesai (termasuk `observe_soak.py` + `vercel_daemon.py` terisolasi secret) dan **`M9-SOAK-24H` lulus**: `1.441/1.441` sampel `healthy` (`100.00%`), `0` crash/restart, `23.52 MiB`/24 jam, `quick_check: ok`, backup `BACKUP_OK` ([laporan soak 24 jam](custom/reports/m9_soak_24h_report.md)). |
 | M10 · Eksperimen | [Model lokal atau pelatihan](docs/M10_FOUNDATION.md) | Fondasi prasyarat `M10-1` selesai (`m10_dataset.py` hash SHA-256 + split non-overlap + `m10_benchmark.py` tolok ukur deterministik, `$0`, `NO_AUTO_PROMOTION=True`). Pelatihan model menunggu persetujuan anggaran pemilik. |
 
 ## Cara memperbarui

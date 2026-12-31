@@ -18,4 +18,4 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY custom/ ./custom/
 COPY alembic.ini ./
 
-CMD ["python", "-m", "custom.workers.telegram_monitor"]
+CMD ["python", "-m", "custom.workers.vercel_daemon"]

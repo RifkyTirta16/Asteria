@@ -16,6 +16,7 @@ from custom.storage.models import (
     AutomationDecision,
     AutomationEvent,
     AutomationState,
+    User,
 )
 from custom.storage.repos.ai_memory import redact_memory_text, sanitize_decision_factors
 from custom.storage.repos.base import RepositoryBase, _token_hex, _utc_now
@@ -206,6 +207,22 @@ class AutomationRepository(RepositoryBase):
             )
         )
         return res.scalar_one_or_none()
+
+    async def observation_start(self, request_id: str) -> Optional[AutomationCommand]:
+        """A request ID is unique per account. Refuse ambiguous cross-account matches."""
+        commands = list(await self.session.scalars(
+            select(AutomationCommand)
+            .join(User, User.id == AutomationCommand.user_id)
+            .where(
+                AutomationCommand.request_id == request_id,
+                AutomationCommand.action == "start",
+                AutomationCommand.resulting_state == "running",
+                User.status == "active",
+            ).limit(2)
+        ))
+        if len(commands) != 1 or commands[0].response_json.get("mode") != "observe":
+            return None
+        return commands[0]
 
     async def list_active_states(self) -> list[AutomationState]:
         res = await self.session.execute(

@@ -32,6 +32,9 @@ Tujuan M9 adalah membuktikan stabilitas Asteria (API, ingestor, automation runne
    - Status dan hasil pekerjaan `POST /api/v1/backtests` kini bertahan di tabel `backtest_jobs` (SQLite & PostgreSQL), tersedia melalui `GET /api/v1/backtests`, dan pekerjaan yang terputus saat restart direkonsiliasi otomatis menjadi `failed`.
    - `ensure_serverless_live_snapshots` memanggil `prune_snapshots()` agar database Neon Free tidak membengkak.
    - `python -m custom.scripts.backup_db --db-path data/asteria_storage.db --out-dir data/backups --keep 14` membuat backup online (`0o600`), memvalidasi `PRAGMA quick_check`, dan merotasi salinan lama.
+8. **Runner observasi terautentikasi 24 jam opsional (`M9-9`)** — [observe_soak.py](../custom/workers/observe_soak.py) & [vercel_daemon.py](../custom/workers/vercel_daemon.py)
+   - Dijalankan hanya bila `ASTERIA_M9_OBSERVE_REQUEST` cocok dengan satu perintah `start` mode `observe` aktif (`m9-<32-hex>`).
+   - Terisolasi dari token bot Telegram, kunci BYOK, dan JWT secret; otomatis mem-pause tepat di batas 24 jam, tanpa order simulasi atau panggilan AI berbayar.
 
 ## 2. Menjalankan Uji Soak 24 Jam Lokal
 
@@ -87,3 +90,13 @@ Untuk uji cepat (*smoke test*) 1 menit:
 | **VPS 2 vCPU / 2–4 GiB (Docker Compose)** | ~$5–12/bln flat | Biaya tetap, semua worker + PostgreSQL + Redis + Telegram dalam 1 mesin | Perlu backup & pembaruan OS mandiri |
 
 *Angka biaya adalah estimasi umum per Desember 2026 — periksa harga terbaru penyedia sebelum berlangganan.*
+
+## 6. Hasil Verifikasi `M9-SOAK-24H`
+
+Uji soak lokal 24 jam penuh (`2026-12-29T19:52:42Z` → `2026-12-30T19:52:42Z`, SQLite `fb08`) **LULUS semua kriteria**:
+
+- **Total sampel**: `1.441` (`1.441` `healthy`, `0` `degraded`, `0` `outage`, ketersediaan **`100.00%`**)
+- **Latensi maksimum API**: `69.84 ms` · **umur snapshot maksimum**: `34.69 dtk` · **crash / restart supervisor**: `0 / 0`
+- **Pertumbuhan DB**: `736.0 KiB → 24.24 MiB` (`+23.52 MiB`, `1003.7 KiB/jam`, turun ~96,5% setelah retensi `M9-5`)
+- **Integritas**: `PRAGMA quick_check: ok`, backup online `BACKUP_OK`, `Paper-Only & Hard-Lock Live` terverifikasi `100%`
+- Laporan terarsip: [m9_soak_24h_report.md](../custom/reports/m9_soak_24h_report.md)

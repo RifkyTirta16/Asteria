@@ -67,11 +67,16 @@ def closed_snapshot(row, symbol, now):
     )
 
 
-async def run_account(session, user_id, account_id, now, *, transport=None):
+async def run_account(session, user_id, account_id, now, *, transport=None, observe_version=None):
     repo = AutomationRepository(session)
     state = await repo.get_state(user_id, account_id)
     if state is None or state.state == "stopped":
         return CycleResult(status="skipped_stopped")
+    if observe_version is not None and (
+        state.version != observe_version or state.mode != "observe" or state.ai_enabled
+        or state.state != "running" or state.emergency_stop_ack_required
+    ):
+        return CycleResult(status="skipped_policy")
     if state.state != "running":
         await repo.pulse(state, now, state.reason)
         await session.commit()
@@ -100,9 +105,11 @@ async def run_account(session, user_id, account_id, now, *, transport=None):
         return CycleResult(status="already_claimed")
     if state.reason != "running":
         await repo.pulse(state, now, "running")
-    options = await build_advisor(
-        session, state, close, snapshot.markets[state.symbol].timeframes["1h"].regime, transport=transport
-    )
+    options = {}
+    if observe_version is None:
+        options = await build_advisor(
+            session, state, close, snapshot.markets[state.symbol].timeframes["1h"].regime, transport=transport
+        )
     return await evaluate_account_closed_candle(
         session,
         user_id=user_id,
@@ -111,6 +118,7 @@ async def run_account(session, user_id, account_id, now, *, transport=None):
         now_utc=now,
         snapshot=snapshot,
         monitor_positions=False,
+        observe_version=observe_version,
         **options,
     )
 

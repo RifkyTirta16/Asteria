@@ -122,6 +122,51 @@ class MarketIngestor:
 
     # ---------------------------------------------------------------- collection
 
+    @staticmethod
+    async def _store_markets(repo, snapshot, *, source: str) -> None:
+        for sym, market in (snapshot.markets or {}).items():
+            await repo.add_market_snapshot(
+                symbol=sym,
+                source=source,
+                recorded_at_utc=snapshot.collected_at_utc,
+                mark_price=market.mark_price,
+                funding_rate_hourly=market.funding_rate_hourly,
+                open_interest_usd=market.open_interest_usd,
+                volume_24h_usd=market.volume_24h_usd,
+                spread_bps=market.orderbook.spread_bps,
+                imbalance_ratio=market.orderbook.imbalance_ratio,
+                regime_1h=(market.timeframes.get("1h").regime if market.timeframes.get("1h") else None),
+                raw_json=market.model_dump(mode="json"),
+            )
+            await repo.add_orderbook_l2(
+                symbol=sym,
+                best_bid=market.orderbook.best_bid,
+                best_ask=market.orderbook.best_ask,
+                spread_bps=market.orderbook.spread_bps,
+                imbalance_ratio=market.orderbook.imbalance_ratio,
+                bid_depth_usd=market.orderbook.bid_notional_top_n,
+                ask_depth_usd=market.orderbook.ask_notional_top_n,
+                raw_json=market.orderbook.model_dump(mode="json"),
+            )
+
+    async def collect_observation(self, factory) -> None:
+        """Shared quotes only. No alerts, account scans, position exits or paid data."""
+        snapshot = await asyncio.to_thread(
+            collect_market_whale_snapshot,
+            symbols=list(self.symbols),
+            whale_watchlist=[],
+            include_etherscan=False,
+        )
+        if not snapshot.markets:
+            raise ValueError("No live markets")
+        async with factory.begin() as session:
+            repo = SnapshotRepository(session)
+            await self._store_markets(repo, snapshot, source="m9_observe")
+            for symbol in snapshot.markets:
+                await repo.compact_observation(symbol, snapshot.collected_at_utc)
+        self.last_tick_utc = snapshot.collected_at_utc
+        self.collection_count += 1
+
     async def _collect_once(self) -> None:
         """Ambil satu snapshot pasar + whale, tulis DB, publish ke Redis."""
         assert self._session_factory is not None
@@ -146,30 +191,7 @@ class MarketIngestor:
         # Persist to shared market plane.
         async with self._session_factory() as session:
             repo = SnapshotRepository(session)
-            for sym, market in (snapshot.markets or {}).items():
-                await repo.add_market_snapshot(
-                    symbol=sym,
-                    source="ingestor_rest",
-                    recorded_at_utc=snapshot.collected_at_utc,
-                    mark_price=market.mark_price,
-                    funding_rate_hourly=market.funding_rate_hourly,
-                    open_interest_usd=market.open_interest_usd,
-                    volume_24h_usd=market.volume_24h_usd,
-                    spread_bps=market.orderbook.spread_bps,
-                    imbalance_ratio=market.orderbook.imbalance_ratio,
-                    regime_1h=(market.timeframes.get("1h").regime if market.timeframes.get("1h") else None),
-                    raw_json=market.model_dump(mode="json"),
-                )
-                await repo.add_orderbook_l2(
-                    symbol=sym,
-                    best_bid=market.orderbook.best_bid,
-                    best_ask=market.orderbook.best_ask,
-                    spread_bps=market.orderbook.spread_bps,
-                    imbalance_ratio=market.orderbook.imbalance_ratio,
-                    bid_depth_usd=market.orderbook.bid_notional_top_n,
-                    ask_depth_usd=market.orderbook.ask_notional_top_n,
-                    raw_json=market.orderbook.model_dump(mode="json"),
-                )
+            await self._store_markets(repo, snapshot, source="ingestor_rest")
             for whale in (snapshot.whales or []):
                 await repo.add_whale_position(
                     address=whale.wallet,
