@@ -1,0 +1,60 @@
+{
+  "best_oos_profile": "structural_trend_v2",
+  "best_oos_return_pct": -0.3223,
+  "budget_approved_usd": 0.0,
+  "dataset_complete": true,
+  "dataset_hash": "db5d1102dc11f2a3012fa2cec5768084923af25a4a62e373dff0ba6da33f95f2",
+  "dataset_id": "m10ds-db5d1102dc11",
+  "no_auto_promotion": true,
+  "paper_only": true,
+  "profiles": [
+    {
+      "oos_buy_and_hold_pct": -13.831,
+      "oos_max_drawdown_pct": 20.5242,
+      "oos_profit_factor": 0.5638,
+      "oos_return_pct": -20.0978,
+      "oos_trades": 52,
+      "oos_win_rate_pct": 25.0,
+      "overall_return_pct": -28.0025,
+      "profile": "baseline_legacy"
+    },
+    {
+      "oos_buy_and_hold_pct": -13.831,
+      "oos_max_drawdown_pct": 12.3515,
+      "oos_profit_factor": 0.5774,
+      "oos_return_pct": -7.9656,
+      "oos_trades": 22,
+      "oos_win_rate_pct": 22.73,
+      "overall_return_pct": -13.9943,
+      "profile": "regime_filtered"
+    },
+    {
+      "oos_buy_and_hold_pct": -13.831,
+      "oos_max_drawdown_pct": 9.3057,
+      "oos_profit_factor": 0.4999,
+      "oos_return_pct": -8.6367,
+      "oos_trades": 20,
+      "oos_win_rate_pct": 25.0,
+      "overall_return_pct": -14.5681,
+      "profile": "range_mean_reversion"
+    },
+    {
+      "oos_buy_and_hold_pct": -13.831,
+      "oos_max_drawdown_pct": 4.5928,
+      "oos_profit_factor": 0.851,
+      "oos_return_pct": -0.3223,
+      "oos_trades": 4,
+      "oos_win_rate_pct": 50.0,
+      "overall_return_pct": -2.6926,
+      "profile": "structural_trend_v2"
+    }
+  ],
+  "schema_version": "m10_baseline_v1",
+  "symbols": [
+    "BTC",
+    "ETH",
+    "SOL"
+  ],
+  "train_ratio": 0.6,
+  "worker_activation_allowed": false
+}

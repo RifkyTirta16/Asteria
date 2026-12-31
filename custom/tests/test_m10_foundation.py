@@ -11,13 +11,16 @@ from custom.data.hyperliquid import TIMEFRAME_INTERVAL_MS
 from custom.data.schemas import Candle, FundingHistoryPoint
 from custom.research.m10_benchmark import (
     DEFAULT_M10_BASELINE_PROFILES,
+    evaluate_candidate_vs_baseline,
     main as benchmark_main,
     render_baseline_markdown,
     run_deterministic_baseline,
 )
+from custom.research import m10_dataset
 from custom.research.m10_dataset import (
     build_versioned_dataset,
     load_and_verify_versioned_dataset,
+    main as dataset_main,
     save_versioned_dataset,
 )
 
@@ -130,3 +133,88 @@ def test_m10_deterministic_baseline_scorecard_and_cli(tmp_path):
     saved = json.loads(out_json.read_text(encoding="utf-8"))
     assert saved["dataset_hash"] == manifest["dataset_hash"]
     assert out_md.is_file()
+
+
+def test_m10_dataset_cli_and_candidate_gate(tmp_path, monkeypatch):
+    fake_ds = _make_synthetic_dataset(inject_gap=False)
+    monkeypatch.setattr(m10_dataset, "fetch_backtest_dataset", lambda **_kwargs: fake_ds)
+
+    ds_dir = tmp_path / "ds"
+    manifest_copy = tmp_path / "manifest.json"
+    rc = dataset_main(
+        [
+            "--symbols",
+            "BTC",
+            "--days",
+            "11",
+            "--out-dir",
+            str(ds_dir),
+            "--manifest-copy",
+            str(manifest_copy),
+            "--end-utc",
+            "2026-06-12T00:00:00Z",
+        ]
+    )
+    assert rc == 0
+    assert manifest_copy.is_file()
+    copied = json.loads(manifest_copy.read_text(encoding="utf-8"))
+    bundle_path = ds_dir / f"{copied['dataset_id']}.json"
+    manifest, loaded_ds = load_and_verify_versioned_dataset(bundle_path)
+    scorecard = run_deterministic_baseline(loaded_ds, manifest, train_ratio=0.6)
+    best_ret = float(scorecard["best_oos_return_pct"])
+
+    # Mismatched dataset hash fails
+    bad_hash = evaluate_candidate_vs_baseline(
+        {
+            "dataset_hash": "0" * 64,
+            "oos_return_pct": max(1.0, best_ret + 5.0),
+            "oos_trades": 30,
+            "oos_max_drawdown_pct": 8.0,
+        },
+        scorecard,
+    )
+    assert bad_hash["passed"] is False
+    assert "same_dataset_hash" in bad_hash["failed_checks"]
+
+    # Low sample size fails
+    low_sample = evaluate_candidate_vs_baseline(
+        {
+            "dataset_hash": manifest["dataset_hash"],
+            "oos_return_pct": max(1.0, best_ret + 5.0),
+            "oos_trades": 5,
+            "oos_max_drawdown_pct": 8.0,
+        },
+        scorecard,
+    )
+    assert low_sample["passed"] is False
+    assert "sufficient_sample" in low_sample["failed_checks"]
+
+    # Excessive drawdown fails
+    high_dd = evaluate_candidate_vs_baseline(
+        {
+            "dataset_hash": manifest["dataset_hash"],
+            "oos_return_pct": max(1.0, best_ret + 5.0),
+            "oos_trades": 30,
+            "oos_max_drawdown_pct": 25.0,
+        },
+        scorecard,
+    )
+    assert high_dd["passed"] is False
+    assert "drawdown_within_limit" in high_dd["failed_checks"]
+
+    # Strong candidate passes gate, yet auto-promotion remains hard-disabled
+    strong = evaluate_candidate_vs_baseline(
+        {
+            "dataset_hash": manifest["dataset_hash"],
+            "oos_return_pct": max(1.0, best_ret + 5.0),
+            "oos_trades": 30,
+            "oos_max_drawdown_pct": 8.0,
+        },
+        scorecard,
+    )
+    assert strong["passed"] is True
+    assert strong["failed_checks"] == []
+    assert strong["paper_only"] is True
+    assert strong["no_auto_promotion"] is True
+    assert strong["worker_activation_allowed"] is False
+    assert strong["requires_owner_review"] is True

@@ -5,12 +5,14 @@ Strictly paper-only and read-only research tooling. Zero live trading, zero auto
 
 from __future__ import annotations
 
+import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
 from typing import Any, Sequence
 
+from custom.data.historical import fetch_backtest_dataset
 from custom.data.hyperliquid import TIMEFRAME_INTERVAL_MS
 from custom.data.schemas import Candle, FundingHistoryPoint
 
@@ -230,6 +232,62 @@ def load_and_verify_versioned_dataset(
     return manifest, rebuilt
 
 
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--symbols", default="BTC,ETH,SOL", help="Daftar simbol dipisahkan koma")
+    parser.add_argument("--days", type=int, default=90, help="Rentang hari historis")
+    parser.add_argument("--timeframes", default="1h,4h", help="Daftar timeframe dipisahkan koma")
+    parser.add_argument("--train-ratio", type=float, default=0.6)
+    parser.add_argument("--val-ratio", type=float, default=0.2)
+    parser.add_argument(
+        "--end-utc",
+        default=None,
+        help="Batas akhir ISO-8601 UTC opsional (default: jam UTC penuh terbaru)",
+    )
+    parser.add_argument("--out-dir", type=Path, default=Path("runtime/m10_datasets"))
+    parser.add_argument("--manifest-copy", type=Path, default=None)
+    args = parser.parse_args(argv)
+
+    symbols = tuple(s.strip().upper() for s in args.symbols.split(",") if s.strip())
+    timeframes = tuple(tf.strip() for tf in args.timeframes.split(",") if tf.strip())
+    if args.end_utc:
+        parsed_end = datetime.fromisoformat(args.end_utc.strip().replace("Z", "+00:00"))
+        end_dt = (
+            parsed_end.replace(tzinfo=timezone.utc)
+            if parsed_end.tzinfo is None
+            else parsed_end.astimezone(timezone.utc)
+        )
+    else:
+        end_dt = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+
+    raw_dataset = fetch_backtest_dataset(
+        symbols=symbols,
+        days=args.days,
+        timeframes=timeframes,
+        end_time_utc=end_dt,
+    )
+    manifest, bundle = build_versioned_dataset(
+        raw_dataset,
+        symbols=symbols,
+        timeframes=timeframes,
+        train_ratio=args.train_ratio,
+        val_ratio=args.val_ratio,
+        created_at_utc=end_dt,
+    )
+    manifest_path, bundle_path = save_versioned_dataset(args.out_dir, manifest, bundle)
+    if args.manifest_copy is not None:
+        args.manifest_copy.parent.mkdir(parents=True, exist_ok=True)
+        args.manifest_copy.write_text(manifest_path.read_text(encoding="utf-8"), encoding="utf-8")
+
+    print(
+        f"M10_DATASET_OK: id={manifest['dataset_id']} "
+        f"hash={manifest['dataset_hash']} "
+        f"complete={manifest['complete']} "
+        f"bundle={bundle_path}"
+    )
+    return 0
+
+
 __all__ = [
     "DATASET_SCHEMA_VERSION",
     "M10_EXPERIMENT_ONLY",
@@ -238,5 +296,10 @@ __all__ = [
     "build_versioned_dataset",
     "compute_dataset_hash",
     "load_and_verify_versioned_dataset",
+    "main",
     "save_versioned_dataset",
 ]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -115,6 +115,46 @@ def render_baseline_markdown(scorecard: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def evaluate_candidate_vs_baseline(
+    candidate: dict[str, Any],
+    baseline_scorecard: dict[str, Any],
+    *,
+    min_oos_trades: int = 20,
+    max_oos_drawdown_cap_pct: float = 15.0,
+) -> dict[str, Any]:
+    """Evaluate a future M10 candidate strictly against the frozen deterministic baseline."""
+    cand_hash = str(candidate.get("dataset_hash") or "")
+    base_hash = str(baseline_scorecard.get("dataset_hash") or "")
+    cand_oos_ret = float(candidate.get("oos_return_pct", -1e9))
+    base_best_ret = float(baseline_scorecard.get("best_oos_return_pct", 0.0))
+    cand_trades = int(candidate.get("oos_trades") or 0)
+    cand_dd = float(candidate.get("oos_max_drawdown_pct", 1e9))
+
+    checks = {
+        "same_dataset_hash": bool(cand_hash) and cand_hash == base_hash,
+        "dataset_complete": bool(baseline_scorecard.get("dataset_complete")),
+        "sufficient_sample": cand_trades >= int(min_oos_trades),
+        "beats_best_deterministic_oos": cand_oos_ret > base_best_ret,
+        "positive_oos_return": cand_oos_ret > 0.0,
+        "drawdown_within_limit": cand_dd <= float(max_oos_drawdown_cap_pct),
+    }
+    failed_checks = [name for name, ok in checks.items() if not ok]
+    return {
+        "passed": len(failed_checks) == 0,
+        "checks": checks,
+        "failed_checks": failed_checks,
+        "dataset_id": baseline_scorecard.get("dataset_id"),
+        "dataset_hash": base_hash,
+        "baseline_best_oos_profile": baseline_scorecard.get("best_oos_profile"),
+        "baseline_best_oos_return_pct": base_best_ret,
+        "candidate_oos_return_pct": cand_oos_ret,
+        "paper_only": PAPER_ONLY,
+        "no_auto_promotion": NO_AUTO_PROMOTION,
+        "worker_activation_allowed": False,
+        "requires_owner_review": True,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", type=Path, required=True, help="Path ke bundle JSON M10")
@@ -137,6 +177,18 @@ def main(argv: list[str] | None = None) -> int:
         f"best_oos={scorecard['best_oos_profile']} ({scorecard['best_oos_return_pct']}%)"
     )
     return 0
+
+
+__all__ = [
+    "DEFAULT_M10_BASELINE_PROFILES",
+    "M10_BASELINE_SCHEMA_VERSION",
+    "NO_AUTO_PROMOTION",
+    "PAPER_ONLY",
+    "evaluate_candidate_vs_baseline",
+    "main",
+    "render_baseline_markdown",
+    "run_deterministic_baseline",
+]
 
 
 if __name__ == "__main__":
