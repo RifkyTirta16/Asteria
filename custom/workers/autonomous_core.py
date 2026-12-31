@@ -178,6 +178,7 @@ async def evaluate_account_closed_candle(
     now_utc: Optional[datetime] = None,
     snapshot: MarketWhaleSnapshot,
     monitor_positions: bool = True,
+    observe_version: Optional[int] = None,
     trusted_mark_price: Optional[float] = None,
     lease_seconds: int = 60,
     max_candle_age_seconds: int = 3900,
@@ -207,6 +208,15 @@ async def evaluate_account_closed_candle(
     if account is None:
         return CycleResult(status="missing_account", reason="Paper account not found for user.")
 
+    def observation_allowed(row):
+        return observe_version is None or (
+            row.mode == "observe" and row.version == observe_version and not row.ai_enabled
+            and not row.emergency_stop_ack_required and row.state == "running"
+        )
+
+    if not observation_allowed(state_row):
+        return CycleResult(status="skipped_policy")
+
     # Stopped accounts never open entries and do not consume candle claims.
     if state_row.state == "stopped":
         return CycleResult(status="skipped_stopped", reason=state_row.reason)
@@ -232,7 +242,7 @@ async def evaluate_account_closed_candle(
         effective_mark = snapshot.markets[symbol].mark_price
 
     closed_trades = []
-    if monitor_positions and effective_mark is not None:
+    if observe_version is None and monitor_positions and effective_mark is not None:
         closed_trades = await port_repo.evaluate_sl_tp_for_account(
             account,
             {symbol: effective_mark},
@@ -341,6 +351,7 @@ async def evaluate_account_closed_candle(
         def still_running(row):
             return (
                 row.state == "running"
+                and observation_allowed(row)
                 and row.version == expected_version
                 and policy
                 == (

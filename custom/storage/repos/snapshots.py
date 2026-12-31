@@ -18,6 +18,20 @@ from custom.storage.repos.base import RepositoryBase, _utc_now
 
 
 class SnapshotRepository(RepositoryBase):
+    async def compact_observation(self, symbol: str, before: datetime) -> None:
+        """Only compact older soak payloads. Preserve all price rows and other producers."""
+        await self.session.execute(
+            update(MarketSnapshot)
+            .where(
+                MarketSnapshot.symbol == symbol,
+                MarketSnapshot.source == "m9_observe",
+                MarketSnapshot.recorded_at_utc < before,
+                func.length(cast(MarketSnapshot.raw_json, Text)) > 2,
+            )
+            .values(raw_json={})
+            .execution_options(synchronize_session=False)
+        )
+
     async def add_market_snapshot(
         self,
         *,
