@@ -263,3 +263,36 @@ def test_vps_deploy_kit_files_are_valid():
 
     res = subprocess.run(["bash", "-n", str(backup_script)], capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr
+
+
+def test_postgres_rotation_preserves_manual_archives_and_handles_spaces(tmp_path):
+    from pathlib import Path
+
+    script = Path(__file__).resolve().parents[2] / "deploy" / "backup_postgres.sh"
+    docker = tmp_path / "docker"
+    docker.write_text(
+        '#!/usr/bin/env bash\n'
+        'if [[ "$*" == *pg_dump* ]]; then echo example; exit 0; fi\n'
+        '[[ "$*" == *"pg_restore --list"* ]] && grep -qx example && [[ "$FAIL" != yes ]]\n'
+    )
+    docker.chmod(0o700)
+    out = tmp_path / "backup folder"
+    out.mkdir()
+    old = out / "asteria-pg-20000101T000000Z.dump"
+    manual = out / "asteria-pg-my-archive.dump"
+    for file in (manual, old):
+        file.write_text("existing")
+
+    def run(keep, fail="no"):
+        env = {"BACKUP_DIR": str(out), "KEEP_COUNT": keep, "FAIL": fail,
+               "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
+        return subprocess.run(["bash", str(script)], env=env, capture_output=True, check=False)
+
+    for keep in ("0", "-1", "1+1", "invalid"):
+        assert run(keep).returncode == 2
+    assert run("1", "yes").returncode != 0
+    assert set(out.iterdir()) == {old, manual}
+    assert run("1").returncode == 0
+    assert not old.exists()
+    assert manual.read_text() == "existing"
+    assert len(list(out.iterdir())) == 2

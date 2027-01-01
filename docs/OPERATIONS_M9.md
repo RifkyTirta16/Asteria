@@ -34,7 +34,7 @@ Tujuan M9 adalah membuktikan stabilitas Asteria (API, ingestor, automation runne
    - `python -m custom.scripts.backup_db --db-path data/asteria_storage.db --out-dir data/backups --keep 14` membuat backup online (`0o600`), memvalidasi `PRAGMA quick_check`, dan merotasi salinan lama.
 8. **Runner observasi terautentikasi 24 jam opsional (`M9-9`)** — [observe_soak.py](../custom/workers/observe_soak.py) & [vercel_daemon.py](../custom/workers/vercel_daemon.py)
    - Dijalankan hanya bila `ASTERIA_M9_OBSERVE_REQUEST` cocok dengan satu perintah `start` mode `observe` aktif (`m9-<32-hex>`).
-   - Terisolasi dari token bot Telegram, kunci BYOK, dan JWT secret; otomatis mem-pause tepat di batas 24 jam, tanpa order simulasi atau panggilan AI berbayar.
+   - Terisolasi dari token bot Telegram, kunci BYOK, dan JWT secret; tidak menjadwalkan evaluasi baru setelah 24 jam. Worker meminta jeda saat batas tercapai jika masih terhubung ke database.
 
 ## 2. Menjalankan Uji Soak 24 Jam Lokal
 
@@ -93,10 +93,35 @@ Untuk uji cepat (*smoke test*) 1 menit:
 
 ## 6. Hasil Verifikasi `M9-SOAK-24H`
 
-Uji soak lokal 24 jam penuh (`2026-12-29T19:52:42Z` → `2026-12-30T19:52:42Z`, SQLite `fb08`) **LULUS semua kriteria**:
+Uji soak lokal 24 jam penuh (`2026-12-29T19:52:42Z` → `2026-12-30T19:52:42Z`, SQLite `fb08`) **lulus untuk API, pasar, disk dan supervisor**.
 
 - **Total sampel**: `1.441` (`1.441` `healthy`, `0` `degraded`, `0` `outage`, ketersediaan **`100.00%`**)
 - **Latensi maksimum API**: `69.84 ms` · **umur snapshot maksimum**: `34.69 dtk` · **crash / restart supervisor**: `0 / 0`
 - **Pertumbuhan DB**: `736.0 KiB → 24.24 MiB` (`+23.52 MiB`, `1003.7 KiB/jam`, turun ~96,5% setelah retensi `M9-5`)
 - **Integritas**: `PRAGMA quick_check: ok`, backup online `BACKUP_OK`, `Paper-Only & Hard-Lock Live` terverifikasi `100%`
 - Laporan terarsip: [m9_soak_24h_report.md](../custom/reports/m9_soak_24h_report.md)
+
+Pemeriksaan ulang SQLite menunjukkan nol status otomasi dan nol keputusan. Sampel API lokal tidak mengukur siklus akun. Pengamatan akun dilakukan terpisah di bawah.
+
+## 7. Observasi Vercel dan Neon
+
+**Berjalan saat diperiksa 1 Januari 2027.** [Deployment produksi](https://vercel.com/tamyiz1/asteria/Spma6vYpNBm532oY2u4XjrGjtKXm) memakai kode `92d898c`. Server menerima satu perintah `start` pada 1 Januari 2027 pukul 15.03.18 WIB, dengan batas 2 Januari pukul 15.03.18 WIB. Akun uji terpisah, tanpa tautan Telegram pribadi. Sesinya telah ditutup. Hasil tidak masuk jurnal akun pemilik.
+
+- Proses pendamping di satu daemon 1 GiB mengambil pasar BTC, ETH dan SOL beserta buku order. Setelah setiap pengambilan, proses menunggu hingga 60 detik. Jumlah snapshot ini berbeda dari jumlah probe API lokal. Tidak ada pemrosesan whale, alert atau pengelolaan posisi oleh pendamping.
+- Runner memeriksa BTC 1 jam, profil `regime_filtered`. Mode `observe`, kill switch aktif, AI mati. Pukul 15.14.20 WIB ada 33 snapshot untuk tiga simbol, satu keputusan `HOLD` pada satu candle, nol posisi, nol order dan nol pemakaian AI. Heartbeat Telegram juga aktif. Angka ini baru pemeriksaan awal.
+- Waktu mulai ditentukan oleh perintah di server. Restart menggunakan tenggat yang sama. Proses berhenti bila mode atau versi state berubah. Jika worker mati atau koneksi terputus, pastikan status akhir lewat database sebelum menyatakan lulus. Telegram yang sehat saja tidak membuktikan proses pendamping hidup.
+- Setelah tenggat, periksa status `paused`, catatan jeda, waktu awal dan akhir, jarak antar-snapshot per simbol, keputusan pada setiap candle tertutup yang diharapkan, jumlah candle unik versus keputusan, order, posisi, pemakaian AI dan pertumbuhan basis data. Catat setiap celah. Jika pengumpulan gagal, jangan memperpanjang pengujian diam-diam.
+
+[Kueri pemeriksaan PostgreSQL](../custom/reports/m9_observe_20270101.sql) membaca agregat untuk detik mulai yang dipilih. Kueri telah diuji saat proses berjalan. Hasil harus tepat satu baris. Jika `elapsed_24h` masih salah, hasilnya sementara. Untuk uji yang dimulai pukul 15.03, terdapat hingga 25 waktu tutup candle yang dapat diamati, termasuk candle tepat sebelum peluncuran dan candle pukul 15.00 hari berikutnya. Beri waktu satu siklus untuk memproses candle baru. Periksa pula `paused_at` dan `late_decisions`. Retensi 24 jam bisa memangkas snapshot awal sebelum pemeriksaan akhir. Bandingkan dengan pengukuran awal dan laporkan bagian yang tidak dapat dikonfirmasi.
+
+### Anggaran saat mulai
+
+[Neon Free](https://neon.com/docs/introduction/plans) menunjukkan 1,88 dari 100 CU-jam terpakai untuk proyek, transfer sekitar 2,67 MB dari 5 GB dan ukuran database sekitar 128,6 MiB. Compute tetap 0,25 CU setara sekitar 6 CU-jam per 24 jam jika terus aktif, termasuk beban yang telah berjalan.
+
+[Vercel Hobby untuk daemon](https://vercel.com/docs/daemons/limits) menyediakan 420 GB-jam memori dan 5 jam CPU aktif per tim per bulan. Satu instance 1 GiB selama 24 jam memakai sekitar 24 GB-jam total, termasuk Telegram. Tidak ada instance tambahan. CLI menampilkan penggunaan Functions secara terpisah dan tidak memberikan sisa kuota daemon yang pasti. Perkiraan ini berlaku untuk uji terbatas. Satu instance tersebut akan melampaui batas memori jika dibiarkan sepanjang bulan.
+
+### Pemulihan simulasi dan cadangan
+
+Pada Vercel, permintaan baru tidak dapat menganggap semua pekerjaan lain berhenti saat satu instance baru dimulai. Setelah 35 menit sejak pembuatan, pekerjaan yang tertinggal di `queued` atau `running` ditampilkan sebagai gagal dan tidak menghabiskan slot. Batas aplikasi ini memberi kelonggaran di atas [durasi fungsi](https://vercel.com/docs/functions/limitations). Saat pemilik mengajukan simulasi baru, kegagalan disimpan untuk akun itu saja. Proses terlambat tidak dapat menimpa status akhir. Di luar Vercel, rekonsiliasi saat startup tetap berlaku.
+
+Rotasi SQLite dan PostgreSQL hanya menyentuh arsip dengan pola waktu yang dibuat alat masing-masing. Gunakan direktori khusus. Uji sementara PostgreSQL 18 memulihkan dump ke database kosong dan memeriksa ulang kedua status simulasi. Pengujian ini menjalankan utilitas PostgreSQL secara langsung, dengan pengganti pemanggilan Docker Compose.

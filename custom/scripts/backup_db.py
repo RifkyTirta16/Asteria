@@ -7,6 +7,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+import re
 import sqlite3
 
 
@@ -15,7 +16,7 @@ def verify_sqlite_backup(path: Path) -> bool:
     if not path.is_file() or path.stat().st_size == 0:
         return False
     try:
-        with closing(sqlite3.connect(f"file:{path.resolve()}?mode=ro", uri=True)) as db:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
             row = db.execute("PRAGMA quick_check").fetchone()
             return row == ("ok",)
     except sqlite3.Error:
@@ -41,7 +42,7 @@ def backup_sqlite(
     os.close(fd)
 
     try:
-        with closing(sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True)) as source:
+        with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as source:
             with closing(sqlite3.connect(backup_path)) as target:
                 source.backup(target)
                 check = target.execute("PRAGMA quick_check").fetchone()
@@ -53,13 +54,15 @@ def backup_sqlite(
         raise
 
     safe_keep = max(1, int(keep))
+    archive_name = re.compile(rf"{re.escape(db_path.stem)}-[0-9]{{8}}T[0-9]{{12}}Z\.db")
     candidates = sorted(
-        out_dir.glob(f"{db_path.stem}-*.db"),
+        (p for p in out_dir.iterdir() if archive_name.fullmatch(p.name)
+         and p.name < backup_path.name and not p.is_symlink() and p.is_file()),
         key=lambda p: p.name,
         reverse=True,
     )
     removed: list[Path] = []
-    for stale in candidates[safe_keep:]:
+    for stale in candidates[safe_keep - 1:]:
         stale.unlink()
         removed.append(stale)
     return backup_path, removed

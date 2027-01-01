@@ -8,12 +8,17 @@ KEEP_COUNT="${KEEP_COUNT:-14}"
 PG_USER="${PG_USER:-asteria}"
 PG_DB="${PG_DB:-asteria}"
 
+if [[ ! "$KEEP_COUNT" =~ ^[1-9][0-9]{0,8}$ ]]; then
+  echo "BACKUP_FAILED: KEEP_COUNT must be a positive decimal integer (1-9 digits)" >&2
+  exit 2
+fi
+
 mkdir -p "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 OUT_FILE="${BACKUP_DIR}/asteria-pg-${STAMP}.dump"
-TMP_FILE="${OUT_FILE}.tmp"
+TMP_FILE="$(mktemp "${OUT_FILE}.tmp.XXXXXXXX")"
 
 cleanup() {
   rm -f "$TMP_FILE"
@@ -31,12 +36,20 @@ fi
 docker compose -f "$COMPOSE_FILE" exec -T postgres \
   pg_restore --list < "$TMP_FILE" >/dev/null
 
-mv "$TMP_FILE" "$OUT_FILE"
+# Publish atomically. Never overwrite a concurrent dump with the same timestamp.
+ln -- "$TMP_FILE" "$OUT_FILE"
 chmod 600 "$OUT_FILE"
 
-# Rotate old backups keeping only the newest KEEP_COUNT archives.
-ls -1t "${BACKUP_DIR}"/asteria-pg-*.dump 2>/dev/null \
-  | tail -n "+$((KEEP_COUNT + 1))" \
-  | xargs -r rm -f --
+# Only rotate our own UTC-stamped files. Preserve paths containing whitespace.
+export LC_ALL=C
+archives=()
+for file in "$BACKUP_DIR"/asteria-pg-*.dump; do
+  [[ -f "$file" && ! -L "$file" ]] || continue
+  [[ "${file##*/}" =~ ^asteria-pg-[0-9]{8}T[0-9]{6}Z\.dump$ ]] || continue
+  [[ "$file" < "$OUT_FILE" ]] && archives+=("$file")
+done
+for ((i=0; i<=${#archives[@]}-KEEP_COUNT; i++)); do
+  rm -f -- "${archives[i]}"
+done
 
 echo "PG_BACKUP_OK: $(basename "$OUT_FILE") (keep=${KEEP_COUNT})"
