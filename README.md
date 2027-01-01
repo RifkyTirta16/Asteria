@@ -50,6 +50,8 @@ Untuk menguji ketahanan secara lokal, ikuti [panduan M9](docs/OPERATIONS_M9.md) 
 
 [Audit M10](docs/M10_FOUNDATION.md) menjelaskan cara menjalankan `custom.research.m10_dataset` dan `custom.research.m10_benchmark`. [Hasil v2](custom/reports/m10_audit_90d.md) memisahkan validasi dari uji akhir dan menunjukkan dampak biaya ganda. Laporan M10 tersedia di repo. Halaman Research masih memakai laporan walk-forward 180 hari dan simulasi milik sesi.
 
+[M10.5](docs/M10_5_TRADE_DIAGNOSTICS.md) menyediakan CLI offline `custom.research.m10_diagnostics` untuk memeriksa kontribusi harga, slippage, biaya, funding dan batas margin per transaksi. [Rincian BTC, ETH dan SOL](custom/reports/m10_diagnostics_90d.md) berasal dari simulasi historis.
+
 ### Konfigurasi dan data
 
 - Launcher membaca variabel proses, lalu `.env` dan `data/local.env` sebagai cadangan. Lihat [.env.example](.env.example) untuk nama variabel. Kunci lokal dibuat sekali jika berkas cadangan belum ada.

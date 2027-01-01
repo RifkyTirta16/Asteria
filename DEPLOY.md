@@ -45,6 +45,10 @@ Pertahankan konfigurasi standar jika tidak memerlukan Telegram. Untuk mengaktifk
 3. Dalam 30 menit sejak daemon menyala, gunakan sesi login akun uji dan CSRF. Baca versi dari `GET /api/v1/automation/status`. Kirim `POST /api/v1/automation/actions` dengan `action=start`, `mode=observe`, `expected_version` yang sesuai dan `request_id` yang sama. Hanya perintah ini yang dipantau.
 4. Periksa heartbeat dan keputusan di akun uji. [Panduan M9](docs/OPERATIONS_M9.md) menjabarkan pengukuran 24 jam. Gunakan Pause melalui sesi tersebut bila ingin berhenti lebih awal. Sesudah tenggat pastikan status jeda dan hilangkan variabel permintaan dari konfigurasi deployment selanjutnya. Jangan menghapus konfigurasi Telegram.
 
+## Riset M10.5
+
+Jalankan [diagnosis transaksi](docs/M10_5_TRADE_DIAGNOSTICS.md) dengan `python -m custom.research.m10_diagnostics` pada checkout riset lokal. CLI membaca bundle dan laporan M10 v2 dari disk. Tidak perlu deployment, migrasi, variabel lingkungan baru atau restart daemon untuk menjalankan analisis ini.
+
 ## Layanan terpisah
 
 
