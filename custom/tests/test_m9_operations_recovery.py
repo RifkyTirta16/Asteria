@@ -553,3 +553,21 @@ def test_backup_db_online_backup_verify_and_rotation(tmp_path):
     corrupt = out_dir / "corrupt.db"
     corrupt.write_bytes(b"not a sqlite database")
     assert backup_main(["--verify-only", str(corrupt)]) == 1
+
+
+def test_sqlite_rotation_only_removes_generated_archives(tmp_path):
+    import sqlite3
+    from custom.scripts.backup_db import backup_sqlite, verify_sqlite_backup
+
+    db = tmp_path / "work [a] #1.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY)")
+    conn.close()
+    out = tmp_path / "backups"
+    first, _ = backup_sqlite(db, out, keep=1)
+    unrelated = out / f"{db.stem}-manual.db"
+    unrelated.write_text("manual")
+    second, removed = backup_sqlite(db, out, keep=1)
+    assert removed == [first]
+    assert verify_sqlite_backup(second)
+    assert unrelated.read_text() == "manual"

@@ -19,7 +19,7 @@ Untuk percobaan gratis, periksa paket sebelum membuat layanan. [Blueprint Render
 5. Kosongkan `NEXT_PUBLIC_API_URL` agar permintaan memakai origin halaman. Jangan arahkan variabel publik ke localhost atau mengisinya dengan secret. Isi `NEXT_PUBLIC_WS_URL` hanya jika menyediakan server WebSocket Asteria yang sesuai.
 6. Setelah deploy, cek `/healthz`, `/readyz` dan `/api/v1/markets/latest` pada domain web. Pastikan `database_backend` bernilai `postgresql` untuk data yang perlu bertahan. Tanpa Redis, `redis_connected: false` dapat terjadi secara normal. Uji login, simpan satu item watchlist dan periksa lagi setelah reload.
 
-**Batas preview.** Tanpa URL database, aplikasi di Vercel memakai SQLite di `/tmp` yang bisa hilang atau berbeda antar-instance. Jangan masukkan kunci BYOK atau data penting dalam kondisi tersebut. Pengambilan data sesuai permintaan tidak menjamin alert dan evaluasi posisi otomatis berjalan ketika web ditutup. Sejak revisi `fb08`, riwayat pekerjaan backtest disimpan di database (`backtest_jobs`) dan dipangkas otomatis bersama snapshot pasar (`prune_snapshots`). Untuk pengumpulan kontinu, gunakan arsitektur di bawah.
+**Batas preview.** Tanpa URL database, aplikasi di Vercel memakai SQLite di `/tmp` yang bisa hilang atau berbeda antar-instance. Jangan masukkan kunci BYOK atau data penting dalam kondisi tersebut. Pengambilan data sesuai permintaan tidak menjamin alert dan evaluasi posisi otomatis berjalan ketika web ditutup. Sejak revisi `fb08`, riwayat backtest disimpan di `backtest_jobs`. Saat simulasi baru diterima, 50 pekerjaan selesai atau gagal terakhir per akun dipertahankan. Rotasi snapshot pasar berjalan terpisah. Simulasi Vercel yang terputus selama 35 menit melepaskan slot dan terlihat gagal, dengan status disimpan saat pengajuan berikutnya oleh akun yang sama. Untuk pengumpulan kontinu, gunakan arsitektur di bawah.
 
 Preview Vercel saja tidak menjalankan loop otomasi. Respons Start baru menyimpan perintah. Periksa heartbeat dan keputusan melalui [panduan operasi](docs/OPERATIONS_M65.md). Blueprint Render yang ada belum menambahkan runner. Jalankan layanan terpisah bila dibutuhkan setelah mengecek biayanya.
 
@@ -36,6 +36,15 @@ Pertahankan konfigurasi standar jika tidak memerlukan Telegram. Untuk mengaktifk
 3. Gunakan `python -m custom.workers.telegram_monitor` atau profil opsional `docker compose --profile telegram up -d --build telegram`. Untuk produksi gunakan `docker compose -f docker-compose.prod.yml --profile telegram up -d --build telegram`. Kedua profil membutuhkan kunci eksplisit. Hanya aktifkan satu dari pilihan ini.
 4. Cek `telegram.available` lewat sesi yang sah, lalu ikuti [uji penerimaan M8](docs/M8_MONITORING.md). Untuk menonaktifkan layanan, cabut tautan pengguna lalu hentikan worker dan hapus konfigurasi ID bot. Menghentikan worker saja tidak menghapus tautan. Tidak perlu menurunkan skema untuk mematikan notifikasi.
 
+## Observasi M9 di Vercel
+
+[Konfigurasi root](vercel.json) mendefinisikan satu daemon `telegram-monitor` dengan [Dockerfile.telegram](Dockerfile.telegram). Periksa [kuota daemon](https://vercel.com/docs/daemons/limits), compute dan penyimpanan Neon serta instans yang sudah aktif sebelum memulai. Jangan menjalankan salinan kedua poller Telegram. Tanpa permintaan M9, daemon hanya menangani Telegram.
+
+1. Gunakan basis data persisten yang sama untuk API dan daemon. Pastikan migrasi sampai `fb08` dan fungsi Telegram sehat. Siapkan akun observasi terpisah, posisi kosong, kill switch aktif dan AI nonaktif.
+2. Buat satu ID acak berformat `m9-` diikuti 32 digit heksadesimal kecil. Tetapkan `ASTERIA_M9_OBSERVE_REQUEST` hanya di lingkungan yang diuji. Aktifkan konfigurasi lewat deployment. Pendamping hanya menerima koneksi database, ID tersebut dan variabel proses minimal.
+3. Dalam 30 menit sejak daemon menyala, gunakan sesi login akun uji dan CSRF. Baca versi dari `GET /api/v1/automation/status`. Kirim `POST /api/v1/automation/actions` dengan `action=start`, `mode=observe`, `expected_version` yang sesuai dan `request_id` yang sama. Hanya perintah ini yang dipantau.
+4. Periksa heartbeat dan keputusan di akun uji. [Panduan M9](docs/OPERATIONS_M9.md) menjabarkan pengukuran 24 jam. Gunakan Pause melalui sesi tersebut bila ingin berhenti lebih awal. Sesudah tenggat pastikan status jeda dan hilangkan variabel permintaan dari konfigurasi deployment selanjutnya. Jangan menghapus konfigurasi Telegram.
+
 ## Layanan terpisah
 
 
@@ -46,7 +55,7 @@ Untuk menjalankan otomasi sepanjang waktu, siapkan komponen berikut.
 4. **Automation runner** memakai image ingestor dengan entrypoint `python -m custom.workers.automation_runner`. Service `automation` tersedia di kedua berkas Compose. Gunakan database yang sama dengan API. Untuk BYOK tetapkan `ASTERIA_MASTER_KEY` yang sama pada API dan runner.
 5. **PostgreSQL 16 + Redis 7** — penyimpanan multi-tenant terisolasi per user + pub/sub WebSocket & rate-limiter bersama.
 
-Untuk instalasi lama, hentikan penulis dan buat backup. Pada PostgreSQL jalankan `python -m alembic upgrade head` sebelum worker. Revisi M8 adalah `fb07` dan menambahkan dua tabel setelah `fb06`. Untuk SQLite Compose lama yang revisinya tidak sesuai, jalankan `DATABASE_URL=sqlite+aiosqlite:///./data/asteria_storage.db .venv/bin/python -m custom.scripts.local_schema` dari host sebelum startup. Simpan backup dan kunci secara privat.
+Untuk instalasi lama, hentikan penulis dan buat backup. Pada PostgreSQL jalankan `python -m alembic upgrade head` sebelum worker. Revisi M8 adalah `fb07` dan M9 menambah tabel riwayat backtest pada `fb08`. Untuk SQLite Compose lama yang revisinya tidak sesuai, jalankan `DATABASE_URL=sqlite+aiosqlite:///./data/asteria_storage.db .venv/bin/python -m custom.scripts.local_schema` dari host sebelum startup. Simpan backup dan kunci secara privat.
 
 > **Keamanan Hard-Lock:** `PAPER_TRADING_ONLY=True` dan `LIVE_EXECUTION_HARD_DISABLED=True` dikunci di kode dan environment produksi. Tidak ada eksekusi uang asli dan tidak ada private key exchange yang diterima.
 
@@ -125,7 +134,7 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 Pasang reverse proxy HTTPS (Caddy / Nginx + Let's Encrypt) di depan port `3000` (frontend) dan `8000` (WebSocket `/api/v1/ws/live`). Template siap pakai tersedia di folder [`deploy/`](deploy/):
 - [`deploy/Caddyfile`](deploy/Caddyfile): reverse proxy TLS otomatis dengan header keamanan, HSTS, dan routing langsung `/api/v1/ws/*`, `/healthz`, `/readyz` ke FastAPI.
-- [`deploy/backup_postgres.sh`](deploy/backup_postgres.sh): backup online `pg_dump -Fc` terverifikasi `pg_restore --list` (`umask 077`, rotasi default `14` arsip).
+- [`deploy/backup_postgres.sh`](deploy/backup_postgres.sh): backup online `pg_dump -Fc` terverifikasi `pg_restore --list` (`umask 077`, rotasi default 14 arsip). `KEEP_COUNT` harus bilangan bulat desimal positif 1–9 digit. Gunakan direktori khusus untuk tiap database. Lakukan uji pemulihan ke database kosong secara berkala.
 - [`deploy/asteria-compose.service`](deploy/asteria-compose.service): template unit systemd agar stack Compose aktif otomatis setelah VPS reboot.
 
 ---
@@ -133,6 +142,6 @@ Pasang reverse proxy HTTPS (Caddy / Nginx + Let's Encrypt) di depan port `3000` 
 ## Checklist Verifikasi Pasca-Deploy
 
 1. `GET https://<backend>/healthz` → `{"status":"ok","paper_trading_only":true,"live_execution_hard_disabled":true,"redis_connected":true}`
-2. `GET https://<backend>/readyz` → `{"status":"ready",...}` (memastikan PostgreSQL aktif dan migrasi `fb02` sukses)
+2. `GET https://<backend>/readyz` → `{"status":"ready",...}` (memastikan PostgreSQL aktif dan migrasi sampai `fb08` sukses)
 3. Buka `https://<frontend>/register`, buat akun baru, login di `/login`, pastikan header menampilkan email + `LOGOUT` + `PAPER ONLY`.
 4. Cek `/dashboard`, `/screener` (170+ kontrak live), `/terminal` (OHLCV + Top-5 L2 Ladder + `2×2 QUAD`), `/analytics`, `/news`, `/alerts`, `/desk`, `/research`, dan `/portfolio`.

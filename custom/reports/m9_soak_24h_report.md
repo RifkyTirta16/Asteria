@@ -4,6 +4,8 @@
 - **Paper-Only & Hard-Lock Live**: **YA (TERVERIFIKASI)**
 - **Revisi Skema Database**: SQLite `fb08` (`data/asteria_soak_m9.db`)
 
+> **Cakupan verifikasi ulang 1 Januari 2027.** Seluruh 1.441 probe menunjukkan API dan data pasar sehat. Database lokal uji ini berisi nol status otomasi dan nol keputusan. Duplikasi keputusan antar-candle pada akun aktif belum dapat dinilai dari laporan ini. [Observasi terpisah](../../docs/OPERATIONS_M9.md) menguji runner di Vercel.
+
 ## Ringkasan Ketersediaan
 
 | Metrik | Nilai |

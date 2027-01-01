@@ -36,7 +36,7 @@ Daftar lewat [Register](http://127.0.0.1:3000/register) untuk fitur akun. Gunaka
 
 ### Pemantauan seluler M8
 
-`GET /api/v1/monitoring/status` membaca status paper milik sesi aktif. [Panduan M8](docs/M8_MONITORING.md) menjelaskan cara memasangkan chat pribadi, membaca laporan dan mencabut akses. Notifikasi bersifat opsional. Worker Telegram terpisah dari empat layanan lokal, sehingga instalasi biasa tetap berjalan tanpa token. PWA dan formulir web menunggu [implementasi Gemini](GEMINI.md).
+`GET /api/v1/monitoring/status` membaca status paper milik sesi aktif. [Panduan M8](docs/M8_MONITORING.md) menjelaskan cara memasangkan chat pribadi, membaca laporan dan mencabut akses. Notifikasi bersifat opsional. Worker Telegram terpisah dari empat layanan lokal, sehingga instalasi biasa tetap berjalan tanpa token. Panel pemasangan tersedia di [Pengaturan](http://127.0.0.1:3000/settings#telegram). Gunakan satu poller per token, termasuk saat daemon Vercel aktif.
 
 Setelah migrasi `fb07`, siapkan `ASTERIA_TELEGRAM_BOT_ID` dan kunci enkripsi yang sama untuk API serta worker. Berikan `ASTERIA_TELEGRAM_BOT_TOKEN` hanya pada proses worker khusus lalu jalankan dari root repo.
 
@@ -44,15 +44,21 @@ Setelah migrasi `fb07`, siapkan `ASTERIA_TELEGRAM_BOT_ID` dan kunci enkripsi yan
 .venv/bin/python -m custom.workers.telegram_monitor
 ```
 
+### Operasi M9 dan riset M10
+
+Untuk menguji ketahanan secara lokal, ikuti [panduan M9](docs/OPERATIONS_M9.md) dengan `.venv/bin/python -m custom.scripts.local --supervise` dan monitor terpisah. [Observasi terbatas di Vercel](DEPLOY.md#observasi-m9-di-vercel) memerlukan satu perintah dari sesi akun khusus. Biarkan `ASTERIA_M9_OBSERVE_REQUEST` kosong dalam penggunaan biasa.
+
+[Audit M10](docs/M10_FOUNDATION.md) menjelaskan cara menjalankan `custom.research.m10_dataset` dan `custom.research.m10_benchmark`. [Hasil v2](custom/reports/m10_audit_90d.md) memisahkan validasi dari uji akhir dan menunjukkan dampak biaya ganda. Laporan M10 tersedia di repo. Halaman Research masih memakai laporan walk-forward 180 hari dan simulasi milik sesi.
+
 ### Konfigurasi dan data
 
 - Launcher membaca variabel proses, lalu `.env` dan `data/local.env` sebagai cadangan. Lihat [.env.example](.env.example) untuk nama variabel. Kunci lokal dibuat sekali jika berkas cadangan belum ada.
 - **Jika sudah memiliki data BYOK, pertahankan `ASTERIA_MASTER_KEY` yang lama.** Cadangkan kunci secara aman dan terpisah dari database. Jangan kirim `.env`, `data/local.env` atau URL database berisi kredensial ke Git.
 - Web lokal memakai `custom/asteria_storage.db` secara default. Ledger CLI menggunakan penyimpanan terpisah. `DATABASE_URL` dapat menunjuk ke PostgreSQL. Jalankan migrasi pada database tujuan sebelum menyalakan API dan worker dengan PostgreSQL.
 - Sebelum upgrade SQLite lama, hentikan proses lain yang memakai database yang sama. Launcher memeriksa revisi dan membuat backup privat di `data/backups/` bila diperlukan. Siapkan ruang kosong setidaknya sebesar database. [Detail pemulihan](docs/OPERATIONS_M65.md#pemulihan-sqlite).
-- Runner dapat dijalankan terpisah dengan `.venv/bin/python -m custom.workers.automation_runner` setelah migrasi. Akun baru berhenti secara default. AI memerlukan pilihan provider, BYOK aktif dan dua batas biaya positif. Pengaturan melalui API sudah tersedia. UI pengaturan masih dalam tugas Gemini.
+- Runner dapat dijalankan terpisah dengan `.venv/bin/python -m custom.workers.automation_runner` setelah migrasi. Akun baru berhenti secara default. AI memerlukan pilihan provider, BYOK aktif dan dua batas biaya positif. Periksa pengaturan dan anggaran AI di Mission Control.
 - Redis opsional untuk satu proses lokal. Tanpa Redis, API membaca snapshot terbaru dari database ketika ada klien WebSocket. Worker mengevaluasi alert setelah siklus pengumpulan berhasil.
-- Grafik memakai data historis melalui REST dan pembaruan WebSocket langsung dari Hyperliquid. Saat koneksi exchange putus, tab aktif memakai polling REST. Status pekerjaan backtest disimpan di memori proses API dan hilang saat proses dimulai ulang.
+- Grafik memakai data historis melalui REST dan pembaruan WebSocket langsung dari Hyperliquid. Saat koneksi exchange putus, tab aktif memakai polling REST. Sejak migrasi `fb08`, riwayat backtest tersimpan per akun di database persisten. Gunakan [panduan pemulihan](docs/OPERATIONS_M9.md) untuk simulasi yang terputus.
 
 ### CLI
 

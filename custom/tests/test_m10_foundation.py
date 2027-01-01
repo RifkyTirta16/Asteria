@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime, timezone
 import json
 
@@ -110,6 +111,10 @@ def test_m10_deterministic_baseline_scorecard_and_cli(tmp_path):
     assert scorecard["budget_approved_usd"] == 0.0
     assert scorecard["worker_activation_allowed"] is False
     assert scorecard["dataset_hash"] == manifest["dataset_hash"]
+    assert scorecard["schema_version"] == "m10_baseline_v2"
+    assert scorecard["evaluation"]["test"] == manifest["splits"]["test"]
+    assert scorecard["evaluation"]["validation"] == manifest["splits"]["val"]
+    assert all("stress_return_pct" in p and "oos_fees_usd" in p for p in scorecard["profiles"])
     assert [p["profile"] for p in scorecard["profiles"]] == list(DEFAULT_M10_BASELINE_PROFILES)
 
     md = render_baseline_markdown(scorecard)
@@ -167,6 +172,7 @@ def test_m10_dataset_cli_and_candidate_gate(tmp_path, monkeypatch):
     bad_hash = evaluate_candidate_vs_baseline(
         {
             "dataset_hash": "0" * 64,
+            "evaluation": scorecard["evaluation"],
             "oos_return_pct": max(1.0, best_ret + 5.0),
             "oos_trades": 30,
             "oos_max_drawdown_pct": 8.0,
@@ -180,6 +186,7 @@ def test_m10_dataset_cli_and_candidate_gate(tmp_path, monkeypatch):
     low_sample = evaluate_candidate_vs_baseline(
         {
             "dataset_hash": manifest["dataset_hash"],
+            "evaluation": scorecard["evaluation"],
             "oos_return_pct": max(1.0, best_ret + 5.0),
             "oos_trades": 5,
             "oos_max_drawdown_pct": 8.0,
@@ -193,6 +200,7 @@ def test_m10_dataset_cli_and_candidate_gate(tmp_path, monkeypatch):
     high_dd = evaluate_candidate_vs_baseline(
         {
             "dataset_hash": manifest["dataset_hash"],
+            "evaluation": scorecard["evaluation"],
             "oos_return_pct": max(1.0, best_ret + 5.0),
             "oos_trades": 30,
             "oos_max_drawdown_pct": 25.0,
@@ -206,6 +214,7 @@ def test_m10_dataset_cli_and_candidate_gate(tmp_path, monkeypatch):
     strong = evaluate_candidate_vs_baseline(
         {
             "dataset_hash": manifest["dataset_hash"],
+            "evaluation": scorecard["evaluation"],
             "oos_return_pct": max(1.0, best_ret + 5.0),
             "oos_trades": 30,
             "oos_max_drawdown_pct": 8.0,
@@ -218,3 +227,116 @@ def test_m10_dataset_cli_and_candidate_gate(tmp_path, monkeypatch):
     assert strong["no_auto_promotion"] is True
     assert strong["worker_activation_allowed"] is False
     assert strong["requires_owner_review"] is True
+
+
+def test_windows_reset_portfolio_and_exclude_future_data(monkeypatch):
+    from custom.engine.backtester import WalkForwardBacktester
+
+    dataset = _make_synthetic_dataset()
+    manifest, _ = build_versioned_dataset(dataset, symbols=["BTC"], train_ratio=0.5, val_ratio=0.3)
+    real_run = WalkForwardBacktester.run
+    calls = []
+
+    def trace(engine, window, **kwargs):
+        series = window["BTC"]
+        result = real_run(engine, window, **kwargs)
+        stop = round(result.overall.end_utc.timestamp() * 1000)
+        for tf, candles in series["candles"].items():
+            assert candles[-1].timestamp_ms + TIMEFRAME_INTERVAL_MS[tf] <= stop
+        assert series["funding"][-1].timestamp_ms < stop
+        calls.append(
+            (
+                engine,
+                engine.warmup_bars,
+                result.overall.bars_evaluated,
+                engine.taker_fee_bps,
+                engine.slippage_bps,
+            )
+        )
+        return result
+
+    monkeypatch.setattr(WalkForwardBacktester, "run", trace)
+    run_deterministic_baseline(dataset, manifest, profiles=("baseline_legacy",))
+    assert len({id(c[0]) for c in calls}) == 3
+    assert [c[1:] for c in calls] == [(130, 78, 5, 5), (208, 52, 5, 5), (208, 52, 10, 10)]
+
+
+@pytest.mark.parametrize("issue", ["gap", "funding", "4h", "timestamp", "split", "hash", "ratio"])
+def test_reject_unreliable_scorecard_data(issue):
+    dataset = _make_synthetic_dataset(inject_gap=issue == "gap")
+    if issue == "funding":
+        dataset["BTC"]["funding"].pop(59)
+    if issue == "4h":
+        dataset["BTC"]["candles"]["4h"] = dataset["BTC"]["candles"]["4h"][:50]
+    if issue == "timestamp":
+        bars = dataset["BTC"]["candles"]["4h"]
+        dataset["BTC"]["candles"]["4h"] = [
+            c.model_copy(update={"timestamp_ms": c.timestamp_ms + 1}) for c in bars
+        ]
+    manifest, _ = build_versioned_dataset(dataset, symbols=["BTC"])
+    if issue == "split":
+        manifest["splits"]["test"]["start_ms"] -= TIMEFRAME_INTERVAL_MS["1h"]
+    if issue == "hash":
+        manifest["dataset_hash"] = "f" * 64
+    with pytest.raises(ValueError):
+        run_deterministic_baseline(dataset, manifest, train_ratio=0.5 if issue == "ratio" else None)
+
+
+@pytest.fixture(scope="module")
+def complete_comparison():
+    dataset = _make_synthetic_dataset()
+    manifest, _ = build_versioned_dataset(dataset, symbols=["BTC"])
+    card = run_deterministic_baseline(dataset, manifest)
+    candidate = {
+        "dataset_hash": card["dataset_hash"],
+        "evaluation": deepcopy(card["evaluation"]),
+        "oos_return_pct": max(1.0, card["best_oos_return_pct"] + 1),
+        "oos_trades": 20,
+        "oos_max_drawdown_pct": 15.0,
+    }
+    assert evaluate_candidate_vs_baseline(candidate, card)["passed"]
+    return card, candidate
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("oos_trades", True),
+        ("oos_trades", 20.5),
+        ("oos_trades", "30"),
+        ("oos_return_pct", float("inf")),
+        ("oos_return_pct", float("nan")),
+        ("oos_return_pct", 0.0),
+        ("oos_return_pct", None),
+        ("oos_max_drawdown_pct", -1.0),
+        ("oos_max_drawdown_pct", float("nan")),
+        ("evaluation", None),
+        ("evaluation", {}),
+    ],
+)
+def test_gate_rejects_unusable_metrics(complete_comparison, key, value):
+    card, candidate = complete_comparison
+    result = evaluate_candidate_vs_baseline({**candidate, key: value}, card)
+    assert not result["passed"]
+    assert not result["worker_activation_allowed"]
+    json.dumps(result, allow_nan=False)
+
+
+def test_gate_requires_identical_period_and_costs_and_all_baselines(complete_comparison):
+    card, candidate = complete_comparison
+    for key in ("taker_fee_bps", "slippage_bps", "requested_leverage", "reset_portfolio"):
+        changed = deepcopy(candidate)
+        changed["evaluation"][key] = 0
+        assert not evaluate_candidate_vs_baseline(changed, card)["passed"]
+    changed = deepcopy(candidate)
+    changed["evaluation"]["test"]["start_ms"] += TIMEFRAME_INTERVAL_MS["1h"]
+    assert "same_evaluation" in evaluate_candidate_vs_baseline(changed, card)["failed_checks"]
+    for overrides in ({"min_oos_trades": 0}, {"max_oos_drawdown_cap_pct": 25}):
+        assert not evaluate_candidate_vs_baseline(candidate, card, **overrides)["passed"]
+    for bad in (
+        {"schema_version": "m10_baseline_v1"},
+        {"best_oos_return_pct": -500},
+        {"profiles": card["profiles"][:-1]},
+        {"dataset_complete": False},
+    ):
+        assert not evaluate_candidate_vs_baseline(candidate, {**card, **bad})["passed"]

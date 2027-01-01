@@ -1,0 +1,105 @@
+{
+  "best_oos_profile": "structural_trend_v2",
+  "best_oos_return_pct": -1.8827,
+  "budget_approved_usd": 0.0,
+  "dataset_complete": true,
+  "dataset_hash": "db5d1102dc11f2a3012fa2cec5768084923af25a4a62e373dff0ba6da33f95f2",
+  "dataset_id": "m10ds-db5d1102dc11",
+  "evaluation": {
+    "close_open_at_end": true,
+    "initial_balance_usd": 10000,
+    "requested_leverage": 3.0,
+    "reset_portfolio": true,
+    "slippage_bps": 5,
+    "stress_multiplier": 2,
+    "taker_fee_bps": 5,
+    "test": {
+      "bars": 432,
+      "end_ms": 1798732800000,
+      "ratio": 0.2,
+      "start_ms": 1797181200000
+    },
+    "validation": {
+      "bars": 432,
+      "end_ms": 1797177600000,
+      "ratio": 0.2,
+      "start_ms": 1795626000000
+    }
+  },
+  "no_auto_promotion": true,
+  "paper_only": true,
+  "profiles": [
+    {
+      "oos_buy_and_hold_pct": 4.1284,
+      "oos_expectancy_usd": -42.5634,
+      "oos_fees_usd": 171.7409,
+      "oos_funding_usd": -3.0231,
+      "oos_max_drawdown_pct": 17.8939,
+      "oos_profit_factor": 0.5864,
+      "oos_return_pct": -11.4921,
+      "oos_trades": 27,
+      "oos_win_rate_pct": 25.93,
+      "profile": "baseline_legacy",
+      "stress_return_pct": -16.8846,
+      "stress_trades": 29,
+      "validation_return_pct": -9.7566,
+      "validation_trades": 27
+    },
+    {
+      "oos_buy_and_hold_pct": 4.1284,
+      "oos_expectancy_usd": -70.9576,
+      "oos_fees_usd": 53.603,
+      "oos_funding_usd": -4.9032,
+      "oos_max_drawdown_pct": 12.9855,
+      "oos_profit_factor": 0.2404,
+      "oos_return_pct": -8.5149,
+      "oos_trades": 12,
+      "oos_win_rate_pct": 16.67,
+      "profile": "regime_filtered",
+      "stress_return_pct": -9.1598,
+      "stress_trades": 12,
+      "validation_return_pct": 1.2301,
+      "validation_trades": 10
+    },
+    {
+      "oos_buy_and_hold_pct": 4.1284,
+      "oos_expectancy_usd": -79.2722,
+      "oos_fees_usd": 47.8809,
+      "oos_funding_usd": 1.0919,
+      "oos_max_drawdown_pct": 8.7507,
+      "oos_profit_factor": 0.1801,
+      "oos_return_pct": -7.9272,
+      "oos_trades": 10,
+      "oos_win_rate_pct": 10.0,
+      "profile": "range_mean_reversion",
+      "stress_return_pct": -8.8592,
+      "stress_trades": 10,
+      "validation_return_pct": -2.0904,
+      "validation_trades": 10
+    },
+    {
+      "oos_buy_and_hold_pct": 4.1284,
+      "oos_expectancy_usd": -62.7583,
+      "oos_fees_usd": 10.5805,
+      "oos_funding_usd": -7.8234,
+      "oos_max_drawdown_pct": 4.037,
+      "oos_profit_factor": 0.1158,
+      "oos_return_pct": -1.8827,
+      "oos_trades": 3,
+      "oos_win_rate_pct": 33.33,
+      "profile": "structural_trend_v2",
+      "stress_return_pct": -2.0938,
+      "stress_trades": 3,
+      "validation_return_pct": 1.5903,
+      "validation_trades": 1
+    }
+  ],
+  "schema_version": "m10_baseline_v2",
+  "symbols": [
+    "BTC",
+    "ETH",
+    "SOL"
+  ],
+  "train_ratio": 0.6,
+  "worker_activation_allowed": false
+}

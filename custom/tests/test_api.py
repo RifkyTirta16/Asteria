@@ -608,3 +608,42 @@ def test_rate_limiting_on_login(client):
 
 
 __all__ = ["client"]
+
+
+def test_serverless_backtests_recover_expired_slots_without_touching_other_accounts(client, monkeypatch):
+    from datetime import timedelta
+    from custom.api.routers import research
+    from custom.storage.repos.backtests import BacktestJobRepository
+
+    monkeypatch.setattr(research, "IS_VERCEL", True)
+    old = datetime.now(timezone.utc) - timedelta(minutes=36)
+
+    async def interrupted(*args):
+        return None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(research, "_run_backtest_job", interrupted)
+        patch.setattr("custom.storage.repos.backtests._utc_now", lambda: old)
+        other = client.post("/api/v1/backtests", headers=_login(client, B)).json()["job_id"]
+        headers = _login(client, A)
+        own = client.post("/api/v1/backtests", headers=headers).json()["job_id"]
+
+    assert client.get(f"/api/v1/backtests/{own}").json()["status"] == "failed"
+    assert client.get("/api/v1/backtests").json()["jobs"][0]["error"]
+    assert client.get(f"/api/v1/backtests/{other}").status_code == 403
+    monkeypatch.setattr(research, "run_walk_forward", lambda *args: {"ok": True})
+    new = client.post("/api/v1/backtests", headers=headers).json()["job_id"]
+    assert client.get(f"/api/v1/backtests/{new}").json()["status"] == "completed"
+
+    async def verify():
+        async with get_session_factory()() as session:
+            repo = BacktestJobRepository(session)
+            assert not await repo.mark_running(own)
+            await repo.mark_completed(own, {"late": True})
+            assert (await repo.get_job(own)).status == "failed"
+            assert (await repo.get_job(other)).status == "queued"
+
+    client.portal.call(verify)
+    monkeypatch.setattr(research, "_run_backtest_job", interrupted)
+    assert client.post("/api/v1/backtests", headers=headers).status_code == 200
+    assert client.post("/api/v1/backtests", headers=headers).status_code == 429
