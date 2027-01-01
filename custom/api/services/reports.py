@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 from typing import Any, Optional
 
 from custom.engine.copilot import evaluate_graduation_gate
@@ -141,6 +142,7 @@ def load_real_research_report() -> dict[str, Any]:
         "trade_regime_breakdown": trade_breakdown,
         "multi_fold": multi_fold,
         "strategy_lab_v2": _load_strategy_lab_v2_summary(),
+        "m10_suite": _load_m10_suite_summary(),
     }
 
 
@@ -207,4 +209,301 @@ def _load_strategy_lab_v2_summary() -> Optional[dict[str, Any]]:
         "profiles": profiles_out,
         "multi_fold_summaries": multi_fold_summaries,
         "limitations_and_disclosures": raw.get("limitations_and_disclosures") or [],
+    }
+
+
+_M10_WINDOWS: tuple[dict[str, str], ...] = (
+    {
+        "window_id": "recent_90d",
+        "label": "Window A · 90 Hari Terbaru",
+        "audit_file": "m10_audit_90d.json",
+        "hypotheses_file": "m10_hypotheses_recent90d.json",
+        "diagnostics_file": "m10_diagnostics_90d.md",
+    },
+    {
+        "window_id": "prior_90d",
+        "label": "Window B · 90 Hari Sebelumnya (Unseen)",
+        "audit_file": "m10_audit_prior90d.json",
+        "hypotheses_file": "m10_hypotheses_prior90d.json",
+        "diagnostics_file": "m10_diagnostics_prior90d.md",
+    },
+)
+
+_M10_LOSS_STAGE_MAP: dict[str, str] = {
+    "Harga": "price_loss",
+    "Eksekusi": "execution_flip",
+    "Funding": "funding_flip",
+}
+
+_M10_SIDE_CELL_RE = re.compile(r"^(\d+)\s*/\s*([+-]?\d+(?:\.\d+)?)$")
+_M10_LOSS_SUMMARY_RE = re.compile(
+    r"^Dari\s+(\d+)\s+transaksi rugi,\s+(\d+)\s+sudah rugi pada harga acuan,\s+"
+    r"(\d+)\s+berbalik rugi setelah eksekusi dan\s+(\d+)\s+setelah funding\.$"
+)
+_M10_CASE_HEADING_RE = re.compile(r"^###\s+(.+?)\s+·\s+`([^`]+)`$")
+_M10_DATASET_RE = re.compile(r"^Dataset\s+`([^`]+)`")
+
+
+def _parse_side_cell(cell: str) -> Optional[dict[str, Any]]:
+    cleaned = cell.strip()
+    if cleaned in {"", "—", "-"}:
+        return None
+    match = _M10_SIDE_CELL_RE.match(cleaned)
+    if not match:
+        raise ValueError(f"Unrecognized M10.5 side metric cell: {cell!r}")
+    return {"trades": int(match.group(1)), "net_usd": float(match.group(2))}
+
+
+def _parse_summary_table_row(line: str) -> dict[str, Any]:
+    cols = [part.strip() for part in line.strip().strip("|").split("|")]
+    if len(cols) != 10:
+        raise ValueError(f"Expected 10 columns in M10.5 summary row, got {len(cols)}")
+    ratio_match = re.match(r"^(\d+)\s*/\s*(\d+)$", cols[2])
+    if not ratio_match:
+        raise ValueError(f"Unrecognized M10.5 losses/trades cell: {cols[2]!r}")
+    return {
+        "portfolio": cols[0],
+        "profile": cols[1].strip("`"),
+        "losses": int(ratio_match.group(1)),
+        "trades": int(ratio_match.group(2)),
+        "price_usd": float(cols[3]),
+        "slippage_usd": float(cols[4]),
+        "fees_usd": float(cols[5]),
+        "funding_usd": float(cols[6]),
+        "floor_usd": float(cols[7]),
+        "net_usd": float(cols[8]),
+        "return_pct": float(cols[9].rstrip("%")),
+    }
+
+
+def _parse_trade_row(line: str) -> dict[str, Any]:
+    cols = [part.strip() for part in line.strip().strip("|").split("|")]
+    if len(cols) != 10:
+        raise ValueError(f"Expected 10 columns in M10.5 trade row, got {len(cols)}")
+    raw_stage = cols[9]
+    if raw_stage in {"—", "-", ""}:
+        loss_stage = None
+    else:
+        loss_stage = _M10_LOSS_STAGE_MAP.get(raw_stage, raw_stage)
+    return {
+        "opened_utc": cols[0],
+        "symbol": cols[1],
+        "side": cols[2],
+        "regime_1h": cols[3],
+        "bias_4h": cols[4],
+        "hours": float(cols[5]),
+        "exit": cols[6],
+        "price_usd": float(cols[7]),
+        "net_usd": float(cols[8]),
+        "loss_stage": loss_stage,
+    }
+
+
+def _parse_m10_diagnostics_markdown(path: Path) -> Optional[dict[str, Any]]:
+    if not path.exists():
+        return None
+    try:
+        lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()]
+        dataset_id: Optional[str] = None
+        section = ""
+        table_kind = ""
+        test_window_label: Optional[str] = None
+        validation_window_label: Optional[str] = None
+        test_summary: list[dict[str, Any]] = []
+        validation_summary: list[dict[str, Any]] = []
+        cases: list[dict[str, Any]] = []
+        current_case: Optional[dict[str, Any]] = None
+
+        for line in lines:
+            if not line:
+                continue
+            if dataset_id is None:
+                ds_match = _M10_DATASET_RE.match(line)
+                if ds_match:
+                    dataset_id = ds_match.group(1)
+                    continue
+
+            if line == "## Uji akhir":
+                section = "test"
+                table_kind = "summary"
+                current_case = None
+                continue
+            if line == "## Validasi":
+                section = "validation"
+                table_kind = "summary"
+                current_case = None
+                continue
+            if line == "## Rincian transaksi uji akhir":
+                section = "details"
+                table_kind = ""
+                current_case = None
+                continue
+            if line.startswith("## "):
+                section = "other"
+                table_kind = ""
+                current_case = None
+                continue
+
+            if section in {"test", "validation"}:
+                if line.startswith("|"):
+                    if line.startswith("| Portofolio") or line.startswith("| ---"):
+                        continue
+                    row = _parse_summary_table_row(line)
+                    if section == "test":
+                        test_summary.append(row)
+                    else:
+                        validation_summary.append(row)
+                elif section == "test" and test_window_label is None and "UTC" in line:
+                    test_window_label = line
+                elif section == "validation" and validation_window_label is None and "UTC" in line:
+                    validation_window_label = line
+                continue
+
+            if section == "details":
+                case_match = _M10_CASE_HEADING_RE.match(line)
+                if case_match:
+                    current_case = {
+                        "portfolio": case_match.group(1),
+                        "profile": case_match.group(2),
+                        "losses": 0,
+                        "negative_price_losses": 0,
+                        "execution_flips": 0,
+                        "funding_flips": 0,
+                        "sides": {},
+                        "trades": [],
+                    }
+                    cases.append(current_case)
+                    table_kind = ""
+                    continue
+                if current_case is None:
+                    continue
+                if line == "Tidak ada transaksi tertutup pada periode ini.":
+                    table_kind = ""
+                    continue
+                summary_match = _M10_LOSS_SUMMARY_RE.match(line)
+                if summary_match:
+                    current_case["losses"] = int(summary_match.group(1))
+                    current_case["negative_price_losses"] = int(summary_match.group(2))
+                    current_case["execution_flips"] = int(summary_match.group(3))
+                    current_case["funding_flips"] = int(summary_match.group(4))
+                    continue
+                if line.startswith("| Arah |"):
+                    table_kind = "sides"
+                    continue
+                if line.startswith("| Masuk UTC |"):
+                    table_kind = "trades"
+                    continue
+                if line.startswith("| ---"):
+                    continue
+                if line.startswith("|"):
+                    if table_kind == "sides":
+                        cols = [part.strip() for part in line.strip().strip("|").split("|")]
+                        if len(cols) != 3:
+                            raise ValueError(f"Expected 3 columns in M10.5 side row, got {len(cols)}")
+                        side_key = cols[0].upper()
+                        current_case["sides"][side_key] = {
+                            "validation": _parse_side_cell(cols[1]),
+                            "test": _parse_side_cell(cols[2]),
+                        }
+                    elif table_kind == "trades":
+                        current_case["trades"].append(_parse_trade_row(line))
+
+        if not dataset_id:
+            logger.warning("Missing dataset_id header in %s", path.name)
+            return None
+
+        return {
+            "dataset_id": dataset_id,
+            "test_window_label": test_window_label,
+            "validation_window_label": validation_window_label,
+            "test_summary": test_summary,
+            "validation_summary": validation_summary,
+            "cases": cases,
+        }
+    except (OSError, ValueError) as exc:
+        logger.warning("Failed to parse M10.5 diagnostics report %s: %s", path.name, exc)
+        return None
+
+
+def _load_m10_suite_summary() -> Optional[dict[str, Any]]:
+    windows: list[dict[str, Any]] = []
+    for desc in _M10_WINDOWS:
+        audit_path = _REPORTS_DIR / desc["audit_file"]
+        if not audit_path.exists():
+            continue
+        try:
+            audit = json.loads(audit_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning("Failed to parse %s: %s", desc["audit_file"], exc)
+            continue
+        if not isinstance(audit, dict) or not audit.get("dataset_id") or not audit.get("dataset_hash"):
+            continue
+
+        hypotheses_block: Optional[dict[str, Any]] = None
+        hyp_path = _REPORTS_DIR / desc["hypotheses_file"]
+        if hyp_path.exists():
+            try:
+                raw_hyp = json.loads(hyp_path.read_text(encoding="utf-8"))
+                if (
+                    isinstance(raw_hyp, dict)
+                    and raw_hyp.get("dataset_hash") == audit.get("dataset_hash")
+                ):
+                    hypotheses_block = {
+                        "schema_version": raw_hyp.get("schema_version"),
+                        "baseline_best_oos_profile": raw_hyp.get("baseline_best_oos_profile"),
+                        "baseline_best_oos_return_pct": raw_hyp.get("baseline_best_oos_return_pct"),
+                        "best_hypothesis": raw_hyp.get("best_hypothesis"),
+                        "best_hypothesis_oos_return_pct": raw_hyp.get("best_hypothesis_oos_return_pct"),
+                        "hypotheses": raw_hyp.get("hypotheses") or [],
+                        "paper_only": True,
+                        "no_auto_promotion": True,
+                        "worker_activation_allowed": False,
+                    }
+            except (OSError, json.JSONDecodeError) as exc:
+                logger.warning("Failed to parse %s: %s", desc["hypotheses_file"], exc)
+
+        diagnostics_block = _parse_m10_diagnostics_markdown(_REPORTS_DIR / desc["diagnostics_file"])
+        if diagnostics_block and diagnostics_block.get("dataset_id") != audit.get("dataset_id"):
+            logger.warning(
+                "Dataset mismatch in %s (%s != %s)",
+                desc["diagnostics_file"],
+                diagnostics_block.get("dataset_id"),
+                audit.get("dataset_id"),
+            )
+            diagnostics_block = None
+
+        windows.append(
+            {
+                "window_id": desc["window_id"],
+                "label": desc["label"],
+                "schema_version": audit.get("schema_version"),
+                "dataset_id": audit.get("dataset_id"),
+                "dataset_hash": audit.get("dataset_hash"),
+                "dataset_complete": bool(audit.get("dataset_complete", False)),
+                "symbols": audit.get("symbols") or ["BTC", "ETH", "SOL"],
+                "train_ratio": audit.get("train_ratio"),
+                "paper_only": True,
+                "no_auto_promotion": True,
+                "worker_activation_allowed": False,
+                "budget_approved_usd": float(audit.get("budget_approved_usd", 0.0)),
+                "evaluation": audit.get("evaluation") or {},
+                "best_oos_profile": audit.get("best_oos_profile"),
+                "best_oos_return_pct": audit.get("best_oos_return_pct"),
+                "profiles": audit.get("profiles") or [],
+                "hypotheses": hypotheses_block,
+                "diagnostics": diagnostics_block,
+            }
+        )
+
+    if not windows:
+        return None
+
+    return {
+        "schema_version": "m10_research_suite_v1",
+        "paper_only": True,
+        "no_auto_promotion": True,
+        "worker_activation_allowed": False,
+        "budget_approved_usd": 0.0,
+        "min_sample_trades": 20,
+        "windows": windows,
     }

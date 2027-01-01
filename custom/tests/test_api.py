@@ -458,6 +458,56 @@ def test_research_reports_honest_negative_oos_and_real_checks(client):
     assert checks_by_name["oos_sample_size"]["passed"] is True
 
 
+def test_research_reports_includes_m10_suite_and_diagnostics(client):
+    _login(client, A)
+    r = client.get("/api/v1/research/reports", headers=_csrf(client))
+    assert r.status_code == 200, r.text
+    suite = r.json()["m10_suite"]
+    assert suite["schema_version"] == "m10_research_suite_v1"
+    assert suite["paper_only"] is True
+    assert suite["no_auto_promotion"] is True
+    assert suite["worker_activation_allowed"] is False
+    assert suite["budget_approved_usd"] == 0.0
+    assert suite["min_sample_trades"] == 20
+
+    windows = {w["window_id"]: w for w in suite["windows"]}
+    assert set(windows) == {"recent_90d", "prior_90d"}
+
+    recent = windows["recent_90d"]
+    assert recent["dataset_id"] == "m10ds-db5d1102dc11"
+    recent_profiles = {p["profile"]: p for p in recent["profiles"]}
+    assert recent_profiles["structural_trend_v2"]["oos_return_pct"] == -1.8827
+    assert sum(1 for h in recent["hypotheses"]["hypotheses"] if h["gate_passed"]) == 0
+    recent_btc_diag = next(
+        c for c in recent["diagnostics"]["cases"] if c["portfolio"] == "BTC" and c["profile"] == "regime_filtered"
+    )
+    assert recent_btc_diag["losses"] == 7
+    assert recent_btc_diag["negative_price_losses"] == 6
+    assert recent_btc_diag["execution_flips"] == 1
+    assert recent_btc_diag["funding_flips"] == 0
+    assert len(recent_btc_diag["trades"]) == 9
+
+    prior = windows["prior_90d"]
+    assert prior["dataset_id"] == "m10ds-cb6a44205ebe"
+    prior_profiles = {p["profile"]: p for p in prior["profiles"]}
+    assert prior_profiles["structural_trend_v2"]["oos_return_pct"] == 2.6507
+    assert sum(1 for h in prior["hypotheses"]["hypotheses"] if h["gate_passed"]) == 0
+    prior_btc_diag = next(
+        c for c in prior["diagnostics"]["cases"] if c["portfolio"] == "BTC" and c["profile"] == "regime_filtered"
+    )
+    assert prior_btc_diag["losses"] == 3
+    assert prior_btc_diag["negative_price_losses"] == 3
+    assert prior_btc_diag["execution_flips"] == 0
+    assert len(prior_btc_diag["trades"]) == 4
+
+
+def test_m10_suite_graceful_fallback_when_reports_missing(monkeypatch, tmp_path):
+    from custom.api.services import reports as reports_service
+
+    monkeypatch.setattr(reports_service, "_REPORTS_DIR", tmp_path)
+    assert reports_service._load_m10_suite_summary() is None
+
+
 def test_backtest_job_user_isolation(client, monkeypatch):
     monkeypatch.setattr(
         "custom.api.routers.research.run_walk_forward",

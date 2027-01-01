@@ -48,7 +48,7 @@ Setelah migrasi `fb07`, siapkan `ASTERIA_TELEGRAM_BOT_ID` dan kunci enkripsi yan
 
 Untuk menguji ketahanan secara lokal, ikuti [panduan M9](docs/OPERATIONS_M9.md) dengan `.venv/bin/python -m custom.scripts.local --supervise` dan monitor terpisah. [Observasi terbatas di Vercel](DEPLOY.md#observasi-m9-di-vercel) memerlukan satu perintah dari sesi akun khusus. Biarkan `ASTERIA_M9_OBSERVE_REQUEST` kosong dalam penggunaan biasa.
 
-[Audit M10](docs/M10_FOUNDATION.md) menjelaskan cara menjalankan `custom.research.m10_dataset` dan `custom.research.m10_benchmark`. [Hasil v2](custom/reports/m10_audit_90d.md) memisahkan validasi dari uji akhir dan menunjukkan dampak biaya ganda. Laporan M10 tersedia di repo. Halaman Research masih memakai laporan walk-forward 180 hari dan simulasi milik sesi.
+[Audit M10](docs/M10_FOUNDATION.md) menjelaskan cara menjalankan `custom.research.m10_dataset` dan `custom.research.m10_benchmark`. [Hasil v2](custom/reports/m10_audit_90d.md) memisahkan validasi dari uji akhir dan menunjukkan dampak biaya ganda. Halaman `/research` kini menampilkan arsip baca-saja **M10 v2**, **M10-H1 (4H)**, dan **diagnosis transaksi M10.5** bersama laporan walk-forward 180 hari dan simulasi milik sesi (`PAPER ONLY`, `NO_AUTO_PROMOTION`).
 
 [M10.5](docs/M10_5_TRADE_DIAGNOSTICS.md) menyediakan CLI offline `custom.research.m10_diagnostics` untuk memeriksa kontribusi harga, slippage, biaya, funding dan batas margin per transaksi. [Rincian BTC, ETH dan SOL](custom/reports/m10_diagnostics_90d.md) berasal dari simulasi historis.
 
