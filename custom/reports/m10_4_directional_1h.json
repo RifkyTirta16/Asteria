@@ -1,0 +1,337 @@
+{
+  "budget_approved_usd": 0.0,
+  "delete_short_allowed": false,
+  "no_auto_promotion": true,
+  "paper_only": true,
+  "pooled": {
+    "by_regime_side": {
+      "trending": {
+        "LONG": {
+          "below_20_trades": true,
+          "expectancy_usd": -36.1312,
+          "losses": 9,
+          "net_usd": -397.4431,
+          "price_usd": -187.9622,
+          "trades": 11,
+          "win_rate_pct": 18.18,
+          "wins": 2
+        },
+        "SHORT": {
+          "below_20_trades": true,
+          "expectancy_usd": 52.4097,
+          "losses": 6,
+          "net_usd": 733.7354,
+          "price_usd": 873.4374,
+          "trades": 14,
+          "win_rate_pct": 57.14,
+          "wins": 8
+        }
+      },
+      "volatile_chop": {
+        "LONG": {
+          "below_20_trades": true,
+          "expectancy_usd": -136.1493,
+          "losses": 1,
+          "net_usd": -136.1493,
+          "price_usd": -115.2476,
+          "trades": 1,
+          "win_rate_pct": 0.0,
+          "wins": 0
+        },
+        "SHORT": {
+          "below_20_trades": true,
+          "expectancy_usd": -106.2581,
+          "losses": 4,
+          "net_usd": -531.2906,
+          "price_usd": -456.1719,
+          "trades": 5,
+          "win_rate_pct": 20.0,
+          "wins": 1
+        }
+      }
+    },
+    "by_side": {
+      "LONG": {
+        "below_20_trades": true,
+        "expectancy_usd": -44.466,
+        "losses": 10,
+        "net_usd": -533.5924,
+        "price_usd": -303.2098,
+        "trades": 12,
+        "win_rate_pct": 16.67,
+        "wins": 2
+      },
+      "SHORT": {
+        "below_20_trades": true,
+        "expectancy_usd": 10.655,
+        "losses": 10,
+        "net_usd": 202.4448,
+        "price_usd": 417.2655,
+        "trades": 19,
+        "win_rate_pct": 47.37,
+        "wins": 9
+      }
+    },
+    "execution_flips": 2,
+    "fees_usd": 229.9254,
+    "floor_usd": 0.0,
+    "funding_flips": 0,
+    "funding_usd": 14.6474,
+    "losses": 20,
+    "negative_price_losses": 18,
+    "net_usd": -331.1476,
+    "price_usd": 114.0557,
+    "slippage_usd": 229.9254,
+    "total_bars": 2640,
+    "trades": 31,
+    "trending_verdict": {
+      "delete_short_allowed": false,
+      "long_expectancy_usd": -36.1312,
+      "long_trades": 11,
+      "regime": "trending",
+      "short_expectancy_usd": 52.4097,
+      "short_minus_long_expectancy_usd": 88.5409,
+      "short_trades": 14,
+      "verdict": "INSUFFICIENT_SAMPLE"
+    },
+    "wins": 11
+  },
+  "profile": "regime_filtered",
+  "protocol": {
+    "close_open_at_end": true,
+    "initial_balance_usd": 10000,
+    "requested_leverage": 3.0,
+    "reset_portfolio": true,
+    "slippage_bps": 5,
+    "stress_multiplier": 2,
+    "taker_fee_bps": 5
+  },
+  "schema_version": "m10_4_directional_1h_v1",
+  "symbol": "BTC",
+  "timeframe": "1h",
+  "windows": [
+    {
+      "bars": 1368,
+      "buy_and_hold_pct": 26.0796,
+      "by_regime_side": {
+        "trending": {
+          "LONG": {
+            "below_20_trades": true,
+            "expectancy_usd": -10.971,
+            "losses": 7,
+            "net_usd": -98.7391,
+            "price_usd": 64.7563,
+            "trades": 9,
+            "win_rate_pct": 22.22,
+            "wins": 2
+          },
+          "SHORT": {
+            "below_20_trades": true,
+            "expectancy_usd": -54.5966,
+            "losses": 1,
+            "net_usd": -109.1932,
+            "price_usd": -80.0721,
+            "trades": 2,
+            "win_rate_pct": 50.0,
+            "wins": 1
+          }
+        },
+        "volatile_chop": {
+          "LONG": {
+            "below_20_trades": true,
+            "expectancy_usd": null,
+            "losses": 0,
+            "net_usd": 0.0,
+            "price_usd": 0.0,
+            "trades": 0,
+            "win_rate_pct": null,
+            "wins": 0
+          },
+          "SHORT": {
+            "below_20_trades": true,
+            "expectancy_usd": -139.6963,
+            "losses": 2,
+            "net_usd": -279.3925,
+            "price_usd": -241.8486,
+            "trades": 2,
+            "win_rate_pct": 0.0,
+            "wins": 0
+          }
+        }
+      },
+      "by_side": {
+        "LONG": {
+          "below_20_trades": true,
+          "expectancy_usd": -10.971,
+          "losses": 7,
+          "net_usd": -98.7391,
+          "price_usd": 64.7563,
+          "trades": 9,
+          "win_rate_pct": 22.22,
+          "wins": 2
+        },
+        "SHORT": {
+          "below_20_trades": true,
+          "expectancy_usd": -97.1464,
+          "losses": 3,
+          "net_usd": -388.5858,
+          "price_usd": -321.9207,
+          "trades": 4,
+          "win_rate_pct": 25.0,
+          "wins": 1
+        }
+      },
+      "dataset_complete": true,
+      "dataset_hash": "9582f48121ef2ef5678c51292a621fea1b16f9f4ef6cc0789dbc0f01d8c3e202",
+      "dataset_id": "m10ds-9582f48121ef",
+      "eval_end_exclusive_utc": "2026-08-28 17:00",
+      "eval_end_ms": 1787932800000,
+      "eval_start_ms": 1783011600000,
+      "eval_start_utc": "2026-07-02 17:00",
+      "label": "U1",
+      "max_drawdown_pct": 11.514,
+      "return_pct": -4.8732,
+      "stress_return_pct": -7.9708,
+      "stress_trades": 13,
+      "summary": {
+        "below_20_trades": true,
+        "execution_flips": 2,
+        "expectancy_usd": -37.4865,
+        "fees_usd": 103.9158,
+        "floor_usd": 0.0,
+        "funding_flips": 0,
+        "funding_usd": -22.3289,
+        "losses": 10,
+        "negative_price_losses": 8,
+        "net_usd": -487.3248,
+        "price_usd": -257.1644,
+        "slippage_usd": 103.9157,
+        "trades": 13,
+        "wins": 3
+      },
+      "trending_verdict": {
+        "delete_short_allowed": false,
+        "long_expectancy_usd": -10.971,
+        "long_trades": 9,
+        "regime": "trending",
+        "short_expectancy_usd": -54.5966,
+        "short_minus_long_expectancy_usd": -43.6256,
+        "short_trades": 2,
+        "verdict": "INSUFFICIENT_SAMPLE"
+      },
+      "warmup_bars": 600
+    },
+    {
+      "bars": 1272,
+      "buy_and_hold_pct": -31.0527,
+      "by_regime_side": {
+        "trending": {
+          "LONG": {
+            "below_20_trades": true,
+            "expectancy_usd": -149.352,
+            "losses": 2,
+            "net_usd": -298.7041,
+            "price_usd": -252.7185,
+            "trades": 2,
+            "win_rate_pct": 0.0,
+            "wins": 0
+          },
+          "SHORT": {
+            "below_20_trades": true,
+            "expectancy_usd": 70.244,
+            "losses": 5,
+            "net_usd": 842.9286,
+            "price_usd": 953.5095,
+            "trades": 12,
+            "win_rate_pct": 58.33,
+            "wins": 7
+          }
+        },
+        "volatile_chop": {
+          "LONG": {
+            "below_20_trades": true,
+            "expectancy_usd": -136.1493,
+            "losses": 1,
+            "net_usd": -136.1493,
+            "price_usd": -115.2476,
+            "trades": 1,
+            "win_rate_pct": 0.0,
+            "wins": 0
+          },
+          "SHORT": {
+            "below_20_trades": true,
+            "expectancy_usd": -83.966,
+            "losses": 2,
+            "net_usd": -251.898,
+            "price_usd": -214.3232,
+            "trades": 3,
+            "win_rate_pct": 33.33,
+            "wins": 1
+          }
+        }
+      },
+      "by_side": {
+        "LONG": {
+          "below_20_trades": true,
+          "expectancy_usd": -144.9511,
+          "losses": 3,
+          "net_usd": -434.8533,
+          "price_usd": -367.9661,
+          "trades": 3,
+          "win_rate_pct": 0.0,
+          "wins": 0
+        },
+        "SHORT": {
+          "below_20_trades": true,
+          "expectancy_usd": 39.402,
+          "losses": 7,
+          "net_usd": 591.0305,
+          "price_usd": 739.1862,
+          "trades": 15,
+          "win_rate_pct": 53.33,
+          "wins": 8
+        }
+      },
+      "dataset_complete": true,
+      "dataset_hash": "958154c01b39e2d077aa94b6d0101b244a7a7b39df57e67234cc3e666b08d3d7",
+      "dataset_id": "m10ds-958154c01b39",
+      "eval_end_exclusive_utc": "2026-11-25 17:00",
+      "eval_end_ms": 1795622400000,
+      "eval_start_ms": 1791046800000,
+      "eval_start_utc": "2026-10-03 17:00",
+      "label": "U2",
+      "max_drawdown_pct": 9.2526,
+      "return_pct": 1.5618,
+      "stress_return_pct": -1.4644,
+      "stress_trades": 18,
+      "summary": {
+        "below_20_trades": true,
+        "execution_flips": 0,
+        "expectancy_usd": 8.6765,
+        "fees_usd": 126.0096,
+        "floor_usd": 0.0,
+        "funding_flips": 0,
+        "funding_usd": 36.9764,
+        "losses": 10,
+        "negative_price_losses": 10,
+        "net_usd": 156.1772,
+        "price_usd": 371.2201,
+        "slippage_usd": 126.0097,
+        "trades": 18,
+        "wins": 8
+      },
+      "trending_verdict": {
+        "delete_short_allowed": false,
+        "long_expectancy_usd": -149.352,
+        "long_trades": 2,
+        "regime": "trending",
+        "short_expectancy_usd": 70.244,
+        "short_minus_long_expectancy_usd": 219.596,
+        "short_trades": 12,
+        "verdict": "INSUFFICIENT_SAMPLE"
+      },
+      "warmup_bars": 864
+    }
+  ],
+  "worker_activation_allowed": false
+}

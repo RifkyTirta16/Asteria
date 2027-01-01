@@ -1,0 +1,67 @@
+{
+  "bar_counts": {
+    "BTC": {
+      "4h": 3305
+    },
+    "ETH": {
+      "4h": 3305
+    },
+    "SOL": {
+      "4h": 3305
+    }
+  },
+  "complete": true,
+  "created_at_utc": "2026-07-05T16:00:00+00:00",
+  "dataset_hash": "fbb88a10b509b0cae23dd13465799f1acffd6928954fedc67dcd2fa28f4f9a0f",
+  "dataset_id": "m10ds-fbb88a10b509",
+  "experiment_only": true,
+  "funding_counts": {
+    "BTC": 13220,
+    "ETH": 13220,
+    "SOL": 13220
+  },
+  "gap_counts": {
+    "BTC": {
+      "4h": 0
+    },
+    "ETH": {
+      "4h": 0
+    },
+    "SOL": {
+      "4h": 0
+    }
+  },
+  "no_auto_promotion": true,
+  "paper_only": true,
+  "primary_timeframe": "4h",
+  "schema_version": "m10_dataset_v1",
+  "source": "hyperliquid_closed_4h",
+  "splits": {
+    "test": {
+      "bars": 992,
+      "end_ms": 1783267200000,
+      "ratio": 0.3002,
+      "start_ms": 1768996800000
+    },
+    "train": {
+      "bars": 1322,
+      "end_ms": 1754712000000,
+      "ratio": 0.4,
+      "start_ms": 1735689600000
+    },
+    "val": {
+      "bars": 991,
+      "end_ms": 1768982400000,
+      "ratio": 0.2998,
+      "start_ms": 1754726400000
+    }
+  },
+  "symbols": [
+    "BTC",
+    "ETH",
+    "SOL"
+  ],
+  "timeframes": [
+    "4h"
+  ]
+}
