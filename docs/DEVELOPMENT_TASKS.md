@@ -68,6 +68,16 @@ Codex mengerjakan [CLI offline dan dua laporan](M10_5_TRADE_DIAGNOSTICS.md) dari
 
 Pasca-rebase ke `main` (`77e57e7`, setelah PR #17 dan PR #19), suite M10 + M10-H1 + M10.5 lulus **37/37**, suite offline lengkap lulus **305/305** (4 tes publik dikecualikan, 10 peringatan deprekasi Starlette dan Alembic), Ruff dan audit AST paper-only lulus (`0` temuan), serta kedua laporan Markdown M10.5 cocok byte-per-byte.
 
+### Eksperimen OpenCode lokal
+
+Codex menguji [CLI BTC dengan OpenCode dan Ollama](OPENCODE_TRIAL.md) dalam checkout terpisah di atas `6142ccb`. Satu usulan per eksekusi secara bawaan. Penyaring opsional hanya menerima usulan yang telah lolos pemeriksaan risiko. Kegagalan teknis menghentikan panggilan model berikutnya. Belum ada bukti peningkatan hasil. Tidak ada kontrak web, perubahan worker, aktivasi AI cloud atau tugas UI untuk Gemini.
+
+Pada 1 Januari 2027, 84 tes terkait lulus saat dijalankan terpisah dari model, termasuk 13 tes OpenCode. Ada tiga peringatan deprekasi Alembic. Percobaan sebelumnya terhenti saat membuka SQLite di sandbox dan uji serentak mencapai batas 240 detik. Ruff, audit AST paper-only serta perbandingan JSON dan Markdown benchmark M10 lulus. Pengujian ulang masukan yang tercatat mengonfirmasi penghentian panggilan setelah satu timeout. Dua pengujian model menggunakan periode yang sama sehingga hasilnya tidak boleh dijumlahkan.
+
+### M11 · Lab AI lokal (Ollama / GGUF)
+
+Codex membangun [CLI evaluasi M11](M11_LOCAL_AI_LAB.md) (`m11_lab.py`, `m11_local.py`, `m11_report.py`, fallback Linux `m11_gguf.py`) dan mengumpulkan tiga run lokal di laptop RAM 7,1 GiB. Gemini menutup pekerjaan ini dengan memperbaiki `except httpx.TransportError: pass` di `m11_gguf.py`, menambahkan validasi & provenance `text_gguf`, menambah 2 unit test offline di `test_m11_lab.py`, serta mengarsipkan review terbaik ke `custom/reports/m11_reviews/` dan menghasilkan [m11_local_ai.md](../custom/reports/m11_local_ai.md) (`M11_EXACT_MATCH`). Hasil 4 periode BTC 1j (`24` sinyal): kontrol tanpa AI `+937,62 USD` (`8,00%` DD); `qwen2.5-coder:3b` (`24/24` valid) `+529,76 USD` (`−407,86 USD`, `3,64%` DD) karena menahan `14/14` SHORT dan menyetujui `10/10` LONG; `qwen3.5:4b` (`--text-gguf`) & `nemotron-3-nano:4b` (`--preload --mmap`) masing-masing `4/24` lalu timeout 90 detik di sinyal #5. Pasca-rebase ke `main` (`ff93f08`), Ruff, audit AST paper-only, `64/64` tes M11/OpenCode/M10.5/M10-4, dan `358/358` tes offline lengkap lulus (4 tes publik dikecualikan, 10 peringatan deprekasi Starlette/Alembic). Tidak ada perubahan API, web, atau worker.
+
 ### Verifikasi 1 Januari 2027
 
 Audit M9 dan M10 di atas acuan `92d898c` lulus 294 tes Python termasuk empat tes data publik. Terdapat 10 peringatan deprekasi Starlette dan Alembic. Ruff, audit AST paper-only, TypeScript, lint, format dan build Next.js lulus. Semua 43 tes Chromium pada build produksi dengan database sementara lulus setelah perubahan API, termasuk sesi, grafik, backtest dan tampilan mobile. PostgreSQL 18 sementara lulus siklus migrasi `fb08 → fb07 → fb08`, deduplikasi keputusan, pemulihan job serta pemulihan arsip. File JSON dan Markdown audit M10 cocok identik saat dihitung ulang. Docker tidak tersedia. [CI PR #16](https://github.com/RifkyTirta16/Asteria/actions/runs/53112556846) dan [CI main](https://github.com/RifkyTirta16/Asteria/actions/runs/53112629241) lulus.

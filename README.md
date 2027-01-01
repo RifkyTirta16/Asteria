@@ -52,6 +52,10 @@ Untuk menguji ketahanan secara lokal, ikuti [panduan M9](docs/OPERATIONS_M9.md) 
 
 [M10.5](docs/M10_5_TRADE_DIAGNOSTICS.md) menyediakan CLI offline `custom.research.m10_diagnostics` untuk memeriksa kontribusi harga, slippage, biaya, funding dan batas margin per transaksi. [Rincian BTC, ETH dan SOL](custom/reports/m10_diagnostics_90d.md) berasal dari simulasi historis.
 
+[Uji OpenCode lokal](docs/OPENCODE_TRIAL.md) menjalankan `python -m custom.research.opencode_trial` pada data historis BTC. Model di Ollama hanya boleh menahan atau menyetujui usulan yang telah lolos pemeriksaan risiko. Simulasi selesai setelah satu kali pemutaran data.
+
+[M11](docs/M11_LOCAL_AI_LAB.md) menyediakan CLI offline `custom.research.m11_lab` untuk membandingkan veto terstruktur `qwen2.5-coder:3b`, `qwen3.5:4b`, dan `nemotron-3-nano:4b` terhadap kontrol tanpa AI pada 4 periode BTC 1 jam ([hasil](../custom/reports/m11_local_ai.md)).
+
 ### Konfigurasi dan data
 
 - Launcher membaca variabel proses, lalu `.env` dan `data/local.env` sebagai cadangan. Lihat [.env.example](.env.example) untuk nama variabel. Kunci lokal dibuat sekali jika berkas cadangan belum ada.
