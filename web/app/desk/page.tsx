@@ -1,8 +1,10 @@
 "use client";
 
+import { SignalRadarPanel } from "@/components/desk/signal-radar-panel";
 import { useDataRefresh } from "@/lib/use-data-refresh";
 import { fmtUsd } from "@/lib/formatters";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Navbar } from "@/components/navbar";
 import { StatusBar } from "@/components/status-bar";
 import { Button } from "@/components/ui/button";
@@ -17,20 +19,40 @@ import {
   apiCopilotCancel,
   type DebateResult,
   type DebateRun,
+  type DeskStrategyProfile,
   type OverviewResponse,
   type ScreenerItem,
+  type SignalRadarItem,
   type CopilotTicket,
 } from "@/lib/api";
 
 const SYMBOLS = ["BTC", "ETH", "SOL", "HYPE", "DOGE", "SUI", "XRP"] as const;
+const VALID_PROFILES: ReadonlySet<string> = new Set([
+  "regime_filtered",
+  "baseline_legacy",
+  "range_mean_reversion",
+  "structural_trend_v2",
+]);
 
-export default function DeskPage() {
-  const [symbol, setSymbol] = useState("BTC");
+function DeskContent() {
+  const searchParams = useSearchParams();
+  const initialSymbol =
+    searchParams
+      .get("symbol")
+      ?.trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, "") || "BTC";
+  const rawProfile = searchParams.get("profile")?.trim() || "";
+  const initialProfile: DeskStrategyProfile = VALID_PROFILES.has(rawProfile)
+    ? (rawProfile as DeskStrategyProfile)
+    : "regime_filtered";
+  const rawSide = searchParams.get("side")?.trim().toUpperCase();
+  const initialSide: "LONG" | "SHORT" = rawSide === "SHORT" ? "SHORT" : "LONG";
+
+  const [symbol, setSymbol] = useState(initialSymbol);
   const [deskMode, setDeskMode] = useState<"deterministic" | "byok">("deterministic");
   const [byokProvider, setByokProvider] = useState("gemini");
-  const [strategyProfile, setStrategyProfile] = useState<
-    "regime_filtered" | "baseline_legacy" | "range_mean_reversion" | "structural_trend_v2"
-  >("regime_filtered");
+  const [strategyProfile, setStrategyProfile] = useState<DeskStrategyProfile>(initialProfile);
   const [leverage, setLeverage] = useState("3");
 
   const [debateResult, setDebateResult] = useState<DebateResult | null>(null);
@@ -44,7 +66,7 @@ export default function DeskPage() {
   const [screenerMap, setScreenerMap] = useState<Record<string, ScreenerItem>>({});
 
   // Copilot Ticket
-  const [copilotSide, setCopilotSide] = useState<"LONG" | "SHORT">("LONG");
+  const [copilotSide, setCopilotSide] = useState<"LONG" | "SHORT">(initialSide);
   const [ticket, setTicket] = useState<CopilotTicket | null>(null);
   const [ticketLoading, setTicketLoading] = useState(false);
   const [ticketStatus, setTicketStatus] = useState("");
@@ -208,13 +230,32 @@ export default function DeskPage() {
               AI RESEARCH DESK — ANALYST → BEAR SKEPTIC → HARDCODED RISKGATE
             </div>
             <div className="text-[11px] text-[#8b9bb4]">
-              Debat terstruktur 2 tahap dengan validasi RiskGate deterministik Python (SL wajib, risk ≤ 2%, R:R ≥ 2.0, leverage ≤ 10x).
+              Debat terstruktur 2 tahap dengan validasi RiskGate deterministik Python (SL wajib, risk ≤ 2%,
+              R:R ≥ 2.0, leverage ≤ 10x).
             </div>
           </div>
           <span className="px-2 py-0.5 bg-red-950/60 border border-red-500/40 text-red-300 text-[10px] font-bold">
             NO LLM EXECUTION AUTHORITY
           </span>
         </div>
+
+        <SignalRadarPanel
+          selectedSymbol={symbol}
+          strategyProfile={strategyProfile}
+          onStrategyProfileChange={(next) => {
+            setStrategyProfile(next);
+            setDebateResult(null);
+            setHistoryTime("");
+          }}
+          onSelectSignal={(item: SignalRadarItem) => {
+            setSymbol(item.symbol);
+            setDebateResult(null);
+            setHistoryTime("");
+            if (item.action === "LONG" || item.action === "SHORT") {
+              setCopilotSide(item.action);
+            }
+          }}
+        />
 
         {/* 3-Column Dense AI Research Workspace */}
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
@@ -319,7 +360,7 @@ export default function DeskPage() {
                         <option value="gemini">Gemini</option>
                         <option value="openai">OpenAI</option>
                         <option value="deepseek">DeepSeek</option>
-                        <option value="ollama">Ollama</option>
+                        <option value="ollama">Ollama (Lokal $0)</option>
                       </select>
                     ) : (
                       <select
@@ -358,7 +399,11 @@ export default function DeskPage() {
             {/* 3-Stage Output */}
             {debateResult ? (
               <div className="space-y-3 font-mono text-xs">
-                {historyTime && <p className="text-amber-300">ARSIP · {debateResult.symbol} · {historyTime} · {debateResult.strategy_profile}</p>}
+                {historyTime && (
+                  <p className="text-amber-300">
+                    ARSIP · {debateResult.symbol} · {historyTime} · {debateResult.strategy_profile}
+                  </p>
+                )}
                 {/* Stage 1: Analyst */}
                 <div className="terminal-panel">
                   <div className="terminal-panel-header px-3 py-1.5 flex items-center justify-between">
@@ -428,7 +473,8 @@ export default function DeskPage() {
                         <div className="p-2 bg-[#070a0f] border border-[#18202c]">
                           <div className="text-[9px] text-[#7c8da6]">SIZE</div>
                           <div className="text-cyan-300 font-bold">
-                            {Number(debateResult.decision.position_size_coins || 0).toFixed(4)} {debateResult.symbol}
+                            {Number(debateResult.decision.position_size_coins || 0).toFixed(4)}{" "}
+                            {debateResult.symbol}
                           </div>
                         </div>
                         <div className="p-2 bg-[#070a0f] border border-[#18202c]">
@@ -476,8 +522,8 @@ export default function DeskPage() {
               </div>
             ) : (
               <div className="terminal-panel p-8 text-center font-mono text-xs text-[#7c8da6]">
-                Pilih simbol dan klik <span className="text-amber-400 font-bold">RUN DEBATE</span> untuk menjalankan pipeline
-                Analyst → Bear Skeptic → RiskGate terhadap snapshot pasar live terbaru.
+                Pilih simbol dan klik <span className="text-amber-400 font-bold">RUN DEBATE</span> untuk
+                menjalankan pipeline Analyst → Bear Skeptic → RiskGate terhadap snapshot pasar live terbaru.
               </div>
             )}
           </section>
@@ -486,9 +532,7 @@ export default function DeskPage() {
           <aside className="xl:col-span-3 space-y-3">
             {/* Live Context for Selected Symbol */}
             <section className="terminal-panel">
-              <div className="terminal-panel-header px-3 py-1.5">
-                LIVE CONTEXT — {symbol}-PERP
-              </div>
+              <div className="terminal-panel-header px-3 py-1.5">LIVE CONTEXT — {symbol}-PERP</div>
               <div className="p-3 font-mono text-[11px] tabular-nums space-y-1.5">
                 {ctxMark !== undefined ? (
                   <>
@@ -507,7 +551,10 @@ export default function DeskPage() {
                         <div className="flex justify-between">
                           <span className="text-[#7c8da6]">1h ADX / ER</span>
                           <span>
-                            {tf1h?.adx_14 !== undefined && tf1h?.adx_14 !== null ? tf1h.adx_14.toFixed(1) : "—"} /{" "}
+                            {tf1h?.adx_14 !== undefined && tf1h?.adx_14 !== null
+                              ? tf1h.adx_14.toFixed(1)
+                              : "—"}{" "}
+                            /{" "}
                             {tf1h?.efficiency_ratio_20 !== undefined && tf1h?.efficiency_ratio_20 !== null
                               ? tf1h.efficiency_ratio_20.toFixed(2)
                               : "—"}
@@ -519,7 +566,9 @@ export default function DeskPage() {
                         <span className="text-[#7c8da6]">24h Change</span>
                         <span
                           className={
-                            (scr?.change_24h_pct ?? 0) >= 0 ? "text-emerald-400 font-bold" : "text-red-400 font-bold"
+                            (scr?.change_24h_pct ?? 0) >= 0
+                              ? "text-emerald-400 font-bold"
+                              : "text-red-400 font-bold"
                           }
                         >
                           {scr?.change_24h_pct !== null && scr?.change_24h_pct !== undefined
@@ -530,7 +579,11 @@ export default function DeskPage() {
                     )}
                     <div className="flex justify-between">
                       <span className="text-[#7c8da6]">Funding APR</span>
-                      <span>{ctxFundingApr !== null && ctxFundingApr !== undefined ? `${ctxFundingApr.toFixed(1)}%` : "—"}</span>
+                      <span>
+                        {ctxFundingApr !== null && ctxFundingApr !== undefined
+                          ? `${ctxFundingApr.toFixed(1)}%`
+                          : "—"}
+                      </span>
                     </div>
                     {mkt ? (
                       <div className="flex justify-between">
@@ -562,6 +615,12 @@ export default function DeskPage() {
                 <span className="text-[10px] text-red-400">PAPER</span>
               </div>
               <div className="p-3 font-mono text-xs space-y-3 tabular-nums">
+                {mkt?.regime_1h === "volatile_chop" && (
+                  <div className="p-2 border border-amber-500/50 bg-amber-950/30 text-[11px] text-amber-200 font-sans leading-relaxed">
+                    Peringatan: {symbol} sedang berada di kondisi <strong>CHOP</strong> (rawan whipsaw stop
+                    loss dua arah). Pastikan ukuran posisi kecil atau tunggu kondisi TRENDING.
+                  </div>
+                )}
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
@@ -649,5 +708,19 @@ export default function DeskPage() {
 
       <StatusBar />
     </div>
+  );
+}
+
+export default function DeskPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen flex items-center justify-center bg-[#05070a] font-mono text-xs text-[#7c8da6]">
+          Memuat AI Research Desk…
+        </div>
+      }
+    >
+      <DeskContent />
+    </Suspense>
   );
 }

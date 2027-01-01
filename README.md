@@ -52,6 +52,8 @@ Untuk menguji ketahanan secara lokal, ikuti [panduan M9](docs/OPERATIONS_M9.md) 
 
 [M10.5](docs/M10_5_TRADE_DIAGNOSTICS.md) menyediakan CLI offline `custom.research.m10_diagnostics` untuk memeriksa kontribusi harga, slippage, biaya, funding dan batas margin per transaksi. [Rincian BTC, ETH dan SOL](custom/reports/m10_diagnostics_90d.md) berasal dari simulasi historis.
 
+**Radar Sinyal Aktif (`GET /api/v1/desk/signals`)** memindai koin utama secara deterministik (`$0`, `PAPER ONLY`, baca-saja) dan menampilkan keputusan `LONG / SHORT / HOLD`, `Entry`, `Stop Loss`, `Take Profit`, `R:R`, dan alasan singkat Bahasa Indonesia di `/desk` dan `/dashboard` (serta pintasan `DESK` dari `/screener`).
+
 ### Konfigurasi dan data
 
 - Launcher membaca variabel proses, lalu `.env` dan `data/local.env` sebagai cadangan. Lihat [.env.example](.env.example) untuk nama variabel. Kunci lokal dibuat sekali jika berkas cadangan belum ada.

@@ -508,6 +508,41 @@ def test_m10_suite_graceful_fallback_when_reports_missing(monkeypatch, tmp_path)
     assert reports_service._load_m10_suite_summary() is None
 
 
+def test_desk_signals_radar_returns_deterministic_actions_without_auth(client):
+    r1 = client.get("/api/v1/desk/signals?symbols=BTC&strategy_profile=regime_filtered")
+    assert r1.status_code == 200, r1.text
+    body = r1.json()
+    assert body["paper_only"] is True
+    assert body["live_execution_blocked"] is True
+    assert body["no_auto_promotion"] is True
+    assert body["cached"] is False
+    assert body["strategy_profile"] == "regime_filtered"
+    assert len(body["signals"]) == 1
+    assert body["active_count"] + body["hold_count"] == 1
+
+    sig = body["signals"][0]
+    assert sig["symbol"] == "BTC"
+    assert sig["action"] in {"LONG", "SHORT", "HOLD"}
+    assert sig["reason_id"]
+    if sig["action"] == "HOLD":
+        assert sig["entry_price"] is None
+        assert sig["stop_loss"] is None
+        assert sig["take_profit"] is None
+    else:
+        assert sig["entry_price"] > 0
+        assert sig["stop_loss"] > 0
+        assert sig["take_profit"] > 0
+
+    r2 = client.get("/api/v1/desk/signals?symbols=BTC&strategy_profile=regime_filtered")
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["cached"] is True
+
+
+def test_desk_signals_rejects_invalid_strategy_profile(client):
+    r = client.get("/api/v1/desk/signals?strategy_profile=unknown_profile")
+    assert r.status_code == 400, r.text
+
+
 def test_backtest_job_user_isolation(client, monkeypatch):
     monkeypatch.setattr(
         "custom.api.routers.research.run_walk_forward",

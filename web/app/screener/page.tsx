@@ -133,8 +133,7 @@ export default function ScreenerPage() {
     }
   };
 
-  const sortIndicator = (key: SortKey) =>
-    sortBy === key ? (order === "desc" ? " ▼" : " ▲") : "";
+  const sortIndicator = (key: SortKey) => (sortBy === key ? (order === "desc" ? " ▼" : " ▲") : "");
 
   const totals = data?.totals;
   const highlights = data?.highlights;
@@ -158,24 +157,21 @@ export default function ScreenerPage() {
               TOTAL OI: <strong className="text-[#e6edf3]">{fmtCompactUsd(totals?.total_oi_usd)}</strong>
             </span>
             <span className="text-[#7c8da6]">
-              24H VOL: <strong className="text-[#e6edf3]">{fmtCompactUsd(totals?.total_volume_24h_usd)}</strong>
+              24H VOL:{" "}
+              <strong className="text-[#e6edf3]">{fmtCompactUsd(totals?.total_volume_24h_usd)}</strong>
             </span>
             <span className="text-[#7c8da6]">
-              BREADTH:{" "}
-              <strong className="text-emerald-400">{totals?.gainers_count ?? 0}▲</strong> /{" "}
+              BREADTH: <strong className="text-emerald-400">{totals?.gainers_count ?? 0}▲</strong> /{" "}
               <strong className="text-red-400">{totals?.losers_count ?? 0}▼</strong>
             </span>
             <span className="text-[#7c8da6]">
-              FUNDING:{" "}
-              <strong className="text-emerald-400">+{totals?.positive_funding_count ?? 0}</strong> /{" "}
+              FUNDING: <strong className="text-emerald-400">+{totals?.positive_funding_count ?? 0}</strong> /{" "}
               <strong className="text-red-400">-{totals?.negative_funding_count ?? 0}</strong>
             </span>
           </div>
           <div className="flex items-center gap-2">
             {data && (
-              <span className="text-[10px] text-[#697991]">
-                {data.cached ? "20s CACHE" : "LIVE FETCH"}
-              </span>
+              <span className="text-[10px] text-[#697991]">{data.cached ? "20s CACHE" : "LIVE FETCH"}</span>
             )}
             <Button variant="outline" size="sm" onClick={loadScreener}>
               REFRESH
@@ -347,7 +343,9 @@ export default function ScreenerPage() {
                             <button
                               type="button"
                               onClick={() => toggleWatch(r.symbol)}
-                              title={watchedSet.has(r.symbol) ? "Hapus dari Watchlist" : "Simpan ke Watchlist"}
+                              title={
+                                watchedSet.has(r.symbol) ? "Hapus dari Watchlist" : "Simpan ke Watchlist"
+                              }
                               className={`text-sm leading-none ${
                                 watchedSet.has(r.symbol)
                                   ? "text-amber-400"
@@ -369,11 +367,7 @@ export default function ScreenerPage() {
                         </td>
                         <td
                           className={`px-2 py-2 text-right font-bold ${
-                            chg === null
-                              ? "text-[#697991]"
-                              : chg >= 0
-                                ? "text-emerald-400"
-                                : "text-red-400"
+                            chg === null ? "text-[#697991]" : chg >= 0 ? "text-emerald-400" : "text-red-400"
                           }`}
                         >
                           {chg !== null ? `${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%` : "—"}
@@ -408,13 +402,21 @@ export default function ScreenerPage() {
                             {r.max_leverage ? `${r.max_leverage}x` : "—"}
                           </span>
                         </td>
-                        <td className="px-3 py-2 text-right">
-                          <Link
-                            href={`/terminal?symbol=${encodeURIComponent(r.symbol)}`}
-                            className="px-2 py-0.5 bg-[#111722] border border-[#2b3648] hover:border-amber-500 text-[10px] text-cyan-300 font-bold"
-                          >
-                            CHART →
-                          </Link>
+                        <td className="px-3 py-2 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <Link
+                              href={`/desk?symbol=${encodeURIComponent(r.symbol)}`}
+                              className="px-2 py-0.5 bg-[#111722] border border-[#2b3648] hover:border-amber-500 text-[10px] text-amber-300 font-bold"
+                            >
+                              DESK
+                            </Link>
+                            <Link
+                              href={`/terminal?symbol=${encodeURIComponent(r.symbol)}`}
+                              className="px-2 py-0.5 bg-[#111722] border border-[#2b3648] hover:border-amber-500 text-[10px] text-cyan-300 font-bold"
+                            >
+                              CHART →
+                            </Link>
+                          </div>
                         </td>
                       </tr>
                     );

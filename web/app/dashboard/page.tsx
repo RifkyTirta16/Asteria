@@ -1,5 +1,6 @@
 "use client";
 
+import { SignalRadarPanel } from "@/components/desk/signal-radar-panel";
 import { useDataRefresh } from "@/lib/use-data-refresh";
 import { fmtUsd, fmtCompactUsd } from "@/lib/formatters";
 import Link from "next/link";
@@ -119,10 +120,7 @@ export default function DashboardPage() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [ovRes, resRep] = await Promise.allSettled([
-        apiMarketsOverview(),
-        apiResearchReports(),
-      ]);
+      const [ovRes, resRep] = await Promise.allSettled([apiMarketsOverview(), apiResearchReports()]);
       if (ovRes.status === "fulfilled") {
         setOverview(ovRes.value);
         setError("");
@@ -186,7 +184,9 @@ export default function DashboardPage() {
             </span>
           </div>
           <div className="flex items-center gap-2">
-            {lastUpdated && <span className="text-[10px] text-[#697991] tabular-nums">SYNC {lastUpdated}</span>}
+            {lastUpdated && (
+              <span className="text-[10px] text-[#697991] tabular-nums">SYNC {lastUpdated}</span>
+            )}
             <Button variant="outline" size="sm" onClick={loadAll}>
               REFRESH
             </Button>
@@ -198,6 +198,9 @@ export default function DashboardPage() {
             {error}
           </div>
         )}
+
+        {/* Actionable Signal Radar (LONG / SHORT / HOLD) */}
+        <SignalRadarPanel compact />
 
         {/* Main 12-Col Institutional Workspace Grid */}
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
@@ -241,8 +244,7 @@ export default function DashboardPage() {
                         </tr>
                       ) : (
                         markets.map((m) => {
-                          const apr =
-                            m.funding_rate_annualized_pct ?? m.funding_rate_hourly * 24 * 365 * 100;
+                          const apr = m.funding_rate_annualized_pct ?? m.funding_rate_hourly * 24 * 365 * 100;
                           const imb = m.imbalance_ratio ?? 0;
                           return (
                             <tr key={m.symbol} className="hover:bg-[#111722] transition-colors">
@@ -282,7 +284,7 @@ export default function DashboardPage() {
                               <td className="px-3 py-2 text-center">
                                 <span
                                   className={`px-1.5 py-0.5 text-[10px] font-bold uppercase ${regimePill(
-                                    m.regime_1h
+                                    m.regime_1h,
                                   )}`}
                                 >
                                   {(m.regime_1h || "N/A").replace("_", " ")}
@@ -301,7 +303,10 @@ export default function DashboardPage() {
               <section className="lg:col-span-5 terminal-panel flex flex-col">
                 <div className="terminal-panel-header px-3 py-1.5 flex items-center justify-between gap-2">
                   <span className="truncate">MULTI-TF REGIME MATRIX (15M/1H/4H)</span>
-                  <Link href="/derivatives" className="text-[10px] text-cyan-400 hover:underline whitespace-nowrap shrink-0">
+                  <Link
+                    href="/derivatives"
+                    className="text-[10px] text-cyan-400 hover:underline whitespace-nowrap shrink-0"
+                  >
                     FULL MATRIX →
                   </Link>
                 </div>
@@ -338,7 +343,7 @@ export default function DashboardPage() {
                                   <td key={tf} className="py-2 text-center px-1">
                                     <span
                                       className={`inline-block w-full py-0.5 text-[10px] font-bold uppercase ${regimePill(
-                                        reg
+                                        reg,
                                       )}`}
                                     >
                                       {reg ? reg.replace("volatile_chop", "CHOP").toUpperCase() : "N/A"}
@@ -351,8 +356,7 @@ export default function DashboardPage() {
                                   ? `${tf1h.adx_14.toFixed(1)}`
                                   : "—"}{" "}
                                 /{" "}
-                                {tf1h?.efficiency_ratio_20 !== undefined &&
-                                tf1h?.efficiency_ratio_20 !== null
+                                {tf1h?.efficiency_ratio_20 !== undefined && tf1h?.efficiency_ratio_20 !== null
                                   ? tf1h.efficiency_ratio_20.toFixed(2)
                                   : "—"}
                               </td>
@@ -363,8 +367,10 @@ export default function DashboardPage() {
                     </tbody>
                   </table>
                   <p className="mt-2.5 text-[10px] font-mono text-[#697991] leading-relaxed">
-                    Filter rezim deterministik (ADX-14 &amp; Efficiency Ratio-20) memblokir entri baru pada kondisi
-                    <span className="text-cyan-300"> RANGING</span> untuk mencegah overtrading &amp; fee bleed.
+                    Filter rezim deterministik (ADX-14 &amp; Efficiency Ratio-20) memblokir entri baru pada
+                    kondisi
+                    <span className="text-cyan-300"> RANGING</span> untuk mencegah overtrading &amp; fee
+                    bleed.
                   </p>
                 </div>
               </section>
@@ -415,7 +421,10 @@ export default function DashboardPage() {
                               : (w.signal_quality || "N/A").replace(/_/g, " ").toUpperCase();
                           return (
                             <tr key={w.address} className="hover:bg-[#111722]">
-                              <td className="px-3 py-1.5 font-semibold text-[#e6edf3] max-w-[155px] truncate" title={w.label}>
+                              <td
+                                className="px-3 py-1.5 font-semibold text-[#e6edf3] max-w-[155px] truncate"
+                                title={w.label}
+                              >
                                 {w.label}
                               </td>
                               <td className="px-2 py-1.5 whitespace-nowrap">
@@ -490,8 +499,12 @@ export default function DashboardPage() {
                           <div className="text-[10px] text-[#7c8da6] truncate">{d.label}</div>
                         </div>
                         <div className="text-right shrink-0">
-                          <div className="text-cyan-300 font-semibold">{fmtCompactUsd(d.delta_notional_usd)}</div>
-                          <div className="text-[10px] text-[#697991]">{d.recorded_at_utc.slice(11, 19)} UTC</div>
+                          <div className="text-cyan-300 font-semibold">
+                            {fmtCompactUsd(d.delta_notional_usd)}
+                          </div>
+                          <div className="text-[10px] text-[#697991]">
+                            {d.recorded_at_utc.slice(11, 19)} UTC
+                          </div>
                         </div>
                       </div>
                     ))
@@ -608,18 +621,19 @@ export default function DashboardPage() {
                 <span className="text-[10px] text-[#7c8da6]">LIVE 1H</span>
               </div>
               <div className="p-3 space-y-3">
-                <PulseGauge
-                  score={pulse?.trend_score ?? 0}
-                  label={pulse?.regime_label ?? "NO DATA"}
-                />
+                <PulseGauge score={pulse?.trend_score ?? 0} label={pulse?.regime_label ?? "NO DATA"} />
                 <div className="grid grid-cols-2 gap-2 font-mono text-[11px] tabular-nums pt-2 border-t border-[#18202c]">
                   <div className="p-2 bg-[#070a0f] border border-[#141a24]">
                     <div className="text-[10px] text-[#7c8da6]">AVG ADX-14</div>
-                    <div className="text-xs font-bold text-[#e6edf3]">{pulse?.avg_adx_1h?.toFixed(1) ?? "—"}</div>
+                    <div className="text-xs font-bold text-[#e6edf3]">
+                      {pulse?.avg_adx_1h?.toFixed(1) ?? "—"}
+                    </div>
                   </div>
                   <div className="p-2 bg-[#070a0f] border border-[#141a24]">
                     <div className="text-[10px] text-[#7c8da6]">AVG ER-20</div>
-                    <div className="text-xs font-bold text-[#e6edf3]">{pulse?.avg_er_1h?.toFixed(3) ?? "—"}</div>
+                    <div className="text-xs font-bold text-[#e6edf3]">
+                      {pulse?.avg_er_1h?.toFixed(3) ?? "—"}
+                    </div>
                   </div>
                   <div className="p-2 bg-[#070a0f] border border-[#141a24]">
                     <div className="text-[10px] text-[#7c8da6]">AVG OB IMB</div>
@@ -653,7 +667,9 @@ export default function DashboardPage() {
               <div className="p-3 space-y-2 font-mono text-[11px] tabular-nums">
                 <div className="flex justify-between">
                   <span className="text-[#7c8da6]">Tracked Vaults</span>
-                  <span className="text-[#e6edf3] font-bold">{overview?.whale_totals?.tracked_wallets ?? 0}</span>
+                  <span className="text-[#e6edf3] font-bold">
+                    {overview?.whale_totals?.tracked_wallets ?? 0}
+                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#7c8da6]">Combined TVL</span>
@@ -678,7 +694,7 @@ export default function DashboardPage() {
                   <div className="px-2 py-1 bg-[#070a0f] border border-[#1b2432] text-[10px] text-[#a7b7ce]">
                     {overview?.exchange_flow?.status === "ok"
                       ? `ETH Net: ${overview.exchange_flow.net_inflow_eth} · Stables: ${fmtCompactUsd(
-                          overview.exchange_flow.net_inflow_usd_stablecoins
+                          overview.exchange_flow.net_inflow_usd_stablecoins,
                         )}`
                       : `STATUS: ${(overview?.exchange_flow?.status || "disabled_no_api_key").toUpperCase()}`}
                   </div>
