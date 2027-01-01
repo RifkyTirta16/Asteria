@@ -43,6 +43,17 @@ Stop yang bergerak juga dapat menutup posisi untung. Baris BTC mengikuti aset da
 - Untuk masuk tinjauan pemilik, kandidat harus positif, melampaui profil terbaik, menutup minimal 20 transaksi dan memiliki penurunan maksimum paling tinggi 15%. Ini pemeriksaan atas metrik yang dilaporkan. Tinjau juga asal data, kode, bukti replay dan sensitivitas biaya. `NO_AUTO_PROMOTION=True` dan `worker_activation_allowed=False` tetap berlaku sekalipun pemeriksaan lolos.
 - **Berikutnya** — Tetapkan satu hipotesis sebelum melihat data baru, misalnya apakah arah sinyal BTC saat tren 4 jam tidak sejalan berkaitan dengan kerugian. Catat juga sinyal yang dilewatkan. Bandingkan dengan aturan lama dan tanpa transaksi pada beberapa periode baru tanpa mengubah RiskGate, leverage atau stop selama pengukuran. Jangan memilih aturan dari uji akhir ini dan mengklaimnya sebagai bukti baru.
 
+## Eksperimen Hipotesis Struktural 4H (`M10-H1`)
+
+Tiga hipotesis struktural (`donchian_4h_trend`, `funding_carry_trend_4h`, `rel_strength_rotation_4h`) diuji tanpa *tuning* parameter pada **dua window 90 hari terpisah** (protokol identik `m10_baseline_v2`, termasuk biaya ganda):
+
+- **Window A (Recent 90d, `m10ds-db5d1102dc11`)**: [m10_hypotheses_recent90d.md](../custom/reports/m10_hypotheses_recent90d.md)
+- **Window B (Unseen Prior 90d, `m10ds-cb6a44205ebe`, `2026-07-05 → 2026-10-03 UTC`)**: [m10_audit_prior90d.md](../custom/reports/m10_audit_prior90d.md) & [m10_hypotheses_prior90d.md](../custom/reports/m10_hypotheses_prior90d.md)
+
+**Kesimpulan jujur (anti-cherry-picking):**
+- `funding_carry_trend_4h` mengalahkan baseline `1h` terbaik di **kedua uji akhir (`test`)** dan tetap positif di biaya ganda (`+1.06%` / stres `+0.88%`, PF `1.84`; dan `+5.56%` / stres `+5.03%`, PF `2.75`), **tetapi rugi besar di kedua periode validasi (`val`)**: `-6.73%` (`5` trx) dan `-12.19%` (`8` trx).
+- **0 dari 3 hipotesis lulus gerbang promosi M10** (seluruhnya gagal `sufficient_sample >= 20` transaksi OOS per window 18 hari). `NO_AUTO_PROMOTION=True` tetap mengunci worker produksi/paper.
+
 ## Reproduksi
 
 Bundle mentah di `runtime/m10_datasets` tersimpan lokal dan tidak masuk Git. Untuk mereproduksi hasil, gunakan **bundle yang sama** dan periksa hash lengkap terhadap manifest arsip. Menarik data hari ini menghasilkan periode lain. Simpan hasil percobaan di `runtime` agar arsip tetap utuh.
