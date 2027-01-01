@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { BacktestRunner } from "@/components/backtest-runner";
+import { M10AuditPanel } from "@/components/research/m10-audit-panel";
 import { Navbar } from "@/components/navbar";
 import { StatusBar } from "@/components/status-bar";
 import { Button } from "@/components/ui/button";
@@ -21,9 +22,7 @@ export default function ResearchPage() {
   const [report, setReport] = useState<ResearchReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [foldScheme, setFoldScheme] = useState<"anchored_expanding" | "rolling_window">(
-    "anchored_expanding"
-  );
+  const [foldScheme, setFoldScheme] = useState<"anchored_expanding" | "rolling_window">("anchored_expanding");
   const [selectedLabProfile, setSelectedLabProfile] = useState<string>("structural_trend_v2");
 
   useEffect(() => {
@@ -69,7 +68,8 @@ export default function ResearchPage() {
               QUANTITATIVE BACKTEST &amp; GRADUATION GATE LAB
             </div>
             <div className="text-[11px] text-[#8b9bb4]">
-              Walk-forward 202.71 hari (1h+4h, BTC/ETH/SOL) — hasil Out-of-Sample negatif dilaporkan objektif tanpa polesan.
+              Walk-forward 202.71 hari (1h+4h, BTC/ETH/SOL) — hasil Out-of-Sample negatif dilaporkan objektif
+              tanpa polesan.
             </div>
           </div>
           <span className="px-2 py-0.5 bg-red-950/70 border border-red-500/50 text-red-300 text-[10px] font-bold">
@@ -96,6 +96,9 @@ export default function ResearchPage() {
               <div className="font-bold text-amber-300">{gate?.verdict || "PAPER ONLY"}</div>
               <div className="text-[11px] text-[#cbd5e1] mt-1">{report.note}</div>
             </div>
+
+            {/* M10 v2 / M10-H1 / M10.5 Read-Only Archive Panel */}
+            <M10AuditPanel m10Suite={report.m10_suite ?? null} />
 
             {/* KPI Summary Row */}
             {summary && (
@@ -139,7 +142,8 @@ export default function ResearchPage() {
                   </div>
                   <div className="text-[10px] text-[#8b9bb4] mt-0.5">
                     PF {fmtNum(summary.regime_filtered_oos?.profit_factor)} · DD{" "}
-                    {fmtNum(summary.regime_filtered_oos?.max_drawdown_pct)}% ({summary.regime_filtered_oos?.total_trades ?? 0}T)
+                    {fmtNum(summary.regime_filtered_oos?.max_drawdown_pct)}% (
+                    {summary.regime_filtered_oos?.total_trades ?? 0}T)
                   </div>
                 </div>
                 <div className="terminal-panel p-3">
@@ -155,7 +159,8 @@ export default function ResearchPage() {
                   </div>
                   <div className="text-[10px] text-[#8b9bb4] mt-0.5">
                     PF {fmtNum(summary.baseline_legacy_oos?.profit_factor)} · DD{" "}
-                    {fmtNum(summary.baseline_legacy_oos?.max_drawdown_pct)}% ({summary.baseline_legacy_oos?.total_trades ?? 0}T)
+                    {fmtNum(summary.baseline_legacy_oos?.max_drawdown_pct)}% (
+                    {summary.baseline_legacy_oos?.total_trades ?? 0}T)
                   </div>
                 </div>
                 <div className="terminal-panel p-3">
@@ -179,7 +184,8 @@ export default function ResearchPage() {
               <section className="terminal-panel border-cyan-500/40">
                 <div className="terminal-panel-header px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-cyan-300">
-                    STRATEGY LAB V2 — 4-PROFILE WALK-FORWARD BENCHMARK ({labV2.evaluation_days ?? "—"} DAYS · ZERO OOS TUNING)
+                    STRATEGY LAB V2 — 4-PROFILE WALK-FORWARD BENCHMARK ({labV2.evaluation_days ?? "—"} DAYS ·
+                    ZERO OOS TUNING)
                   </span>
                   <span className="text-[10px] text-amber-300">
                     CHOP LEAK: {labV2.verdict?.regime_filtered_chop_trades_overall ?? 0} →{" "}
@@ -190,9 +196,7 @@ export default function ResearchPage() {
                 <div className="p-3 space-y-3 font-mono text-xs">
                   {labV2.verdict?.honest_verdict_id && (
                     <div className="p-2.5 border border-cyan-500/35 bg-cyan-950/20 text-[11px] space-y-1">
-                      <div className="font-bold text-cyan-300">
-                        {labV2.verdict.honest_verdict_id}
-                      </div>
+                      <div className="font-bold text-cyan-300">{labV2.verdict.honest_verdict_id}</div>
                       {labV2.hypothesis_pre_commitment && (
                         <div className="text-[10px] text-[#9fb0c7] leading-relaxed">
                           {labV2.hypothesis_pre_commitment}
@@ -272,9 +276,7 @@ export default function ResearchPage() {
                               <td className="px-2 py-2 text-right text-amber-300">
                                 {fmtNum(p.out_of_sample?.max_drawdown_pct)}%
                               </td>
-                              <td className="px-2 py-2 text-right">
-                                {p.out_of_sample?.total_trades ?? 0}
-                              </td>
+                              <td className="px-2 py-2 text-right">{p.out_of_sample?.total_trades ?? 0}</td>
                               <td className="px-2 py-2 text-right text-cyan-300">{chopTrades}</td>
                               <td className="px-2 py-2 text-right text-[#8b9bb4]">
                                 -${fmtNum(p.out_of_sample?.total_fees_usd)}
@@ -306,7 +308,8 @@ export default function ResearchPage() {
                             GATE INSPECTOR: {activeLabCard.profile}
                           </span>
                           <span className="text-[#8b9bb4]">
-                            {activeLabCard.graduation_passed_count}/{activeLabCard.graduation_total_checks} PASSED · LIVE LOCKED
+                            {activeLabCard.graduation_passed_count}/{activeLabCard.graduation_total_checks}{" "}
+                            PASSED · LIVE LOCKED
                           </span>
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
@@ -349,23 +352,17 @@ export default function ResearchPage() {
                           <tbody className="divide-y divide-[#141a24]">
                             {labV2.profiles.map((p) => {
                               const ms =
-                                labV2.multi_fold_summaries?.[foldScheme]?.profile_summaries?.[
-                                  p.profile
-                                ];
+                                labV2.multi_fold_summaries?.[foldScheme]?.profile_summaries?.[p.profile];
                               if (!ms) return null;
                               return (
                                 <tr key={p.profile}>
-                                  <td className="py-1 font-semibold text-[#e6edf3]">
-                                    {p.profile}
-                                  </td>
+                                  <td className="py-1 font-semibold text-[#e6edf3]">{p.profile}</td>
                                   <td className="py-1 text-right text-cyan-300">
                                     {ms.positive_oos_folds}/{ms.total_folds}
                                   </td>
                                   <td
                                     className={`py-1 text-right font-bold ${
-                                      (ms.mean_oos_return_pct ?? 0) >= 0
-                                        ? "text-emerald-400"
-                                        : "text-red-400"
+                                      (ms.mean_oos_return_pct ?? 0) >= 0 ? "text-emerald-400" : "text-red-400"
                                     }`}
                                   >
                                     {fmtPct(ms.mean_oos_return_pct)}
@@ -484,15 +481,14 @@ export default function ResearchPage() {
                                     (b.net_pnl_usd ?? 0) >= 0 ? "text-emerald-400" : "text-red-400"
                                   }`}
                                 >
-                                  {(b.net_pnl_usd ?? 0) >= 0 ? "+" : ""}$
-                                  {fmtNum(b.net_pnl_usd, 2)}
+                                  {(b.net_pnl_usd ?? 0) >= 0 ? "+" : ""}${fmtNum(b.net_pnl_usd, 2)}
                                 </td>
                                 <td className="px-3 py-1.5 text-right text-[#8b9bb4]">
                                   -${fmtNum(b.total_fees_usd, 2)}
                                 </td>
                               </tr>
                             );
-                          })
+                          }),
                         )}
                       </tbody>
                     </table>
@@ -503,7 +499,9 @@ export default function ResearchPage() {
               {/* Right 5 cols: Objective 6-Check Graduation Gate */}
               <section className="xl:col-span-5 terminal-panel flex flex-col">
                 <div className="terminal-panel-header px-3 py-1.5 flex items-center justify-between">
-                  <span>GRADUATION GATE ({gate?.passed ?? 0} / {gate?.total ?? 6} PASSED)</span>
+                  <span>
+                    GRADUATION GATE ({gate?.passed ?? 0} / {gate?.total ?? 6} PASSED)
+                  </span>
                   <span className="text-[10px] text-red-400">LIVE LOCKED</span>
                 </div>
                 <div className="p-3 space-y-2.5 font-mono text-xs">

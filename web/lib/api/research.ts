@@ -88,6 +88,150 @@ export interface ResearchReport {
   trade_regime_breakdown?: Record<string, { overall?: Record<string, ReportMetrics> }>;
   multi_fold?: Record<string, { folds: ResearchFold[] }>;
   strategy_lab_v2?: StrategyLabV2Summary | null;
+  m10_suite?: M10SuiteSummary | null;
+}
+
+export interface M10WindowSplit {
+  bars: number;
+  start_ms: number;
+  end_ms: number;
+  ratio: number;
+}
+
+export interface M10EvaluationProtocol {
+  validation: M10WindowSplit;
+  test: M10WindowSplit;
+  initial_balance_usd: number;
+  requested_leverage: number;
+  taker_fee_bps: number;
+  slippage_bps: number;
+  stress_multiplier: number;
+  reset_portfolio: boolean;
+  close_open_at_end: boolean;
+}
+
+export interface M10BaselineProfileRow {
+  profile: string;
+  validation_return_pct: number;
+  validation_trades: number;
+  oos_return_pct: number;
+  oos_trades: number;
+  stress_return_pct: number;
+  stress_trades: number;
+  oos_buy_and_hold_pct: number;
+  oos_max_drawdown_pct: number;
+  oos_win_rate_pct: number;
+  oos_profit_factor: number | null;
+  oos_expectancy_usd: number;
+  oos_fees_usd: number;
+  oos_funding_usd: number;
+}
+
+export interface M10HypothesisRow extends M10BaselineProfileRow {
+  hypothesis: string;
+  gate_passed: boolean;
+  gate_failed_checks: string[];
+}
+
+export interface M10HypothesisLabBlock {
+  schema_version?: string | null;
+  baseline_best_oos_profile?: string | null;
+  baseline_best_oos_return_pct?: number | null;
+  best_hypothesis?: string | null;
+  best_hypothesis_oos_return_pct?: number | null;
+  hypotheses: M10HypothesisRow[];
+  paper_only: boolean;
+  no_auto_promotion: boolean;
+  worker_activation_allowed: boolean;
+}
+
+export interface M10DiagnosticsSummaryRow {
+  portfolio: string;
+  profile: string;
+  losses: number;
+  trades: number;
+  price_usd: number;
+  slippage_usd: number;
+  fees_usd: number;
+  funding_usd: number;
+  floor_usd: number;
+  net_usd: number;
+  return_pct: number;
+}
+
+export interface M10DiagnosticsSideMetric {
+  trades: number;
+  net_usd: number;
+}
+
+export interface M10DiagnosticsTradeRow {
+  opened_utc: string;
+  symbol: string;
+  side: string;
+  regime_1h: string;
+  bias_4h: string;
+  hours: number;
+  exit: string;
+  price_usd: number;
+  net_usd: number;
+  loss_stage: string | null;
+}
+
+export interface M10DiagnosticsCaseSummary {
+  portfolio: string;
+  profile: string;
+  losses: number;
+  negative_price_losses: number;
+  execution_flips: number;
+  funding_flips: number;
+  sides: Record<
+    string,
+    {
+      validation: M10DiagnosticsSideMetric | null;
+      test: M10DiagnosticsSideMetric | null;
+    }
+  >;
+  trades: M10DiagnosticsTradeRow[];
+}
+
+export interface M10DiagnosticsBlock {
+  dataset_id: string;
+  test_window_label?: string | null;
+  validation_window_label?: string | null;
+  test_summary: M10DiagnosticsSummaryRow[];
+  validation_summary: M10DiagnosticsSummaryRow[];
+  cases: M10DiagnosticsCaseSummary[];
+}
+
+export interface M10SuiteWindow {
+  window_id: string;
+  label: string;
+  schema_version?: string | null;
+  dataset_id: string;
+  dataset_hash: string;
+  dataset_complete: boolean;
+  symbols: string[];
+  train_ratio?: number | null;
+  paper_only: boolean;
+  no_auto_promotion: boolean;
+  worker_activation_allowed: boolean;
+  budget_approved_usd: number;
+  evaluation: M10EvaluationProtocol;
+  best_oos_profile?: string | null;
+  best_oos_return_pct?: number | null;
+  profiles: M10BaselineProfileRow[];
+  hypotheses: M10HypothesisLabBlock | null;
+  diagnostics: M10DiagnosticsBlock | null;
+}
+
+export interface M10SuiteSummary {
+  schema_version: string;
+  paper_only: boolean;
+  no_auto_promotion: boolean;
+  worker_activation_allowed: boolean;
+  budget_approved_usd: number;
+  min_sample_trades: number;
+  windows: M10SuiteWindow[];
 }
 
 export interface StrategyLabV2ProfileSummary {
