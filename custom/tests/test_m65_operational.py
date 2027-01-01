@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import secrets
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -235,10 +236,25 @@ async def test_other_provider_shapes(provider):
     def respond(req):
         if provider == "gemini":
             assert "x-goog-api-key" in req.headers and not req.url.query
+            assert str(req.url).endswith("/models/gemini-3.5-flash-lite:generateContent")
+            body = json.loads(req.content.decode("utf-8"))
+            gen_cfg = body["generationConfig"]
+            assert gen_cfg["thinkingConfig"] == {"thinkingLevel": "MINIMAL"}
+            assert "thinkingBudget" not in gen_cfg["thinkingConfig"]
+            assert "temperature" not in gen_cfg
             return httpx.Response(
                 200,
                 json={
-                    "candidates": [{"content": {"parts": [{"text": "APPROVE"}]}}],
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"thought": True, "text": "HOLD"},
+                                    {"text": "APPROVE"},
+                                ]
+                            }
+                        }
+                    ],
                     "usageMetadata": {"promptTokenCount": 12, "totalTokenCount": 14},
                 },
             )

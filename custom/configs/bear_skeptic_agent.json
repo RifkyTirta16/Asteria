@@ -15,7 +15,7 @@
   "config": {
     "model": {
       "provider": "gemini",
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-3.5-flash-lite",
       "temperature": 0.15,
       "max_tokens": 2048
     },

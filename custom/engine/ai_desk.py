@@ -41,6 +41,7 @@ SUPPORTED_STRATEGY_PROFILES = frozenset(
     {"regime_filtered", "baseline_legacy", "range_mean_reversion", "structural_trend_v2"}
 )
 DEFAULT_CLOUD_TIMEOUT_SECONDS = 30.0
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_OLLAMA_TIMEOUT_SECONDS = 180.0
 DEFAULT_OLLAMA_NUM_PREDICT = 512
 
@@ -331,7 +332,7 @@ class AITradingDesk:
             if self._get_api_key("gemini"):
                 return (
                     "gemini",
-                    os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash",
+                    os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL,
                     None,
                 )
             if self._get_api_key("openai"):
@@ -355,7 +356,11 @@ class AITradingDesk:
                 if not self.allow_fallback:
                     raise LLMProviderError(msg)
                 return "deterministic", None, f"{msg} Fell back to deterministic rule-based engine."
-            return "gemini", os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash", None
+            return (
+                "gemini",
+                os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL,
+                None,
+            )
 
         if requested == "openai":
             if not self._get_api_key("openai"):
@@ -408,14 +413,18 @@ class AITradingDesk:
                     "x-goog-api-key": api_key,
                     "Content-Type": "application/json",
                 }
+                generation_config: dict[str, Any] = {
+                    "maxOutputTokens": max_tokens,
+                    "responseMimeType": "application/json",
+                }
+                if model_id.startswith(("gemini-3", "gemini-4", "gemini-helium")):
+                    generation_config["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
+                else:
+                    generation_config["temperature"] = temperature
                 payload = {
                     "system_instruction": {"parts": [{"text": system_prompt}]},
                     "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-                    "generationConfig": {
-                        "temperature": temperature,
-                        "maxOutputTokens": max_tokens,
-                        "responseMimeType": "application/json",
-                    },
+                    "generationConfig": generation_config,
                 }
                 resp = client.post(url, headers=headers, json=payload)
                 resp.raise_for_status()
@@ -424,7 +433,11 @@ class AITradingDesk:
                 if not candidates:
                     raise LLMProviderError("Gemini response contained no candidates.")
                 parts = (candidates[0].get("content") or {}).get("parts") or []
-                raw_text = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict))
+                raw_text = "".join(
+                    str(p.get("text", ""))
+                    for p in parts
+                    if isinstance(p, dict) and not p.get("thought")
+                )
 
             elif provider in ("openai", "deepseek"):
                 if provider == "openai":
@@ -481,7 +494,22 @@ class AITradingDesk:
                 raise LLMProviderError(f"Unsupported LLM provider: {provider!r}")
 
         except (httpx.HTTPError, json.JSONDecodeError, ValueError) as exc:
-            safe_err = _redact_secrets(str(exc), (active_api_key,))
+            err_text = str(exc)
+            if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+                detail_msg = ""
+                try:
+                    err_body = exc.response.json()
+                    if isinstance(err_body, dict):
+                        err_obj = err_body.get("error")
+                        if isinstance(err_obj, dict) and err_obj.get("message"):
+                            detail_msg = str(err_obj["message"])
+                        elif err_body.get("detail"):
+                            detail_msg = str(err_body["detail"])
+                except ValueError:
+                    detail_msg = ""
+                if detail_msg:
+                    err_text = f"{err_text} — {detail_msg[:200]}"
+            safe_err = _redact_secrets(err_text, (active_api_key,))
             raise LLMProviderError(f"{provider} request/response error: {safe_err}") from exc
         finally:
             if owns_client:
@@ -762,6 +790,7 @@ __all__ = [
     "AITradingDesk",
     "DEFAULT_CLOUD_TIMEOUT_SECONDS",
     "DEFAULT_CONFIGS_DIR",
+    "DEFAULT_GEMINI_MODEL",
     "DEFAULT_OLLAMA_NUM_PREDICT",
     "DEFAULT_OLLAMA_TIMEOUT_SECONDS",
     "LLMProviderError",

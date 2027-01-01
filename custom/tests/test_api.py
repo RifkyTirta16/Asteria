@@ -430,6 +430,8 @@ def test_desk_debate_requires_real_snapshot_and_returns_verdict(client):
     body = r.json()
     assert body["paper_only"] is True
     assert body["live_execution_blocked"] is True
+    assert body["analysis_mode"] == "deterministic_fallback"
+    assert body["provider_used"] == "deterministic"
     assert body["mark_price"] > 0
     assert "verdict" in body
     assert "analyst" in body and "skeptic" in body

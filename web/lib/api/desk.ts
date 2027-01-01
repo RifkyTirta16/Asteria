@@ -29,6 +29,8 @@ export interface DebateRequest {
 export interface DebateResult {
   symbol: string;
   mode: string;
+  analysis_mode?: "llm" | "deterministic_fallback" | string;
+  provider_used?: string;
   strategy_profile?: string;
   mark_price?: number;
   verdict: string;
