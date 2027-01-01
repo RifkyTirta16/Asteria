@@ -1,0 +1,201 @@
+{
+  "model": "qwen2.5-coder:3b",
+  "digest": "f72c60cabf6237b07f6e632b2c48d533cef25eda2efbd34bed21c5e9c01e6225",
+  "ollama": "0.40.16",
+  "protocol": "ffdeacf67de6c66d21659f88efa1256a0c4545f38334bb2c277454d669a289ed",
+  "signals": "44006b92c61d55e9b4239cf5c66a51bffa51b9bf4d404cbf7fc5e797affe7906",
+  "votes": [
+    {
+      "id": "m10ds-9582f48121ef/2026-08-14T10:00:00+00:00",
+      "seconds": 27.445,
+      "answer": {
+        "analyst": "mixed",
+        "skeptic": "chop"
+      }
+    },
+    {
+      "id": "m10ds-9582f48121ef/2026-08-20T03:00:00+00:00",
+      "seconds": 5.794,
+      "answer": {
+        "analyst": "support",
+        "skeptic": "clear"
+      }
+    },
+    {
+      "id": "m10ds-9582f48121ef/2026-08-21T00:00:00+00:00",
+      "seconds": 5.083,
+      "answer": {
+        "analyst": "support",
+        "skeptic": "clear"
+      }
+    },
+    {
+      "id": "m10ds-9582f48121ef/2026-08-21T12:00:00+00:00",
+      "seconds": 5.207,
+      "answer": {
+        "analyst": "support",
+        "skeptic": "clear"
+      }
+    },
+    {
+      "id": "m10ds-cb6a44205ebe/2026-09-15T18:00:00+00:00",
+      "seconds": 6.203,
+      "answer": {
+        "analyst": "oppose",
+        "skeptic": "chop"
+      }
+    },
+    {
+      "id": "m10ds-cb6a44205ebe/2026-09-19T00:00:00+00:00",
+      "seconds": 10.469,
+      "answer": {
+        "analyst": "support",
+        "skeptic": "clear"
+      }
+    },
+    {
+      "id": "m10ds-cb6a44205ebe/2026-09-21T22:00:00+00:00",
+      "seconds": 5.924,
+      "answer": {
+        "analyst": "support",
+        "skeptic": "clear"
+      }
+    },
+    {
+      "id": "m10ds-cb6a44205ebe/2026-10-02T06:00:00+00:00",
+      "seconds": 5.491,
+      "answer": {
+        "analyst": "support",
+        "skeptic": "clear"
+      }
+    },
+    {
+      "id": "m10ds-958154c01b39/2026-11-09T00:00:00+00:00",
+      "seconds": 5.505,
+      "answer": {
+        "analyst": "mixed",
+        "skeptic": "chop"
+      }
+    },
+    {
+      "id": "m10ds-958154c01b39/2026-11-12T12:00:00+00:00",
+      "seconds": 5.282,
+      "answer": {
+        "analyst": "mixed",
+        "skeptic": "chop"
+      }
+    },
+    {
+      "id": "m10ds-958154c01b39/2026-11-13T07:00:00+00:00",
+      "seconds": 5.437,
+      "answer": {
+        "analyst": "mixed",
+        "skeptic": "chop"
+      }
+    },
+    {
+      "id": "m10ds-958154c01b39/2026-11-14T21:00:00+00:00",
+      "seconds": 6.459,
+      "answer": {
+        "analyst": "oppose",
+        "skeptic": "chop"
+      }
+    },
+    {
+      "id": "m10ds-958154c01b39/2026-11-20T17:00:00+00:00",
+      "seconds": 7.311,
+      "answer": {
+        "analyst": "mixed",
+        "skeptic": "chop"
+      }
+    },
+    {
+      "id": "m10ds-958154c01b39/2026-11-22T03:00:00+00:00",
+      "seconds": 5.775,
+      "answer": {
+        "analyst": "mixed",
+        "skeptic": "chop"
+      }
+    },
+    {
+      "id": "m10ds-958154c01b39/2026-11-24T10:00:00+00:00",
+      "seconds": 5.483,
+      "answer": {
+        "analyst": "oppose",
+        "skeptic": "chop"
+      }
+    },
+    {
+      "id": "m10ds-db5d1102dc11/2026-12-14T14:00:00+00:00",
+      "seconds": 5.185,
+      "answer": {
+        "analyst": "mixed",
+        "skeptic": "chop"
+      }
+    },
+    {
+      "id": "m10ds-db5d1102dc11/2026-12-15T05:00:00+00:00",
+      "seconds": 5.932,
+      "answer": {
+        "analyst": "oppose",
+        "skeptic": "chop"
+      }
+    },
+    {
+      "id": "m10ds-db5d1102dc11/2026-12-16T09:00:00+00:00",
+      "seconds": 6.145,
+      "answer": {
+        "analyst": "mixed",
+        "skeptic": "chop"
+      }
+    },
+    {
+      "id": "m10ds-db5d1102dc11/2026-12-18T13:00:00+00:00",
+      "seconds": 5.586,
+      "answer": {
+        "analyst": "mixed",
+        "skeptic": "chop"
+      }
+    },
+    {
+      "id": "m10ds-db5d1102dc11/2026-12-21T10:00:00+00:00",
+      "seconds": 6.381,
+      "answer": {
+        "analyst": "oppose",
+        "skeptic": "chop"
+      }
+    },
+    {
+      "id": "m10ds-db5d1102dc11/2026-12-24T10:00:00+00:00",
+      "seconds": 5.892,
+      "answer": {
+        "analyst": "support",
+        "skeptic": "clear"
+      }
+    },
+    {
+      "id": "m10ds-db5d1102dc11/2026-12-25T02:00:00+00:00",
+      "seconds": 5.516,
+      "answer": {
+        "analyst": "support",
+        "skeptic": "clear"
+      }
+    },
+    {
+      "id": "m10ds-db5d1102dc11/2026-12-30T16:00:00+00:00",
+      "seconds": 5.243,
+      "answer": {
+        "analyst": "support",
+        "skeptic": "clear"
+      }
+    },
+    {
+      "id": "m10ds-db5d1102dc11/2026-12-31T07:00:00+00:00",
+      "seconds": 6.461,
+      "answer": {
+        "analyst": "support",
+        "skeptic": "clear"
+      }
+    }
+  ]
+}
