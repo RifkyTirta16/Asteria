@@ -68,6 +68,12 @@ Codex mengerjakan [CLI offline dan dua laporan](M10_5_TRADE_DIAGNOSTICS.md) dari
 
 Pasca-rebase ke `main` (`77e57e7`, setelah PR #17 dan PR #19), suite M10 + M10-H1 + M10.5 lulus **37/37**, suite offline lengkap lulus **305/305** (4 tes publik dikecualikan, 10 peringatan deprekasi Starlette dan Alembic), Ruff dan audit AST paper-only lulus (`0` temuan), serta kedua laporan Markdown M10.5 cocok byte-per-byte.
 
+### Eksperimen OpenCode lokal
+
+Codex menguji [CLI BTC dengan OpenCode dan Ollama](OPENCODE_TRIAL.md) dalam checkout terpisah di atas `6142ccb`. Satu usulan per eksekusi secara bawaan. Penyaring opsional hanya menerima usulan yang telah lolos pemeriksaan risiko. Kegagalan teknis menghentikan panggilan model berikutnya. Belum ada bukti peningkatan hasil. Tidak ada kontrak web, perubahan worker, aktivasi AI cloud atau tugas UI untuk Gemini.
+
+Pada 1 Januari 2027, 84 tes terkait lulus saat dijalankan terpisah dari model, termasuk 13 tes OpenCode. Ada tiga peringatan deprekasi Alembic. Percobaan sebelumnya terhenti saat membuka SQLite di sandbox dan uji serentak mencapai batas 240 detik. Ruff, audit AST paper-only serta perbandingan JSON dan Markdown benchmark M10 lulus. Pengujian ulang masukan yang tercatat mengonfirmasi penghentian panggilan setelah satu timeout. Dua pengujian model menggunakan periode yang sama sehingga hasilnya tidak boleh dijumlahkan.
+
 ### Verifikasi 1 Januari 2027
 
 Audit M9 dan M10 di atas acuan `92d898c` lulus 294 tes Python termasuk empat tes data publik. Terdapat 10 peringatan deprekasi Starlette dan Alembic. Ruff, audit AST paper-only, TypeScript, lint, format dan build Next.js lulus. Semua 43 tes Chromium pada build produksi dengan database sementara lulus setelah perubahan API, termasuk sesi, grafik, backtest dan tampilan mobile. PostgreSQL 18 sementara lulus siklus migrasi `fb08 → fb07 → fb08`, deduplikasi keputusan, pemulihan job serta pemulihan arsip. File JSON dan Markdown audit M10 cocok identik saat dihitung ulang. Docker tidak tersedia. [CI PR #16](https://github.com/RifkyTirta16/Asteria/actions/runs/53112556846) dan [CI main](https://github.com/RifkyTirta16/Asteria/actions/runs/53112629241) lulus.

@@ -49,6 +49,10 @@ Pertahankan konfigurasi standar jika tidak memerlukan Telegram. Untuk mengaktifk
 
 Jalankan [diagnosis transaksi](docs/M10_5_TRADE_DIAGNOSTICS.md) dengan `python -m custom.research.m10_diagnostics` pada checkout riset lokal. CLI membaca bundle dan laporan M10 v2 dari disk. Tidak perlu deployment, migrasi, variabel lingkungan baru atau restart daemon untuk menjalankan analisis ini.
 
+## OpenCode lokal
+
+[Uji OpenCode](docs/OPENCODE_TRIAL.md) memakai `python -m custom.research.opencode_trial` pada laptop yang menjalankan Ollama di `127.0.0.1:11434`. Biarkan akses Ollama terbatas pada laptop. Perintah ini tidak memerlukan kunci API, akses akun, migrasi, perubahan daemon M9 atau konfigurasi Vercel. Semua posisi simulasi disimpan di memori selama pengujian.
+
 ## Layanan terpisah
 
 

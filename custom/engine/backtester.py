@@ -23,6 +23,7 @@ import bisect
 import json
 import math
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional, Sequence
 
@@ -71,6 +72,21 @@ def _ms_to_utc(timestamp_ms: int) -> datetime:
     return datetime.fromtimestamp(timestamp_ms / 1000.0, tz=timezone.utc)
 
 
+@dataclass(frozen=True, slots=True)
+class PaperSetup:
+    """Immutable, point-in-time public inputs for an optional veto after RiskGate."""
+
+    close_utc: str
+    symbol: str
+    side: str
+    entry: float
+    stop: float
+    target: float
+    regime_1h: str
+    trend_4h: str
+    funding_hourly: float
+
+
 class WalkForwardBacktester:
     """Zero-lookahead walk-forward backtester evaluating the deterministic engine."""
 
@@ -89,6 +105,7 @@ class WalkForwardBacktester:
         snapshot_store: Optional[SnapshotStore] = None,
         snapshot_staleness_ms: Optional[int] = None,
         entry_veto: Callable[[Sequence[Candle]], str | None] | None = None,
+        review_setup: Callable[[PaperSetup], str] | None = None,
     ) -> None:
         if not math.isfinite(initial_balance_usd) or initial_balance_usd <= 0.0:
             raise ValueError(f"initial_balance_usd must be finite and > 0, got {initial_balance_usd}")
@@ -136,6 +153,7 @@ class WalkForwardBacktester:
             else bool(enable_trailing_stop)
         )
         self.entry_veto = entry_veto
+        self.review_setup = review_setup
         self.snapshot_store: Optional[SnapshotStore] = snapshot_store
         self.snapshot_staleness_ms: Optional[int] = (
             None if snapshot_staleness_ms is None else int(snapshot_staleness_ms)
@@ -619,6 +637,20 @@ class WalkForwardBacktester:
                                 end = bisect.bisect_right(ts_by_sym_tf[sym]["1h"], bar_ts)
                                 start = max(0, end - _MAX_INDICATOR_LOOKBACK)
                                 veto_reason = self.entry_veto(candles_by_sym_tf[sym]["1h"][start:end])
+                            if not cash_buffer_blocked and veto_reason is None and self.review_setup:
+                                setup = PaperSetup(
+                                    close_utc=bar_close_dt.isoformat(),
+                                    symbol=sym,
+                                    side=decision.side,
+                                    entry=decision.entry_price,
+                                    stop=decision.stop_loss,
+                                    target=decision.take_profit,
+                                    regime_1h=tf_1h.regime if tf_1h else "unknown",
+                                    trend_4h=tf_4h.trend_bias if tf_4h else "neutral",
+                                    funding_hourly=markets_now[sym].funding_rate_hourly,
+                                )
+                                if self.review_setup(setup) != "APPROVE":
+                                    veto_reason = "paper_review_hold"
                             if not cash_buffer_blocked and veto_reason is None:
                                 opened = trader.open_position(
                                     decision=decision,
@@ -826,6 +858,7 @@ class WalkForwardBacktester:
 
 __all__ = [
     "WalkForwardBacktester",
+    "PaperSetup",
     "_classify_analyst_block_reason",
     "_classify_risk_rejection_reasons",
     "_classify_skeptic_veto_reasons",
