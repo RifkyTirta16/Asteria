@@ -132,6 +132,8 @@ async def desk_debate(
     result = {
         "symbol": symbol,
         "mode": resolved_mode,
+        "analysis_mode": debate.analysis_mode,
+        "provider_used": debate.provider_used,
         "strategy_profile": strategy_profile,
         "mark_price": mkt.mark_price,
         "verdict": debate.skeptic_opinion.stance,

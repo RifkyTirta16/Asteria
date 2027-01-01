@@ -362,6 +362,8 @@ async def test_m4_concurrent_budget_boundary_timeout_hold_and_month_rollover(tmp
     # Seed one user + automation state with daily_limit allowing EXACTLY 1 call (not 2).
     one_call_cost = compute_ai_cost_usd("gemini-2.5-flash", 10_000, 2_000)
     assert one_call_cost is not None and one_call_cost > 0.0
+    assert compute_ai_cost_usd("gemini-3.5-flash-lite", 1_000_000, 1_000_000) == pytest.approx(2.80)
+    assert compute_ai_cost_usd("gemini-helium", 1_000_000, 1_000_000) == pytest.approx(9.00)
     tight_limit = round(one_call_cost * 1.5, 8)  # 1 call fits, 2 calls exceed!
 
     async with session_maker() as setup_sess:
@@ -522,7 +524,7 @@ async def test_m4_worker_ai_fallback_required_hold_and_export_delete_guard(
         assert start_res.status_code == 200
 
         # Enable AI with deterministic fallback allowed (`ai_requires_opinion=False`) & tight daily limit.
-        one_call = compute_ai_cost_usd("gemini-2.5-flash", 2000, 512)
+        one_call = compute_ai_cost_usd("gemini-3.5-flash-lite", 2000, 512)
         assert one_call is not None
         pol_res = await client.put(
             "/api/v1/automation/ai-policy",

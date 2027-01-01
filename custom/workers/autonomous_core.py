@@ -187,7 +187,7 @@ async def evaluate_account_closed_candle(
         Callable[[str, RiskConfig, MarketWhaleSnapshot, str], AIAdviceOutcome | Awaitable[AIAdviceOutcome]]
     ] = None,
     ai_provider: str = "gemini",
-    ai_model: str = "gemini-2.5-flash",
+    ai_model: str = "gemini-3.5-flash-lite",
     ai_max_input_tokens: int = 2000,
     ai_max_output_tokens: int = 512,
     before_commit_hook: Optional[Callable[[], None]] = None,
