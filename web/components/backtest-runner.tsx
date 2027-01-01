@@ -218,24 +218,29 @@ export function BacktestRunner() {
               return (
                 <li
                   key={item.job_id}
-                  className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-[#070a0f] border border-[#1c2635] px-2 py-1"
+                  className="text-[11px] bg-[#070a0f] border border-[#1c2635] px-2 py-1 space-y-1"
                 >
-                  <span className="text-slate-300 truncate">{label}</span>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className={statusTone}>{item.status.toUpperCase()}</span>
-                    {item.status === "completed" && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setError("");
-                          setResult(item.result);
-                        }}
-                        className="px-1.5 py-0.5 border border-cyan-500/40 text-cyan-300 hover:bg-cyan-950/40 focus:outline-none focus:ring-1 focus:ring-cyan-400"
-                      >
-                        LIHAT
-                      </button>
-                    )}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-slate-300 truncate">{label}</span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className={statusTone}>{item.status.toUpperCase()}</span>
+                      {item.status === "completed" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setError("");
+                            setResult(item.result);
+                          }}
+                          className="px-1.5 py-0.5 border border-cyan-500/40 text-cyan-300 hover:bg-cyan-950/40 focus:outline-none focus:ring-1 focus:ring-cyan-400"
+                        >
+                          LIHAT
+                        </button>
+                      )}
+                    </div>
                   </div>
+                  {item.status === "failed" && item.error && (
+                    <p className="text-[10px] text-red-300/90 break-words">{item.error}</p>
+                  )}
                 </li>
               );
             })}

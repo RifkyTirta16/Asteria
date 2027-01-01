@@ -571,3 +571,35 @@ def test_sqlite_rotation_only_removes_generated_archives(tmp_path):
     assert removed == [first]
     assert verify_sqlite_backup(second)
     assert unrelated.read_text() == "manual"
+
+
+@pytest.mark.asyncio
+async def test_expire_for_user_safe_with_loaded_sqlite_orm_rows(m9_factory):
+    from custom.storage.repos.backtests import BacktestJobRepository
+
+    factory, user_id, _account_id = m9_factory
+    async with factory() as session:
+        await BacktestJobRepository(session).create_job(
+            job_id="job_stale_loaded",
+            user_id=user_id,
+            symbol="BTC",
+            strategy_profile="regime_filtered",
+            days=7,
+            now_utc=BASE_UTC - timedelta(minutes=40),
+        )
+        await session.commit()
+
+    # Populate the SQLAlchemy identity map with SQLite's offset-naive timestamp
+    # before invoking expire_for_user() in the exact same session.
+    async with factory() as session:
+        repo = BacktestJobRepository(session)
+        loaded = await repo.get_job("job_stale_loaded")
+        assert loaded is not None and loaded.status == "queued"
+        await repo.expire_for_user(user_id, expired_before=BASE_UTC - timedelta(minutes=35))
+        await session.commit()
+
+    async with factory() as session:
+        refreshed = await BacktestJobRepository(session).get_job("job_stale_loaded")
+        assert refreshed is not None
+        assert refreshed.status == "failed"
+        assert refreshed.error and "Batas waktu simulasi terlewati" in refreshed.error

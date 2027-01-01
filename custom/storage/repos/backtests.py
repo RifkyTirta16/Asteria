@@ -93,10 +93,15 @@ class BacktestJobRepository(RepositoryBase):
     async def expire_for_user(self, user_id: int, *, expired_before: datetime) -> None:
         await self.session.execute(
             update(BacktestJob)
-            .where(BacktestJob.user_id == user_id, BacktestJob.status.in_(_ACTIVE),
-                   BacktestJob.created_at_utc <= expired_before)
+            .where(
+                BacktestJob.user_id == user_id,
+                BacktestJob.status.in_(_ACTIVE),
+                BacktestJob.created_at_utc <= expired_before,
+            )
             .values(status="failed", error=_TIMEOUT_ERROR, completed_at_utc=_utc_now())
+            .execution_options(synchronize_session=False)
         )
+        await self.session.flush()
 
     async def mark_running(self, job_id: str) -> bool:
         result = await self.session.execute(
