@@ -1,0 +1,54 @@
+{
+  "bar_counts": {
+    "BTC": {
+      "1h": 1968,
+      "4h": 551
+    }
+  },
+  "complete": true,
+  "created_at_utc": "2026-08-28T17:00:00+00:00",
+  "dataset_hash": "9582f48121ef2ef5678c51292a621fea1b16f9f4ef6cc0789dbc0f01d8c3e202",
+  "dataset_id": "m10ds-9582f48121ef",
+  "experiment_only": true,
+  "funding_counts": {
+    "BTC": 1968
+  },
+  "gap_counts": {
+    "BTC": {
+      "1h": 0,
+      "4h": 0
+    }
+  },
+  "no_auto_promotion": true,
+  "paper_only": true,
+  "primary_timeframe": "1h",
+  "schema_version": "m10_dataset_v1",
+  "source": "hyperliquid_closed",
+  "splits": {
+    "test": {
+      "bars": 394,
+      "end_ms": 1787932800000,
+      "ratio": 0.2002,
+      "start_ms": 1786518000000
+    },
+    "train": {
+      "bars": 1180,
+      "end_ms": 1785096000000,
+      "ratio": 0.5996,
+      "start_ms": 1780851600000
+    },
+    "val": {
+      "bars": 394,
+      "end_ms": 1786514400000,
+      "ratio": 0.2002,
+      "start_ms": 1785099600000
+    }
+  },
+  "symbols": [
+    "BTC"
+  ],
+  "timeframes": [
+    "1h",
+    "4h"
+  ]
+}
