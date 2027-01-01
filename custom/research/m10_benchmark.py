@@ -119,14 +119,15 @@ def _checked_windows(
     return train, train + val
 
 
-def _measure(
+def prepare_window(
     dataset: dict[str, dict[str, Any]],
     symbols: list[str],
     profile: StrategyProfileLiteral,
     first: int,
     end: int,
     multiplier: int = 1,
-) -> BacktestSplitMetrics:
+) -> tuple[WalkForwardBacktester, dict[str, dict[str, Any]]]:
+    """Build the same reset portfolio and time-bounded data for metrics and trade replay."""
     # No positions, PnL or drawdown carried across the split. Earlier bars are
     # available for closed-candle indicators only. Never pass future bars.
     stop_ms = end + _HOUR_MS
@@ -149,7 +150,36 @@ def _measure(
         initial_balance_usd=_PROTOCOL["initial_balance_usd"],
         close_open_at_end=_PROTOCOL["close_open_at_end"],
     )
+    return engine, window
+
+
+def _measure(
+    dataset: dict[str, dict[str, Any]],
+    symbols: list[str],
+    profile: StrategyProfileLiteral,
+    first: int,
+    end: int,
+    multiplier: int = 1,
+) -> BacktestSplitMetrics:
+    engine, window = prepare_window(dataset, symbols, profile, first, end, multiplier)
     return engine.run(window, symbols=symbols).overall
+
+
+def check_window(metrics: BacktestSplitMetrics, split: dict[str, Any]) -> None:
+    if (
+        metrics.bars_evaluated != split["bars"]
+        or round(metrics.start_utc.timestamp() * 1000) != split["start_ms"]
+        or round(metrics.end_utc.timestamp() * 1000) != split["end_ms"] + _HOUR_MS
+    ):
+        raise ValueError("Backtest window differs from manifest")
+
+
+def evaluation_protocol(manifest: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "validation": dict(manifest["splits"]["val"]),
+        "test": dict(manifest["splits"]["test"]),
+        **_PROTOCOL,
+    }
 
 
 def run_deterministic_baseline(
@@ -172,12 +202,7 @@ def run_deterministic_baseline(
             dataset, symbols, profile, test_start, test["end_ms"], _PROTOCOL["stress_multiplier"]
         )
         for metrics, split in ((validation, val), (oos, test), (stress, test)):
-            if (
-                metrics.bars_evaluated != split["bars"]
-                or round(metrics.start_utc.timestamp() * 1000) != split["start_ms"]
-                or round(metrics.end_utc.timestamp() * 1000) != split["end_ms"] + _HOUR_MS
-            ):
-                raise ValueError("Backtest window differs from manifest")
+            check_window(metrics, split)
         results.append(
             {
                 "profile": profile,
@@ -205,11 +230,7 @@ def run_deterministic_baseline(
         "dataset_complete": bool(manifest.get("complete", False)),
         "symbols": symbols,
         "train_ratio": manifest["splits"]["train"]["ratio"],
-        "evaluation": {
-            "validation": dict(val),
-            "test": dict(test),
-            **_PROTOCOL,
-        },
+        "evaluation": evaluation_protocol(manifest),
         "profiles": results,
         "best_oos_profile": best["profile"] if best else None,
         "best_oos_return_pct": best["oos_return_pct"] if best else None,
@@ -402,6 +423,9 @@ __all__ = [
     "M10_BASELINE_SCHEMA_VERSION",
     "NO_AUTO_PROMOTION",
     "PAPER_ONLY",
+    "evaluation_protocol",
+    "check_window",
+    "prepare_window",
     "evaluate_candidate_vs_baseline",
     "main",
     "render_baseline_markdown",

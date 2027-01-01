@@ -20,7 +20,7 @@ Status yang digunakan adalah Planned (antrean), In Progress (sedang dikerjakan),
 
 ## Batas perubahan
 
-- **Gemini** bekerja pada branch `tirta/mission-control` di `web/app`, `web/components`, `web/lib` dan `web/tests`. Baca [panduan web](../web/AGENTS.md). Pertahankan gaya visual, navigasi dan aksesibilitas keyboard. Jangan mengubah backend, CI atau aturan risiko.
+- **Gemini** bekerja pada branch `tirta/mission-control` di `web/app`, `web/components`, `web/lib` dan `web/tests`. Baca [panduan repo](../AGENTS.md) dan dokumentasi versi Next.js terpasang di `web/node_modules/next/dist/docs/`. Pertahankan gaya visual, navigasi dan aksesibilitas keyboard. Jangan mengubah backend, CI atau aturan risiko.
 - **Codex** bekerja pada branch `tirta/autonomous-core` di `custom/engine`, `custom/storage`, `custom/workers`, `custom/api` dan `custom/tests`. Jaga kompatibilitas CLI dan rute lama. Koordinasikan perubahan kontrak dengan Gemini sebelum mengubah tipe respons.
 - Gunakan checkout terpisah saat bekerja bersamaan. Mulai dari main terbaru, cek perubahan lokal, dan jangan berganti branch di checkout yang sedang digunakan pihak lain. Gunakan draft PR per bagian. Tinjau perubahan dependensi dan migrasi secara terpisah.
 - Codex memelihara kontrak HTTP di [Mission Control](MISSION_CONTROL.md). Gemini mencatat kebutuhan field tambahan di PR. Sepakati contoh respons dan tes sebelum kedua sisi mengandalkannya.
@@ -61,11 +61,17 @@ Status yang digunakan adalah Planned (antrean), In Progress (sedang dikerjakan),
 | M10-H1 | Gemini (Draft PR) | Experimental | Lab hipotesis struktural `4h` (`custom/research/m10_strategy_lab.py`, `$0`, zero-lookahead, `NO_AUTO_PROMOTION=True`) diuji tanpa *tuning* di dua window 90 hari terpisah (`m10ds-db5d1102dc11` & `m10ds-cb6a44205ebe`). `funding_carry_trend_4h` unggul di kedua `test` (`+1.06%`/`+0.88%` stres & `+5.56%`/`+5.03%` stres) namun rugi di kedua `val` (`-6.73%` & `-12.19%`); **0/3 lulus gerbang promosi** (`sufficient_sample < 20`). |
 | M9-SOAK-24H | Pemilik / Lokal | Lulus untuk API dan pasar | [Laporan lokal](../custom/reports/m9_soak_24h_report.md) dari 29 sampai 30 Desember UTC. Seluruh 1.441 probe sehat. Latensi maksimum 69,84 ms, umur data maksimum 34,69 detik, nol crash atau restart, +23,52 MiB. Tidak ada akun aktif untuk menguji keputusan berulang. |
 
+### M10.5 · Diagnosis transaksi
+
+Codex mengerjakan [CLI offline dan dua laporan](M10_5_TRADE_DIAGNOSTICS.md) dari basis PR #16. Verifikasi mencakup penyamaan transaksi dengan laba rugi dan ekuitas, harga acuan, slippage kedua sisi, fee, funding, batas margin, stop yang menghasilkan laba dan pemisahan validasi dari uji akhir. Seluruh 36 tes M10 dan M10.5 serta 307 tes Python lengkap termasuk empat tes data publik lulus. Ada 10 peringatan deprekasi Starlette dan Alembic. Ruff dan audit AST paper-only lulus. Hasil benchmark v2 terbaru tetap identik. Pengujian periode sebelumnya menghasilkan pembanding yang sama dengan arsip lokal. Tidak ada perubahan API atau worker. Gemini dapat memakai format keluaran tersebut untuk rancangan tampilan setelah kontrak API disepakati.
+
+Pasca-rebase ke `main` (`77e57e7`, setelah PR #17 dan PR #19), suite M10 + M10-H1 + M10.5 lulus **37/37**, suite offline lengkap lulus **305/305** (4 tes publik dikecualikan, 10 peringatan deprekasi Starlette dan Alembic), Ruff dan audit AST paper-only lulus (`0` temuan), serta kedua laporan Markdown M10.5 cocok byte-per-byte.
+
 ### Verifikasi 1 Januari 2027
 
-Audit M9 dan M10 di atas acuan `92d898c` lulus 294 tes Python termasuk empat tes data publik. Terdapat 10 peringatan deprekasi Starlette dan Alembic. Ruff, audit AST paper-only, TypeScript, lint, format dan build Next.js lulus. Semua 43 tes Chromium pada build produksi dengan database sementara lulus setelah perubahan API, termasuk sesi, grafik, backtest dan tampilan mobile. PostgreSQL 18 sementara lulus siklus migrasi `fb08 → fb07 → fb08`, deduplikasi keputusan, pemulihan job serta pemulihan arsip. File JSON dan Markdown audit M10 cocok identik saat dihitung ulang. Tidak ada hasil pengujian Docker atau CI untuk perubahan lokal ini.
+Audit M9 dan M10 di atas acuan `92d898c` lulus 294 tes Python termasuk empat tes data publik. Terdapat 10 peringatan deprekasi Starlette dan Alembic. Ruff, audit AST paper-only, TypeScript, lint, format dan build Next.js lulus. Semua 43 tes Chromium pada build produksi dengan database sementara lulus setelah perubahan API, termasuk sesi, grafik, backtest dan tampilan mobile. PostgreSQL 18 sementara lulus siklus migrasi `fb08 → fb07 → fb08`, deduplikasi keputusan, pemulihan job serta pemulihan arsip. File JSON dan Markdown audit M10 cocok identik saat dihitung ulang. Docker tidak tersedia. [CI PR #16](https://github.com/RifkyTirta16/Asteria/actions/runs/53112556846) dan [CI main](https://github.com/RifkyTirta16/Asteria/actions/runs/53112629241) lulus.
 
-Deployment Vercel memakai kode acuan. Perbaikan antrean, rotasi cadangan dan benchmark v2 masih di checkout lokal. Uji cloud 24 jam tetap terbuka sampai [pemeriksaan akhir](../custom/reports/m9_observe_20270101.sql).
+Perbaikan antrean, rotasi cadangan dan benchmark v2 masuk main melalui PR #16. Pemeriksaan agregat setelah deployment menunjukkan runner aktif pada waktu mulai yang sama. Uji cloud 24 jam tetap terbuka sampai [pemeriksaan akhir](../custom/reports/m9_observe_20270101.sql).
 
 ## M8 · Pemantauan seluler dan Telegram
 

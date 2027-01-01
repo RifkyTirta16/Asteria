@@ -105,7 +105,7 @@ Pemeriksaan ulang SQLite menunjukkan nol status otomasi dan nol keputusan. Sampe
 
 ## 7. Observasi Vercel dan Neon
 
-**Berjalan saat diperiksa 1 Januari 2027.** [Deployment produksi](https://vercel.com/tamyiz1/asteria/Spma6vYpNBm532oY2u4XjrGjtKXm) memakai kode `92d898c`. Server menerima satu perintah `start` pada 1 Januari 2027 pukul 15.03.18 WIB, dengan batas 2 Januari pukul 15.03.18 WIB. Akun uji terpisah, tanpa tautan Telegram pribadi. Sesinya telah ditutup. Hasil tidak masuk jurnal akun pemilik.
+**Berjalan saat diperiksa 1 Januari 2027.** [Deployment awal](https://vercel.com/tamyiz1/asteria/Spma6vYpNBm532oY2u4XjrGjtKXm) memakai kode `92d898c`. Server menerima satu perintah `start` pada 1 Januari 2027 pukul 15.03.18 WIB, dengan batas 2 Januari pukul 15.03.18 WIB. Akun uji terpisah, tanpa tautan Telegram pribadi. Sesinya telah ditutup. Hasil tidak masuk jurnal akun pemilik.
 
 - Proses pendamping di satu daemon 1 GiB mengambil pasar BTC, ETH dan SOL beserta buku order. Setelah setiap pengambilan, proses menunggu hingga 60 detik. Jumlah snapshot ini berbeda dari jumlah probe API lokal. Tidak ada pemrosesan whale, alert atau pengelolaan posisi oleh pendamping.
 - Runner memeriksa BTC 1 jam, profil `regime_filtered`. Mode `observe`, kill switch aktif, AI mati. Pukul 15.14.20 WIB ada 33 snapshot untuk tiga simbol, satu keputusan `HOLD` pada satu candle, nol posisi, nol order dan nol pemakaian AI. Heartbeat Telegram juga aktif. Angka ini baru pemeriksaan awal.
@@ -113,6 +113,8 @@ Pemeriksaan ulang SQLite menunjukkan nol status otomasi dan nol keputusan. Sampe
 - Setelah tenggat, periksa status `paused`, catatan jeda, waktu awal dan akhir, jarak antar-snapshot per simbol, keputusan pada setiap candle tertutup yang diharapkan, jumlah candle unik versus keputusan, order, posisi, pemakaian AI dan pertumbuhan basis data. Catat setiap celah. Jika pengumpulan gagal, jangan memperpanjang pengujian diam-diam.
 
 [Kueri pemeriksaan PostgreSQL](../custom/reports/m9_observe_20270101.sql) membaca agregat untuk detik mulai yang dipilih. Kueri telah diuji saat proses berjalan. Hasil harus tepat satu baris. Jika `elapsed_24h` masih salah, hasilnya sementara. Untuk uji yang dimulai pukul 15.03, terdapat hingga 25 waktu tutup candle yang dapat diamati, termasuk candle tepat sebelum peluncuran dan candle pukul 15.00 hari berikutnya. Beri waktu satu siklus untuk memproses candle baru. Periksa pula `paused_at` dan `late_decisions`. Retensi 24 jam bisa memangkas snapshot awal sebelum pemeriksaan akhir. Bandingkan dengan pengukuran awal dan laporkan bagian yang tidak dapat dikonfirmasi.
+
+Setelah PR #16 masuk main pada pukul 15.23 WIB, Vercel menerbitkan deployment produksi berikutnya. Pemeriksaan pukul 15.33.59 WIB menunjukkan 90 snapshot, jeda maksimum 63 detik per simbol, satu keputusan unik, nol keputusan di luar cakupan, nol posisi, order dan penggunaan AI. Batas awal tetap berlaku.
 
 ### Anggaran saat mulai
 
