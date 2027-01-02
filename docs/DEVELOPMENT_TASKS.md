@@ -80,7 +80,9 @@ Codex membangun [CLI evaluasi M11](M11_LOCAL_AI_LAB.md) (`m11_lab.py`, `m11_loca
 
 ### M11 · Uji Gemini publik
 
-[Preview khusus](M11_GEMINI_PREVIEW.md) memakai sesi, BYOK, CSRF, dan klaim per sinyal di server. Sebanyak 89 tes terkait lulus termasuk 9 tes integrasi baru menggunakan respons simulasi. Paket uji cocok dengan arsip tanpa AI dan Qwen 2.5. Uji 24 sinyal Gemini memerlukan login pemilik. Worker produksi tidak berubah.
+[Preview khusus](M11_GEMINI_PREVIEW.md) memakai sesi, BYOK, CSRF, dan klaim per sinyal di server. Sebanyak 89 tes terkait lulus termasuk 9 tes integrasi baru menggunakan respons simulasi. Paket uji cocok dengan arsip tanpa AI dan Qwen 2.5.
+
+Pada 2 Januari 2027, pemilik menjalankan [uji Gemini 3.5 Flash-Lite](M11_GEMINI_PREVIEW.md#hasil-2-januari-2027) melalui Preview di branch `tirta/m11-gemini-preview` (`3cc231c`). Semua 24 jawaban valid. Gemini menyaring 11 sinyal dan simulasi mencatat 7 kemenangan dari 13 transaksi. Hasil bersih melampaui acuan sebesar USD 236,52 pada empat periode yang sudah dianalisis. Status tetap eksperimental. Worker produksi tidak berubah.
 
 ### Verifikasi 1 Januari 2027
 
@@ -136,3 +138,14 @@ Perbaikan lokal oleh Codex atas permintaan pengguna. Grafik tunggal dan 2×2 mem
 - `GET /api/v1/markets/{symbol}/candles` menerima `before` berupa waktu buka candle dalam detik Unix. Semua candle dalam respons lebih lama dari batas itu dan diurutkan dari yang terlama. Untuk halaman berikutnya gunakan `candles[0].time` saat `has_more` bernilai benar. Batas halaman tetap 20 hingga 500 candle.
 - Grafik tunggal memulai dengan 160 candle dan mode 2×2 dengan 80 per panel. Setiap permintaan lanjutan mengambil hingga 300 candle dari Hyperliquid. Antarmuka mempertahankan posisi dan pembaruan live saat halaman digabung. Gangguan penyedia dapat dicoba ulang. Awal riwayat mengikuti ketersediaan data bursa.
 - [Tes API](../custom/tests/test_api.py) mencakup batas waktu, cache, hasil kosong dan gangguan penyedia. Ketujuh [tes Terminal](../web/tests/terminal-offline.spec.ts) lulus di Chromium lokal, termasuk pergeseran grafik saat candle baru dibuka, EMA, pemulihan koneksi, mode 2×2 dan pergantian simbol di layar ponsel. Saat diuji dengan data BTC asli, 5.003 candle per jam dan 2.323 candle harian tersambung tanpa duplikat atau jeda. Jumlah ini adalah hasil pengamatan saat pengujian dan dapat berubah.
+
+### M12 · Simulasi BTC 24 jam
+
+Codex, branch `tirta/m12-live-paper`, 2 Januari 2027. [Protokol M12](M12_LIVE_PAPER.md) dan Preview privat tersedia. Penggunaan BYOK hanya dapat dimulai dari sesi pemilik. Tidak ada perubahan API produksi, port, skema, web utama atau daemon M9. Kontrak khusus Preview mencakup `GET /api/m12/status`, `POST /api/m12/start` dan `POST /api/m12/stop`.
+
+Hasil verifikasi lengkap (diperbarui setelah penutupan sesi Codex):
+- **Preview Vercel privat terproteksi** (`https://asteria-cdy4fqopx-tamyiz1.vercel.app`, `dpl_8VrxtPkiC38f68NteEnASZnyevSV`) terverifikasi live: `GET /healthz` → `200` (`paper_only: true`, `hours: 24`, `limit: 24`, `model: gemini-3.5-flash-lite`), `GET /api/m12/status` → `401`, `GET /api/v1/automation/status` → `404`, `GET /` & `GET /study.js` → `200` dengan header `private, no-store`, `X-Frame-Options: DENY`, `X-Robots-Tag: noindex`, dan CSP ketat. Satu pesan simulasi diterima subscriber percobaan di Vercel.
+- **Tes Python**: **384/384** tes offline lulus (`4` tes pasar publik dikecualikan, `10` peringatan deprekasi Starlette/Alembic), **4/4** tes pasar publik lulus, dan **25/25** tes gabungan `custom/tests/test_m12_paper.py` + `custom/tests/test_m11_gemini_preview.py` lulus (termasuk skenario 24 kandidat tiruan dan pengiriman ulang → tepat 24 panggilan tiruan).
+- **Konkurensi PostgreSQL 18 sementara** (`verify_locks.py`): `4 starts -> 1 timetable, 26 jobs`; `5 deliveries -> 1 mocked Gemini call, 1 journal row, 1 entry per virtual ledger`; penutupan bersih dengan 0 posisi terbuka.
+- **Kualitas & keamanan**: Ruff, pemeriksaan AST & paper-only safety audit, serta `node --check custom/research/m12_assets/study.js` seluruhnya lulus.
+- **Menunggu pemilik**: aktivasi akun di Preview dan hasil akhir simulasi 24 jam.

@@ -26,6 +26,10 @@ def package(source: Path, out: Path):
         shutil.copyfile(assets / filename, bench / filename)
     save(bench / "signals.json", signals)
     trial.fixed_signals(bench)
+    stage_app(out, "m11_preview")
+
+
+def stage_app(out: Path, module: str, extra=()):
     files = [
         Path(p)
         for p in (
@@ -52,12 +56,13 @@ def package(source: Path, out: Path):
     for folder in ("custom/storage", "custom/storage/repos", "custom/data", "custom/engine"):
         files += list(Path(folder).glob("*.py"))
     files += list(Path("custom/configs").glob("*.json"))
+    files.extend(Path(p) for p in extra)
     for path in files:
         assert path.is_file() and not path.is_symlink(), path
         dest = out / path
         dest.parent.mkdir(exist_ok=True, parents=True)
         shutil.copyfile(path, dest)
-    (out / "app.py").write_text("from custom.api.m11_preview import app as app\n")
+    (out / "app.py").write_text(f"from custom.api.{module} import app as app\n")
     (out / "vercel.json").write_text(json.dumps({"framework": "fastapi"}))
     (out / ".vercelignore").write_text("**/__pycache__\n**/*.pyc\n**/*.db\n**/*.env*\n**/.git\n")
     print("Prepared", len(files), "files")

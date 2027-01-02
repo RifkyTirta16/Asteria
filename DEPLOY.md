@@ -159,3 +159,15 @@ Pasang reverse proxy HTTPS (Caddy / Nginx + Let's Encrypt) di depan port `3000` 
 2. `GET https://<backend>/readyz` → `{"status":"ready",...}` (memastikan PostgreSQL aktif dan migrasi sampai `fb08` sukses)
 3. Buka `https://<frontend>/register`, buat akun baru, login di `/login`, pastikan header menampilkan email + `LOGOUT` + `PAPER ONLY`.
 4. Cek `/dashboard`, `/screener` (170+ kontrak live), `/terminal` (OHLCV + Top-5 L2 Ladder + `2×2 QUAD`), `/analytics`, `/news`, `/alerts`, `/desk`, `/research`, dan `/portfolio`.
+
+## Preview M12
+
+[Simulasi M12](docs/M12_LIVE_PAPER.md) memakai satu FastAPI terpisah dan satu subscriber privat [Vercel Queues untuk Python](https://vercel.com/docs/queues/python-sdk). Siapkan paket di folder baru dari root checkout.
+
+```sh
+.venv/bin/python -m custom.scripts.package_m12_preview --out runtime/m12-preview
+```
+
+Entrypoint HTTP adalah `custom.api.m12_preview:app`. Paket menetapkan `custom.workers.m12_queue` sebagai subscriber dan menyertakan `vercel-queue==0.11.6`. Deploy hanya isi folder paket ke target **Preview terproteksi**. Jangan promosikan ke production atau mengubah domain utama. Paket tidak memuat daemon Telegram, kumpulan data lokal atau berkas konfigurasi rahasia.
+
+Gunakan konfigurasi Preview yang sudah disiapkan pemilik untuk akun BYOK. Server memerlukan `DATABASE_URL`, `ASTERIA_MASTER_KEY`, `API_JWT_SECRET`, cookie HTTPS dan variabel sistem Vercel termasuk `VERCEL_DEPLOYMENT_ID`. Jangan menyalin atau mencetak nilai rahasia. Tidak ada migrasi atau registrasi pengguna di Preview. Pastikan `/healthz` menampilkan batas 24 jam dan 24 panggilan, `/api/m12/status` mengembalikan 401 tanpa sesi, dan subscriber muncul pada hasil inspeksi deployment. Sesudah aktivasi, periksa harga awal di halaman pemilik.
