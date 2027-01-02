@@ -48,6 +48,25 @@ async function mockDeskBase(page: Page) {
       body: JSON.stringify({ debates: [] }),
     }),
   );
+  await page.route("**/api/v1/desk/signals*", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        strategy_profile: "regime_filtered",
+        leverage: 3,
+        scanned_at_utc: "2027-01-02T14:00:00Z",
+        cached: false,
+        active_count: 0,
+        hold_count: 0,
+        signals: [],
+        errors: {},
+        paper_only: true,
+        live_execution_blocked: true,
+        no_auto_promotion: true,
+      }),
+    }),
+  );
 }
 
 test("displays active Gemini 3.5 Flash-Lite status when LLM debate succeeds", async ({ page }) => {
@@ -92,8 +111,9 @@ test("displays active Gemini 3.5 Flash-Lite status when LLM debate succeeds", as
   );
 
   await page.goto("/desk");
-  await page.locator("select").nth(0).selectOption("byok");
-  await page.locator("select").nth(1).selectOption("gemini");
+  const controls = page.locator(".terminal-panel", { hasText: "DEBATE ENGINE CONTROLS" });
+  await controls.locator("select").nth(0).selectOption("byok");
+  await controls.locator("select").nth(1).selectOption("gemini");
   await page.getByRole("button", { name: /RUN 2-STAGE AI DEBATE ON BTC-PERP/i }).click();
 
   const statusBanner = page.getByTestId("desk-provider-status");
@@ -143,8 +163,9 @@ test("displays fallback alert and redacted HTTP error without opening Raw JSON",
   );
 
   await page.goto("/desk");
-  await page.locator("select").nth(0).selectOption("byok");
-  await page.locator("select").nth(1).selectOption("gemini");
+  const controls = page.locator(".terminal-panel", { hasText: "DEBATE ENGINE CONTROLS" });
+  await controls.locator("select").nth(0).selectOption("byok");
+  await controls.locator("select").nth(1).selectOption("gemini");
   await page.getByRole("button", { name: /RUN 2-STAGE AI DEBATE ON BTC-PERP/i }).click();
 
   const alert = page.getByTestId("desk-provider-status");
@@ -184,7 +205,8 @@ test("desk provider status banner has no horizontal overflow on 390x844 mobile",
   );
 
   await page.goto("/desk");
-  await page.locator("select").nth(0).selectOption("byok");
+  const controls = page.locator(".terminal-panel", { hasText: "DEBATE ENGINE CONTROLS" });
+  await controls.locator("select").nth(0).selectOption("byok");
   await page.getByRole("button", { name: /RUN 2-STAGE AI DEBATE ON BTC-PERP/i }).click();
   await expect(page.getByTestId("desk-provider-status")).toHaveAttribute("role", "alert");
 

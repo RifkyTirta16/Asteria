@@ -60,6 +60,8 @@ Untuk menguji ketahanan secara lokal, ikuti [panduan M9](docs/OPERATIONS_M9.md) 
 
 [M11 dengan Gemini](docs/M11_GEMINI_PREVIEW.md) menguji 24 sinyal BTC di Preview terpisah. Pengujian memerlukan sesi pemilik BYOK. Siapkan paket dengan `python -m custom.scripts.package_m11_preview`.
 
+**Radar Sinyal Aktif (`GET /api/v1/desk/signals`)** memindai koin utama secara deterministik (`$0`, `PAPER ONLY`, baca-saja) dan menampilkan keputusan `LONG / SHORT / HOLD`, `Entry`, `Stop Loss`, `Take Profit`, `R:R`, dan alasan singkat Bahasa Indonesia di `/desk` dan `/dashboard` (serta pintasan `DESK` dari `/screener`).
+
 ### Konfigurasi dan data
 
 - Launcher membaca variabel proses, lalu `.env` dan `data/local.env` sebagai cadangan. Lihat [.env.example](.env.example) untuk nama variabel. Kunci lokal dibuat sekali jika berkas cadangan belum ada.
