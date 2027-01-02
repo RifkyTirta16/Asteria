@@ -1,4 +1,4 @@
-"""A private queue consumes fixed UTC slots authorized by an Asteria session on a single Preview."""
+"""Process session-authorized UTC slots from the production daemon or the isolated preview queue."""
 
 import asyncio
 import os
@@ -11,6 +11,7 @@ from custom.research import m11_gemini as lab, m12_market as market
 from custom.storage.repositories import BYOKRepository
 from custom.storage.repos import m12 as store
 
+DAEMON = "mission-control-v1"
 TOPIC = "asteria-m12-paper-v1"
 HOUR = 3600
 DURATION = 24 * HOUR
@@ -21,13 +22,22 @@ def clock():
     return int(time.time())
 
 
+def target():
+    if os.getenv("VERCEL_ENV") == "production" or os.getenv("ASTERIA_M12_DAEMON") == "1":
+        return DAEMON
+    return os.getenv("VERCEL_DEPLOYMENT_ID")
+
+
 def enabled():
     return (
-        os.getenv("VERCEL_ENV") == "preview"
-        and all(
-            os.getenv(k)
-            for k in ("VERCEL_DEPLOYMENT_ID", "ASTERIA_MASTER_KEY", "API_JWT_SECRET", "DATABASE_URL")
+        (
+            os.getenv("ASTERIA_M12_DAEMON") == "1"
+            or (
+                os.getenv("VERCEL_ENV") in ("preview", "production")
+                and bool(os.getenv("VERCEL_DEPLOYMENT_ID") and os.getenv("API_JWT_SECRET"))
+            )
         )
+        and bool(os.getenv("ASTERIA_MASTER_KEY") and os.getenv("DATABASE_URL"))
         and lab.protocol.protocol() == lab.PROTOCOL_HASH
         and lab.MODEL == lab.DEFAULT_GEMINI_MODEL
     )
@@ -113,7 +123,7 @@ async def get_run(session, run_id):
     run = await store.locked_run(session, run_id)
     if (
         not run
-        or run.detail_json["deployment"] != os.getenv("VERCEL_DEPLOYMENT_ID")
+        or run.detail_json["deployment"] != target()
         or run.detail_json["state"] != "running"
     ):
         return None
@@ -236,7 +246,9 @@ async def handle(session, run_id, slot):
                 return
         else:
             event["review"] = "INELIGIBLE"
-    if kind == "hour" and (holding(data) or event["review"] in ("ALLOW", "VETO", "ERROR")):
+    if data["deployment"] != DAEMON and kind == "hour" and (
+        holding(data) or event["review"] in ("ALLOW", "VETO", "ERROR")
+    ):
         # Starters are independent. Missing one monitor cannot cancel any future hour.
         try:
             monitors = range(slot + 300, min(slot + HOUR, data["end"] - 59), 300)

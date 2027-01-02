@@ -47,3 +47,31 @@ async def events(session, run):
 
 async def append(session, run, event):
     await UserRepository(session).create_audit_log(run.user_id, EVENT, target=run.target, detail=event)
+
+
+async def follow_session_rotation(session, uid, old_id, new_id):
+    """Continue an existing consent only across rotation of the session that began it."""
+    stmt = select(AuditLog).where(AuditLog.action == ACTION, AuditLog.user_id == uid)
+    row = (await session.execute(stmt.with_for_update())).scalar_one_or_none()
+    if row and row.detail_json.get("state") == "running" and row.detail_json.get("session") == old_id:
+        row.detail_json = {**row.detail_json, "session": new_id}
+
+
+async def active_schedules(session, deployment):
+    """Project only timing and position counts. Never poll event history or credentials."""
+    detail = AuditLog.detail_json
+    query = select(
+        AuditLog.target.label("ref"),
+        detail["started"].as_integer().label("started"),
+        detail["end"].as_integer().label("end"),
+        detail["slot"].as_integer().label("slot"),
+        detail["pending"].as_integer().label("pending"),
+        detail["probe"]["at"].as_integer().label("probe"),
+        detail["summary"]["control"]["open"].as_integer().label("control"),
+        detail["summary"]["gemini"]["open"].as_integer().label("gemini"),
+    ).where(
+        AuditLog.action == ACTION,
+        detail["state"].as_string() == "running",
+        detail["deployment"].as_string() == deployment,
+    )
+    return (await session.execute(query)).all()

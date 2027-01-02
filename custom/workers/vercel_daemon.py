@@ -27,9 +27,17 @@ async def main():
             )
         except OSError as exc:
             logger.error("Observation process unavailable (%s)", type(exc).__name__)
+    scheduler = None
+    if os.getenv("ASTERIA_M12_DAEMON") == "1":
+        from custom.workers.m12_dispatch import serve
+
+        scheduler = asyncio.create_task(serve(), name="m12-paper")
     try:
         await telegram_monitor.run(once=False)
     finally:
+        if scheduler:
+            scheduler.cancel()
+            await asyncio.gather(scheduler, return_exceptions=True)
         if child is not None and child.returncode is None:
             try:
                 child.terminate()

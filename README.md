@@ -8,7 +8,7 @@ Terminal riset **crypto perpetuals** untuk memantau pasar Hyperliquid, membaca a
 
 [Roadmap](ROADMAP.md) · [Arsitektur](docs/ARCHITECTURE.md) · [Tugas Gemini dan Codex](docs/DEVELOPMENT_TASKS.md) · [Panduan tes](docs/TESTING.md)
 
-[Simulasi M12 selama 24 jam](docs/M12_LIVE_PAPER.md) membandingkan dua portofolio BTC virtual di Preview terpisah, dengan dan tanpa filter Gemini. [Panduan deployment uji](DEPLOY.md#preview-m12) menjelaskan persiapan server.
+[Simulasi M12 selama 24 jam](docs/M12_LIVE_PAPER.md) membandingkan dua portofolio BTC virtual di [Mission Control](https://asteria-psi-nine.vercel.app/mission-control#live-paper), dengan dan tanpa filter Gemini. [Panduan penjadwalan](DEPLOY.md#m12-di-mission-control) menjelaskan persiapan server.
 
 ## Mulai lokal
 

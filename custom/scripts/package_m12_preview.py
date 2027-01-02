@@ -13,6 +13,7 @@ def package(out: Path):
         "m12_preview",
         (
             "custom/api/m12_preview.py",
+            "custom/api/routers/m12.py",
             "custom/api/services/accounts.py",
             "custom/research/m12_market.py",
             "custom/research/m12_assets/index.html",

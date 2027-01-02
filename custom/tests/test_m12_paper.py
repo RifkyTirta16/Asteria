@@ -262,3 +262,114 @@ async def test_authenticated_one_run(tmp_path, monkeypatch, case):
             assert (await client.post("/api/m12/stop", headers=other)).status_code == 404
     await dispose_engine()
     rate_limiter.reset()
+
+
+@pytest.mark.parametrize("outcome", ["logout", "finish"])
+async def test_mission_control_refresh_follows_only_authorizing_session(tmp_path, monkeypatch, outcome):
+    """Main API, cookies and durable daemon schedule with a stubbed market and provider."""
+    from custom.workers.m12_dispatch import dispatch
+    from custom.api.main import app
+    from custom.storage.repos import m12 as store
+
+    await dispose_engine()
+    rate_limiter.reset()
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path}/mission.db")
+    for name in ("VERCEL_DEPLOYMENT_ID", "ASTERIA_MASTER_KEY", "API_JWT_SECRET"):
+        monkeypatch.setenv(name, "configured")
+    monkeypatch.setenv("VERCEL_ENV", "production")
+    await create_all()
+    factory = get_session_factory()
+    password = secrets.token_urlsafe()
+    async with factory.begin() as session:
+        owner = await UserRepository(session).create_user("lab@example.invalid", hash_password(password))
+        await BYOKRepository(session, api.SESSION_ENCRYPTION).store_credential(
+            owner.id, "gemini", secrets.token_urlsafe()
+        )
+    now = int(time.time()) // 3600 * 3600 + 360
+    monkeypatch.setattr(runner, "clock", lambda: now)
+    calls = []
+    schedule = []
+
+    async def vote(key, features):
+        calls.append(features)
+        return {
+            "answer": {"analyst": "support", "skeptic": "clear"},
+            "input_tokens": 25,
+            "output_tokens": 15,
+        }
+
+    monkeypatch.setattr(runner.market, "observation", tick)
+    monkeypatch.setattr(runner.market, "latest_mark", lambda: 100.0)
+    monkeypatch.setattr(runner.lab, "vote", vote)
+
+    async def enqueue(run_id, slots):
+        schedule.extend((run_id, s) for s in slots)
+
+    monkeypatch.setattr(runner, "schedule", enqueue)
+    transport = httpx.ASGITransport(app=app)
+    path = "/api/v1/m12"
+    async with httpx.AsyncClient(transport=transport, base_url="https://demo") as client:
+        assert (await client.get(path + "/status")).status_code == 401
+        assert (await client.get("/api/m12/status")).status_code == 404
+        login = await client.post("/api/v1/auth/login", json={"email": owner.email, "password": password})
+        assert login.status_code == 200
+        headers = {"csrf-token": client.cookies["asteria_csrf_token"], "x-asteria-account": str(owner.id)}
+        assert (await client.get(path + "/status")).json() == {"state": "ready"}
+        assert (
+            await client.post(path + "/start", headers={**headers, "x-asteria-account": "23456"})
+        ).status_code == 409
+        assert (
+            await client.post(path + "/start", headers={**headers, "sec-fetch-site": "cross-site"})
+        ).status_code == 403
+        assert not schedule
+        assert (await client.post(path + "/start", headers=headers)).json()["state"] == "running"
+        async with factory() as session:
+            run = await store.for_owner(session, owner.id)
+            original = run.detail_json["session"]
+        assert (await client.post("/api/v1/auth/refresh")).status_code == 200
+        async with factory() as session:
+            run = await store.for_owner(session, owner.id)
+            assert run.detail_json["session"] != original
+            assert await store.active_owner(session, run, runner.utc(runner.clock()))
+        assert not schedule
+        # A new process only has the persisted header. Production does not use the preview queue.
+        monkeypatch.setenv("ASTERIA_M12_DAEMON", "1")
+        monkeypatch.delenv("VERCEL_DEPLOYMENT_ID")
+        monkeypatch.delenv("VERCEL_ENV")
+        await dispatch(factory)
+        result = (await client.get(path + "/status")).json()
+        assert result["probe"]["price"] == 100 and not calls
+        if outcome == "logout":
+            assert (
+                await client.post(
+                    "/api/v1/auth/logout", headers={"csrf-token": client.cookies["asteria_csrf_token"]}
+                )
+            ).status_code == 200
+            now = result["next"] + 30
+            await dispatch(factory)
+            async with factory() as session:
+                stopped = await store.for_owner(session, owner.id)
+                assert stopped.detail_json["state"] == "stopped"
+                assert stopped.detail_json["calls"] == 0
+        else:
+            now = result["next"] + 19
+            await dispatch(factory)
+            assert not calls
+            for hour in range(24):
+                now = result["next"] + hour * 3600 + 30
+                await dispatch(factory)
+                await dispatch(factory)
+                now += 300
+                await dispatch(factory)
+            assert len(calls) == 1 and not schedule
+            now = result["end"] + 30
+            await dispatch(factory)
+            await dispatch(factory)
+            done = (await client.get(path + "/status")).json()
+            assert done["state"] == "finished" and done["missed"] == []
+            assert len(done["summary"]["journal"]) == 24
+            assert done["summary"]["gemini"]["closed"] == 1
+            assert done["summary"]["control"] == done["summary"]["gemini"]
+            assert done["calls"] == 1
+    await dispose_engine()
+    rate_limiter.reset()

@@ -213,14 +213,18 @@ def test_register_login_me_refresh_rotation_and_logout_revocation(client):
     assert rotated_refresh and rotated_refresh != raw_refresh
 
     # Replaying old refresh token must fail (401)
+    # Replace the scoped cookie. A second domain-less cookie can leave the current token first.
+    client.cookies.delete("asteria_refresh_token")
     client.cookies.set("asteria_refresh_token", raw_refresh)
     r_replay = client.post("/api/v1/auth/refresh")
     assert r_replay.status_code == 401, r_replay.text
 
     # Restore valid rotated refresh, logout, and prove refresh is revoked
+    client.cookies.delete("asteria_refresh_token")
     client.cookies.set("asteria_refresh_token", rotated_refresh)
     r_logout = client.post("/api/v1/auth/logout", headers=_csrf(client))
     assert r_logout.status_code == 200, r_logout.text
+    client.cookies.delete("asteria_refresh_token")
     client.cookies.set("asteria_refresh_token", rotated_refresh)
     r_after_logout = client.post("/api/v1/auth/refresh")
     assert r_after_logout.status_code == 401, r_after_logout.text
