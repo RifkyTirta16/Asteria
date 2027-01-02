@@ -55,6 +55,10 @@ Jalankan [diagnosis transaksi](docs/M10_5_TRADE_DIAGNOSTICS.md) dengan `python -
 
 Untuk perbandingan terstruktur multi-model lokal tanpa sesi agen per sinyal, lihat [Lab AI lokal M11](docs/M11_LOCAL_AI_LAB.md) (`python -m custom.research.m11_lab report` berjalan offline tanpa memanggil Ollama).
 
+## Preview riset Gemini
+
+Gunakan [petunjuk paket terpisah M11](docs/M11_GEMINI_PREVIEW.md) dengan `python -m custom.scripts.package_m11_preview`. Paket hanya berjalan di Preview dan tidak berisi daemon maupun konfigurasi lokal.
+
 ## Layanan terpisah
 
 

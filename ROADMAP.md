@@ -42,6 +42,7 @@ Status implementasi mengikuti daftar tugas. Hasil eksperimen dinilai terpisah da
 | M10.5 · Eksperimen | [Diagnosis per transaksi](docs/M10_5_TRADE_DIAGNOSTICS.md) | Dua uji akhir BTC 1 jam mencatat 13 transaksi, 10 rugi. Sembilan sudah rugi pada harga acuan dan satu menjadi rugi setelah biaya eksekusi. Catat sampel long dan short terpisah pada periode baru. Strategi dan worker tetap sama. |
 | Eksperimen lokal | [OpenCode dan Ollama](docs/OPENCODE_TRIAL.md) | Enam jawaban valid menyetujui seluruh usulan yang dinilai, tiga panggilan kehabisan waktu. Simulasi parsial mencatat lima kerugian dari enam transaksi. Pertahankan AI di luar worker. Uji manfaat pada data terpisah setelah semua panggilan stabil. |
 | M11 · Eksperimen lokal | [Lab AI lokal (Ollama / GGUF)](docs/M11_LOCAL_AI_LAB.md) | [Hasil 4 periode BTC 1j](../custom/reports/m11_local_ai.md) (`24` sinyal): kontrol tanpa AI `+937,62 USD` (`8,00%` DD); `qwen2.5-coder:3b` (`24/24`) `+529,76 USD` (`−407,86 USD`, `3,64%` DD) karena menahan seluruh `14/14` SHORT dan menyetujui `10/10` LONG. `qwen3.5:4b` (`--text-gguf`) & `nemotron-3-nano:4b` (`--preload --mmap`) masing-masing `4/24` lalu timeout di sinyal #5 pada RAM 7,1 GiB. AI tetap di luar worker. |
+| M11 · Gemini publik | [Uji 24 sinyal memakai BYOK](docs/M11_GEMINI_PREVIEW.md) | Preview terpisah telah diperiksa. Hitung win rate dari transaksi ditutup pada periode lengkap. Pengukuran menunggu login pemilik. |
 
 ## Cara memperbarui
 

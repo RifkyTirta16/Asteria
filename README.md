@@ -56,6 +56,8 @@ Untuk menguji ketahanan secara lokal, ikuti [panduan M9](docs/OPERATIONS_M9.md) 
 
 [M11](docs/M11_LOCAL_AI_LAB.md) menyediakan CLI offline `custom.research.m11_lab` untuk membandingkan veto terstruktur `qwen2.5-coder:3b`, `qwen3.5:4b`, dan `nemotron-3-nano:4b` terhadap kontrol tanpa AI pada 4 periode BTC 1 jam ([hasil](../custom/reports/m11_local_ai.md)).
 
+[M11 dengan Gemini](docs/M11_GEMINI_PREVIEW.md) menguji 24 sinyal BTC di Preview terpisah. Pengujian memerlukan sesi pemilik BYOK. Siapkan paket dengan `python -m custom.scripts.package_m11_preview`.
+
 ### Konfigurasi dan data
 
 - Launcher membaca variabel proses, lalu `.env` dan `data/local.env` sebagai cadangan. Lihat [.env.example](.env.example) untuk nama variabel. Kunci lokal dibuat sekali jika berkas cadangan belum ada.
