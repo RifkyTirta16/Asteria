@@ -379,8 +379,82 @@ def test_gemini_http_error_uses_header_and_never_leaks_api_key(monkeypatch: pyte
     # Fallback error surfaced cleanly in notes, WITHOUT leaking the secret key anywhere!
     assert res.analysis_mode == "deterministic_fallback"
     assert any("LLM call failed" in n for n in res.notes)
+    assert any("Forbidden" in n for n in res.notes)
     dumped = res.model_dump_json()
     assert secret_key not in dumped
+
+
+def test_gemini_35_flash_lite_payload_and_thought_skip(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    captured_requests: list[httpx.Request] = []
+    call_count = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal call_count
+        call_count += 1
+        captured_requests.append(request)
+        assert str(request.url) == (
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+        )
+        assert request.headers.get("x-goog-api-key") == "test-gemini-key"
+        assert "key=" not in str(request.url)
+        body = json.loads(request.content.decode("utf-8"))
+        gen_cfg = body["generationConfig"]
+        assert gen_cfg["thinkingConfig"] == {"thinkingLevel": "MINIMAL"}
+        assert "temperature" not in gen_cfg
+        assert "thinkingBudget" not in gen_cfg["thinkingConfig"]
+        if call_count == 1:
+            payload_text = json.dumps(
+                {
+                    "stance": "LONG",
+                    "thesis": "Gemini 3.5 Flash-Lite bullish confluence.",
+                    "entry_price": 80900.0,
+                    "stop_loss": 79900.0,
+                    "take_profit": 83100.0,
+                    "invalidation_condition": "Break below 79900",
+                    "key_drivers": ["4h/1h bullish"],
+                    "risk_flags": [],
+                }
+            )
+        else:
+            payload_text = json.dumps(
+                {
+                    "verdict": "PROCEED",
+                    "thesis": "Clean risk geometry.",
+                    "key_drivers": ["Healthy whales"],
+                    "risk_flags": [],
+                    "invalidation_triggers": ["Break below 79900"],
+                }
+            )
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"thought": True, "text": "internal scratchpad"},
+                                {"text": payload_text},
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        desk = AITradingDesk(mode="gemini", allow_fallback=False, http_client=client)
+        res = desk.analyze_symbol(_make_snapshot(), "BTC")
+    finally:
+        client.close()
+
+    assert len(captured_requests) == 2
+    assert res.analysis_mode == "llm"
+    assert res.provider_used == "gemini:gemini-3.5-flash-lite"
+    assert res.analyst_opinion.stance == "LONG"
+    assert res.skeptic_opinion.stance == "PROCEED"
 
 
 def test_mocked_llm_debate_happy_path_and_skeptic_veto(monkeypatch: pytest.MonkeyPatch) -> None:

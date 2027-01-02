@@ -148,4 +148,4 @@ jobs:
           curl --fail --retry 8 --retry-connrefused --retry-delay 1 --silent --show-error --output /dev/null "$ASTERIA_TEST_URL/research"
           curl --fail --retry 8 --retry-connrefused --retry-delay 1 --silent --show-error --output /dev/null "$ASTERIA_TEST_URL/settings"
           curl --fail --retry 8 --retry-connrefused --retry-delay 1 --silent --show-error --output /dev/null "$ASTERIA_TEST_URL/manifest.webmanifest"
-          npm run test:e2e -- tests/signal-radar.spec.ts tests/m10-research-audit.spec.ts tests/terminal-offline.spec.ts tests/mission-control.spec.ts tests/arena.spec.ts tests/m8-monitoring.spec.ts tests/m8-pwa-sw.spec.ts --workers=1
+          npm run test:e2e -- tests/desk-byok-status.spec.ts tests/signal-radar.spec.ts tests/m10-research-audit.spec.ts tests/terminal-offline.spec.ts tests/mission-control.spec.ts tests/arena.spec.ts tests/m8-monitoring.spec.ts tests/m8-pwa-sw.spec.ts --workers=1

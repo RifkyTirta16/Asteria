@@ -57,3 +57,15 @@ Waktu memakai ISO 8601 UTC. Nilai null berarti belum tersedia. Ambang kedaluwars
 ## Integrasi M6.5
 
 Baca [tabel status](OPERATIONS_M65.md#membaca-status) dan [anggaran](OPERATIONS_M65.md#anggaran-ai-opsional). Start dan Resume mengosongkan heartbeat sampai runner benar-benar bekerja. Gunakan `mode` eksplisit saat Start, terutama jika mode terakhir adalah paper. Setelah emergency stop, kirim `acknowledge_emergency_stop: true` hanya dengan persetujuan pengguna. Harga posisi yang ditandai `mark_stale` harus terlihat kedaluwarsa. Gunakan `funding_usd` sebagai nilai bertanda.
+
+## M12 · Live Paper BTC 24 jam
+
+Panel [Live Paper](../web/components/mission-control/forward-paper-panel.tsx) di `/mission-control#live-paper` tampil saat portofolio pemilik tersedia. [Klien](../web/lib/api/forward-paper.ts) memakai sesi dan CSRF Asteria. Identitas berasal dari sesi. Header `x-asteria-account` hanya untuk mendeteksi tab dengan akun lama.
+
+| Rute | Fungsi |
+| --- | --- |
+| `GET /api/v1/m12/status` | Memeriksa kesiapan dan hasil privat. Pembacaan tidak memulai uji. |
+| `POST /api/v1/m12/start` | Membuat satu jadwal per akun setelah persetujuan atau mengembalikan jadwal yang sudah ada. |
+| `POST /api/v1/m12/stop` | Menghentikan uji yang berjalan. Konfirmasi di panel diperlukan. |
+
+Lihat [protokol](M12_LIVE_PAPER.md) untuk batas penggunaan Gemini, penjadwalan, perlindungan sesi dan cara membaca hasil. Ekuitas kedua jalur adalah saldo virtual uji. Kontrol bot, data portofolio utama dan Telegram tetap independen.

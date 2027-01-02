@@ -14,6 +14,7 @@ from custom.api.routers import (
     automation,
     copilot,
     desk,
+    m12,
     markets,
     monitoring,
     portfolio,
@@ -85,5 +86,7 @@ for module in (
     runtime,
 ):
     app.include_router(module.router)
+
+app.include_router(m12.router, prefix="/api/v1/m12")
 
 __all__ = ["app"]

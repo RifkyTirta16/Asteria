@@ -1,0 +1,1537 @@
+{
+  "schema": "m11_local_ai_v1",
+  "common_complete_windows": {
+    "datasets": [
+      "m10ds-9582f48121ef"
+    ],
+    "signals": 4,
+    "results": {
+      "no_ai": {
+        "periods": [
+          {
+            "dataset": "m10ds-9582f48121ef",
+            "standard": {
+              "trades": 4,
+              "wins": 2,
+              "losses": 2,
+              "net_usd": 411.74960949703905,
+              "return_pct": 4.1174960949704476,
+              "max_drawdown_pct": 1.73158317383944
+            },
+            "stress_2x": {
+              "trades": 4,
+              "wins": 2,
+              "losses": 2,
+              "net_usd": 358.4697024133661,
+              "return_pct": 3.5846970241336926,
+              "max_drawdown_pct": 1.7488838502450907
+            }
+          }
+        ],
+        "trades": 4,
+        "wins": 2,
+        "losses": 2,
+        "net_usd": 411.75,
+        "mean_return_pct": 4.1175,
+        "stress_net_usd": 358.47,
+        "worst_window_dd_pct": 1.7316,
+        "learning": {
+          "avoided_losses": 0,
+          "missed_winners": 0,
+          "avoided_loss_usd_at_control_size": -0.0,
+          "missed_profit_usd_at_control_size": 0.0,
+          "blocked_after_approval": 0,
+          "by_context": [
+            {
+              "side": "LONG",
+              "regime_1h": "trending",
+              "opportunities": 3,
+              "held": 0,
+              "trades": 3,
+              "losses": 1,
+              "net_usd": 528.23
+            },
+            {
+              "side": "SHORT",
+              "regime_1h": "volatile_chop",
+              "opportunities": 1,
+              "held": 0,
+              "trades": 1,
+              "losses": 1,
+              "net_usd": -116.48
+            }
+          ]
+        },
+        "journal": [
+          {
+            "id": "m10ds-9582f48121ef/2026-08-14T10:00:00+00:00",
+            "side": "SHORT",
+            "regime_1h": "volatile_chop",
+            "review": null,
+            "decision": "CONTROL",
+            "baseline_net_usd": -116.47766763018211,
+            "baseline_exit": "STOP_LOSS",
+            "baseline_loss_type": "price_loss",
+            "executed": true,
+            "executed_net_usd": -116.47766763018211,
+            "executed_exit": "STOP_LOSS"
+          },
+          {
+            "id": "m10ds-9582f48121ef/2026-08-20T03:00:00+00:00",
+            "side": "LONG",
+            "regime_1h": "trending",
+            "review": null,
+            "decision": "CONTROL",
+            "baseline_net_usd": 264.94720097422453,
+            "baseline_exit": "TAKE_PROFIT",
+            "baseline_loss_type": null,
+            "executed": true,
+            "executed_net_usd": 264.94720097422453,
+            "executed_exit": "TAKE_PROFIT"
+          },
+          {
+            "id": "m10ds-9582f48121ef/2026-08-21T00:00:00+00:00",
+            "side": "LONG",
+            "regime_1h": "trending",
+            "review": null,
+            "decision": "CONTROL",
+            "baseline_net_usd": 272.30474186448976,
+            "baseline_exit": "TAKE_PROFIT",
+            "baseline_loss_type": null,
+            "executed": true,
+            "executed_net_usd": 272.30474186448976,
+            "executed_exit": "TAKE_PROFIT"
+          },
+          {
+            "id": "m10ds-9582f48121ef/2026-08-21T12:00:00+00:00",
+            "side": "LONG",
+            "regime_1h": "trending",
+            "review": null,
+            "decision": "CONTROL",
+            "baseline_net_usd": -9.024665711493139,
+            "baseline_exit": "STOP_LOSS",
+            "baseline_loss_type": "execution_flip",
+            "executed": true,
+            "executed_net_usd": -9.024665711493139,
+            "executed_exit": "STOP_LOSS"
+          }
+        ]
+      },
+      "qwen2.5-coder:3b": {
+        "periods": [
+          {
+            "dataset": "m10ds-9582f48121ef",
+            "standard": {
+              "trades": 3,
+              "wins": 2,
+              "losses": 1,
+              "net_usd": 534.4524546650829,
+              "return_pct": 5.344524546651046,
+              "max_drawdown_pct": 1.7315831738394079
+            },
+            "stress_2x": {
+              "trades": 3,
+              "wins": 2,
+              "losses": 1,
+              "net_usd": 506.72434591998206,
+              "return_pct": 5.06724345919969,
+              "max_drawdown_pct": 1.7488838502452382
+            }
+          }
+        ],
+        "trades": 3,
+        "wins": 2,
+        "losses": 1,
+        "net_usd": 534.45,
+        "mean_return_pct": 5.3445,
+        "stress_net_usd": 506.72,
+        "worst_window_dd_pct": 1.7316,
+        "learning": {
+          "avoided_losses": 1,
+          "missed_winners": 0,
+          "avoided_loss_usd_at_control_size": 116.48,
+          "missed_profit_usd_at_control_size": 0.0,
+          "blocked_after_approval": 0,
+          "by_context": [
+            {
+              "side": "LONG",
+              "regime_1h": "trending",
+              "opportunities": 3,
+              "held": 0,
+              "trades": 3,
+              "losses": 1,
+              "net_usd": 534.45
+            },
+            {
+              "side": "SHORT",
+              "regime_1h": "volatile_chop",
+              "opportunities": 1,
+              "held": 1,
+              "trades": 0,
+              "losses": 0,
+              "net_usd": 0.0
+            }
+          ]
+        },
+        "journal": [
+          {
+            "id": "m10ds-9582f48121ef/2026-08-14T10:00:00+00:00",
+            "side": "SHORT",
+            "regime_1h": "volatile_chop",
+            "review": {
+              "analyst": "mixed",
+              "skeptic": "chop"
+            },
+            "decision": "HOLD",
+            "baseline_net_usd": -116.47766763018211,
+            "baseline_exit": "STOP_LOSS",
+            "baseline_loss_type": "price_loss",
+            "executed": false,
+            "executed_net_usd": null,
+            "executed_exit": null
+          },
+          {
+            "id": "m10ds-9582f48121ef/2026-08-20T03:00:00+00:00",
+            "side": "LONG",
+            "regime_1h": "trending",
+            "review": {
+              "analyst": "support",
+              "skeptic": "clear"
+            },
+            "decision": "APPROVE",
+            "baseline_net_usd": 264.94720097422453,
+            "baseline_exit": "TAKE_PROFIT",
+            "baseline_loss_type": null,
+            "executed": true,
+            "executed_net_usd": 268.06961330626865,
+            "executed_exit": "TAKE_PROFIT"
+          },
+          {
+            "id": "m10ds-9582f48121ef/2026-08-21T00:00:00+00:00",
+            "side": "LONG",
+            "regime_1h": "trending",
+            "review": {
+              "analyst": "support",
+              "skeptic": "clear"
+            },
+            "decision": "APPROVE",
+            "baseline_net_usd": 272.30474186448976,
+            "baseline_exit": "TAKE_PROFIT",
+            "baseline_loss_type": null,
+            "executed": true,
+            "executed_net_usd": 275.513863081643,
+            "executed_exit": "TAKE_PROFIT"
+          },
+          {
+            "id": "m10ds-9582f48121ef/2026-08-21T12:00:00+00:00",
+            "side": "LONG",
+            "regime_1h": "trending",
+            "review": {
+              "analyst": "support",
+              "skeptic": "clear"
+            },
+            "decision": "APPROVE",
+            "baseline_net_usd": -9.024665711493139,
+            "baseline_exit": "STOP_LOSS",
+            "baseline_loss_type": "execution_flip",
+            "executed": true,
+            "executed_net_usd": -9.131021722828793,
+            "executed_exit": "STOP_LOSS"
+          }
+        ]
+      },
+      "qwen3.5:4b": {
+        "periods": [
+          {
+            "dataset": "m10ds-9582f48121ef",
+            "standard": {
+              "trades": 0,
+              "wins": 0,
+              "losses": 0,
+              "net_usd": 0.0,
+              "return_pct": 0.0,
+              "max_drawdown_pct": 0.0
+            },
+            "stress_2x": {
+              "trades": 0,
+              "wins": 0,
+              "losses": 0,
+              "net_usd": 0.0,
+              "return_pct": 0.0,
+              "max_drawdown_pct": 0.0
+            }
+          }
+        ],
+        "trades": 0,
+        "wins": 0,
+        "losses": 0,
+        "net_usd": 0.0,
+        "mean_return_pct": 0.0,
+        "stress_net_usd": 0.0,
+        "worst_window_dd_pct": 0.0,
+        "learning": {
+          "avoided_losses": 2,
+          "missed_winners": 2,
+          "avoided_loss_usd_at_control_size": 125.5,
+          "missed_profit_usd_at_control_size": 537.25,
+          "blocked_after_approval": 0,
+          "by_context": [
+            {
+              "side": "LONG",
+              "regime_1h": "trending",
+              "opportunities": 3,
+              "held": 3,
+              "trades": 0,
+              "losses": 0,
+              "net_usd": 0.0
+            },
+            {
+              "side": "SHORT",
+              "regime_1h": "volatile_chop",
+              "opportunities": 1,
+              "held": 1,
+              "trades": 0,
+              "losses": 0,
+              "net_usd": 0.0
+            }
+          ]
+        },
+        "journal": [
+          {
+            "id": "m10ds-9582f48121ef/2026-08-14T10:00:00+00:00",
+            "side": "SHORT",
+            "regime_1h": "volatile_chop",
+            "review": {
+              "analyst": "oppose",
+              "skeptic": "chop"
+            },
+            "decision": "HOLD",
+            "baseline_net_usd": -116.47766763018211,
+            "baseline_exit": "STOP_LOSS",
+            "baseline_loss_type": "price_loss",
+            "executed": false,
+            "executed_net_usd": null,
+            "executed_exit": null
+          },
+          {
+            "id": "m10ds-9582f48121ef/2026-08-20T03:00:00+00:00",
+            "side": "LONG",
+            "regime_1h": "trending",
+            "review": {
+              "analyst": "support",
+              "skeptic": "cost"
+            },
+            "decision": "HOLD",
+            "baseline_net_usd": 264.94720097422453,
+            "baseline_exit": "TAKE_PROFIT",
+            "baseline_loss_type": null,
+            "executed": false,
+            "executed_net_usd": null,
+            "executed_exit": null
+          },
+          {
+            "id": "m10ds-9582f48121ef/2026-08-21T00:00:00+00:00",
+            "side": "LONG",
+            "regime_1h": "trending",
+            "review": {
+              "analyst": "support",
+              "skeptic": "cost"
+            },
+            "decision": "HOLD",
+            "baseline_net_usd": 272.30474186448976,
+            "baseline_exit": "TAKE_PROFIT",
+            "baseline_loss_type": null,
+            "executed": false,
+            "executed_net_usd": null,
+            "executed_exit": null
+          },
+          {
+            "id": "m10ds-9582f48121ef/2026-08-21T12:00:00+00:00",
+            "side": "LONG",
+            "regime_1h": "trending",
+            "review": {
+              "analyst": "support",
+              "skeptic": "cost"
+            },
+            "decision": "HOLD",
+            "baseline_net_usd": -9.024665711493139,
+            "baseline_exit": "STOP_LOSS",
+            "baseline_loss_type": "execution_flip",
+            "executed": false,
+            "executed_net_usd": null,
+            "executed_exit": null
+          }
+        ]
+      },
+      "nemotron-3-nano:4b": {
+        "periods": [
+          {
+            "dataset": "m10ds-9582f48121ef",
+            "standard": {
+              "trades": 0,
+              "wins": 0,
+              "losses": 0,
+              "net_usd": 0.0,
+              "return_pct": 0.0,
+              "max_drawdown_pct": 0.0
+            },
+            "stress_2x": {
+              "trades": 0,
+              "wins": 0,
+              "losses": 0,
+              "net_usd": 0.0,
+              "return_pct": 0.0,
+              "max_drawdown_pct": 0.0
+            }
+          }
+        ],
+        "trades": 0,
+        "wins": 0,
+        "losses": 0,
+        "net_usd": 0.0,
+        "mean_return_pct": 0.0,
+        "stress_net_usd": 0.0,
+        "worst_window_dd_pct": 0.0,
+        "learning": {
+          "avoided_losses": 2,
+          "missed_winners": 2,
+          "avoided_loss_usd_at_control_size": 125.5,
+          "missed_profit_usd_at_control_size": 537.25,
+          "blocked_after_approval": 0,
+          "by_context": [
+            {
+              "side": "LONG",
+              "regime_1h": "trending",
+              "opportunities": 3,
+              "held": 3,
+              "trades": 0,
+              "losses": 0,
+              "net_usd": 0.0
+            },
+            {
+              "side": "SHORT",
+              "regime_1h": "volatile_chop",
+              "opportunities": 1,
+              "held": 1,
+              "trades": 0,
+              "losses": 0,
+              "net_usd": 0.0
+            }
+          ]
+        },
+        "journal": [
+          {
+            "id": "m10ds-9582f48121ef/2026-08-14T10:00:00+00:00",
+            "side": "SHORT",
+            "regime_1h": "volatile_chop",
+            "review": {
+              "analyst": "oppose",
+              "skeptic": "chop"
+            },
+            "decision": "HOLD",
+            "baseline_net_usd": -116.47766763018211,
+            "baseline_exit": "STOP_LOSS",
+            "baseline_loss_type": "price_loss",
+            "executed": false,
+            "executed_net_usd": null,
+            "executed_exit": null
+          },
+          {
+            "id": "m10ds-9582f48121ef/2026-08-20T03:00:00+00:00",
+            "side": "LONG",
+            "regime_1h": "trending",
+            "review": {
+              "analyst": "support",
+              "skeptic": "chop"
+            },
+            "decision": "HOLD",
+            "baseline_net_usd": 264.94720097422453,
+            "baseline_exit": "TAKE_PROFIT",
+            "baseline_loss_type": null,
+            "executed": false,
+            "executed_net_usd": null,
+            "executed_exit": null
+          },
+          {
+            "id": "m10ds-9582f48121ef/2026-08-21T00:00:00+00:00",
+            "side": "LONG",
+            "regime_1h": "trending",
+            "review": {
+              "analyst": "support",
+              "skeptic": "chop"
+            },
+            "decision": "HOLD",
+            "baseline_net_usd": 272.30474186448976,
+            "baseline_exit": "TAKE_PROFIT",
+            "baseline_loss_type": null,
+            "executed": false,
+            "executed_net_usd": null,
+            "executed_exit": null
+          },
+          {
+            "id": "m10ds-9582f48121ef/2026-08-21T12:00:00+00:00",
+            "side": "LONG",
+            "regime_1h": "trending",
+            "review": {
+              "analyst": "support",
+              "skeptic": "chop"
+            },
+            "decision": "HOLD",
+            "baseline_net_usd": -9.024665711493139,
+            "baseline_exit": "STOP_LOSS",
+            "baseline_loss_type": "execution_flip",
+            "executed": false,
+            "executed_net_usd": null,
+            "executed_exit": null
+          }
+        ]
+      }
+    }
+  },
+  "paper_only": true,
+  "no_auto_promotion": true,
+  "worker_activation_allowed": false,
+  "profile": "regime_filtered",
+  "protocol": "ffdeacf67de6c66d21659f88efa1256a0c4545f38334bb2c277454d669a289ed",
+  "signals_hash": "44006b92c61d55e9b4239cf5c66a51bffa51b9bf4d404cbf7fc5e797affe7906",
+  "signals": 24,
+  "windows": [
+    {
+      "dataset": "m10ds-9582f48121ef",
+      "hash": "9582f48121ef2ef5678c51292a621fea1b16f9f4ef6cc0789dbc0f01d8c3e202",
+      "start": "2026-08-12T07:00:00+00:00",
+      "end_exclusive": "2026-08-28T17:00:00+00:00",
+      "bars": 394,
+      "signals": 4
+    },
+    {
+      "dataset": "m10ds-cb6a44205ebe",
+      "hash": "cb6a44205ebe30663a20c384b44935f3368011db5e544f0fedfa79583b398e8c",
+      "start": "2026-09-15T17:00:00+00:00",
+      "end_exclusive": "2026-10-03T17:00:00+00:00",
+      "bars": 432,
+      "signals": 4
+    },
+    {
+      "dataset": "m10ds-958154c01b39",
+      "hash": "958154c01b39e2d077aa94b6d0101b244a7a7b39df57e67234cc3e666b08d3d7",
+      "start": "2026-11-07T21:00:00+00:00",
+      "end_exclusive": "2026-11-25T17:00:00+00:00",
+      "bars": 428,
+      "signals": 7
+    },
+    {
+      "dataset": "m10ds-db5d1102dc11",
+      "hash": "db5d1102dc11f2a3012fa2cec5768084923af25a4a62e373dff0ba6da33f95f2",
+      "start": "2026-12-13T17:00:00+00:00",
+      "end_exclusive": "2026-12-31T17:00:00+00:00",
+      "bars": 432,
+      "signals": 9
+    }
+  ],
+  "observations": {
+    "qwen2.5-coder:3b": {
+      "digest": "f72c60cabf6237b07f6e632b2c48d533cef25eda2efbd34bed21c5e9c01e6225",
+      "ollama": "0.40.16",
+      "runtime_options": {},
+      "text_gguf": null,
+      "valid": 24,
+      "errors": 0,
+      "skipped": 0,
+      "preload_seconds": null,
+      "first_seconds": 27.445,
+      "steady_median_seconds": 5.775,
+      "median_seconds": 5.784,
+      "total_seconds": 165.209
+    },
+    "qwen3.5:4b": {
+      "digest": "d8b0f5e9760cd1682034f292d7ef72ec46f432149be0df7574bf2d6e92e38c04",
+      "ollama": "0.40.16",
+      "runtime_options": {},
+      "text_gguf": "a9d0a3e1d8c91732a3812becd31f8d4a8ff57414903f226306069f0437e2ac50",
+      "valid": 4,
+      "errors": 1,
+      "skipped": 19,
+      "preload_seconds": 10.906,
+      "first_seconds": 17.46,
+      "steady_median_seconds": 13.729,
+      "median_seconds": 14.904,
+      "total_seconds": 150.32
+    },
+    "nemotron-3-nano:4b": {
+      "digest": "6cc467f054393a55e98a74098abde0c762ffb6d1d8cd64becf30458f38886197",
+      "ollama": "0.40.16",
+      "runtime_options": {
+        "use_mmap": true,
+        "num_batch": 128
+      },
+      "text_gguf": null,
+      "valid": 4,
+      "errors": 1,
+      "skipped": 19,
+      "preload_seconds": 36.84,
+      "first_seconds": 19.922,
+      "steady_median_seconds": 25.5,
+      "median_seconds": 24.745,
+      "total_seconds": 186.678
+    }
+  },
+  "results": {
+    "no_ai": {
+      "periods": [
+        {
+          "dataset": "m10ds-9582f48121ef",
+          "standard": {
+            "trades": 4,
+            "wins": 2,
+            "losses": 2,
+            "net_usd": 411.74960949703905,
+            "return_pct": 4.1174960949704476,
+            "max_drawdown_pct": 1.73158317383944
+          },
+          "stress_2x": {
+            "trades": 4,
+            "wins": 2,
+            "losses": 2,
+            "net_usd": 358.4697024133661,
+            "return_pct": 3.5846970241336926,
+            "max_drawdown_pct": 1.7488838502450907
+          }
+        },
+        {
+          "dataset": "m10ds-cb6a44205ebe",
+          "standard": {
+            "trades": 4,
+            "wins": 1,
+            "losses": 3,
+            "net_usd": -147.93251423386937,
+            "return_pct": -1.4793251423386573,
+            "max_drawdown_pct": 3.164586413660909
+          },
+          "stress_2x": {
+            "trades": 4,
+            "wins": 1,
+            "losses": 3,
+            "net_usd": -203.2085418603502,
+            "return_pct": -2.0320854186035104,
+            "max_drawdown_pct": 3.3093357467687765
+          }
+        },
+        {
+          "dataset": "m10ds-958154c01b39",
+          "standard": {
+            "trades": 7,
+            "wins": 6,
+            "losses": 1,
+            "net_usd": 929.3709800460363,
+            "return_pct": 9.293709800460311,
+            "max_drawdown_pct": 2.98744500001632
+          },
+          "stress_2x": {
+            "trades": 7,
+            "wins": 5,
+            "losses": 2,
+            "net_usd": 810.0903043698671,
+            "return_pct": 8.10090304369869,
+            "max_drawdown_pct": 3.162338961391172
+          }
+        },
+        {
+          "dataset": "m10ds-db5d1102dc11",
+          "standard": {
+            "trades": 9,
+            "wins": 2,
+            "losses": 7,
+            "net_usd": -255.5699494842874,
+            "return_pct": -2.5556994948428837,
+            "max_drawdown_pct": 7.996134653990195
+          },
+          "stress_2x": {
+            "trades": 9,
+            "wins": 2,
+            "losses": 7,
+            "net_usd": -341.96637168908427,
+            "return_pct": -3.419663716890754,
+            "max_drawdown_pct": 8.528651320386142
+          }
+        }
+      ],
+      "trades": 24,
+      "wins": 11,
+      "losses": 13,
+      "net_usd": 937.62,
+      "mean_return_pct": 2.344,
+      "stress_net_usd": 623.39,
+      "worst_window_dd_pct": 7.9961,
+      "learning": {
+        "avoided_losses": 0,
+        "missed_winners": 0,
+        "avoided_loss_usd_at_control_size": -0.0,
+        "missed_profit_usd_at_control_size": 0.0,
+        "blocked_after_approval": 0,
+        "by_context": [
+          {
+            "side": "LONG",
+            "regime_1h": "trending",
+            "opportunities": 10,
+            "held": 0,
+            "trades": 10,
+            "losses": 6,
+            "net_usd": 523.3
+          },
+          {
+            "side": "SHORT",
+            "regime_1h": "trending",
+            "opportunities": 11,
+            "held": 0,
+            "trades": 11,
+            "losses": 5,
+            "net_usd": 550.0
+          },
+          {
+            "side": "SHORT",
+            "regime_1h": "volatile_chop",
+            "opportunities": 3,
+            "held": 0,
+            "trades": 3,
+            "losses": 2,
+            "net_usd": -135.68
+          }
+        ]
+      },
+      "journal": [
+        {
+          "id": "m10ds-9582f48121ef/2026-08-14T10:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "volatile_chop",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": -116.47766763018211,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "price_loss",
+          "executed": true,
+          "executed_net_usd": -116.47766763018211,
+          "executed_exit": "STOP_LOSS"
+        },
+        {
+          "id": "m10ds-9582f48121ef/2026-08-20T03:00:00+00:00",
+          "side": "LONG",
+          "regime_1h": "trending",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": 264.94720097422453,
+          "baseline_exit": "TAKE_PROFIT",
+          "baseline_loss_type": null,
+          "executed": true,
+          "executed_net_usd": 264.94720097422453,
+          "executed_exit": "TAKE_PROFIT"
+        },
+        {
+          "id": "m10ds-9582f48121ef/2026-08-21T00:00:00+00:00",
+          "side": "LONG",
+          "regime_1h": "trending",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": 272.30474186448976,
+          "baseline_exit": "TAKE_PROFIT",
+          "baseline_loss_type": null,
+          "executed": true,
+          "executed_net_usd": 272.30474186448976,
+          "executed_exit": "TAKE_PROFIT"
+        },
+        {
+          "id": "m10ds-9582f48121ef/2026-08-21T12:00:00+00:00",
+          "side": "LONG",
+          "regime_1h": "trending",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": -9.024665711493139,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "execution_flip",
+          "executed": true,
+          "executed_net_usd": -9.024665711493139,
+          "executed_exit": "STOP_LOSS"
+        },
+        {
+          "id": "m10ds-cb6a44205ebe/2026-09-15T18:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "trending",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": -124.057611504441,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "price_loss",
+          "executed": true,
+          "executed_net_usd": -124.057611504441,
+          "executed_exit": "STOP_LOSS"
+        },
+        {
+          "id": "m10ds-cb6a44205ebe/2026-09-19T00:00:00+00:00",
+          "side": "LONG",
+          "regime_1h": "trending",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": 255.3325032263014,
+          "baseline_exit": "TAKE_PROFIT",
+          "baseline_loss_type": null,
+          "executed": true,
+          "executed_net_usd": 255.3325032263014,
+          "executed_exit": "TAKE_PROFIT"
+        },
+        {
+          "id": "m10ds-cb6a44205ebe/2026-09-21T22:00:00+00:00",
+          "side": "LONG",
+          "regime_1h": "trending",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": -158.49015808974377,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "price_loss",
+          "executed": true,
+          "executed_net_usd": -158.49015808974377,
+          "executed_exit": "STOP_LOSS"
+        },
+        {
+          "id": "m10ds-cb6a44205ebe/2026-10-02T06:00:00+00:00",
+          "side": "LONG",
+          "regime_1h": "trending",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": -120.71724786598601,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "price_loss",
+          "executed": true,
+          "executed_net_usd": -120.71724786598601,
+          "executed_exit": "STOP_LOSS"
+        },
+        {
+          "id": "m10ds-958154c01b39/2026-11-09T00:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "trending",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": 46.19800251736545,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": null,
+          "executed": true,
+          "executed_net_usd": 46.19800251736545,
+          "executed_exit": "STOP_LOSS"
+        },
+        {
+          "id": "m10ds-958154c01b39/2026-11-12T12:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "trending",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": 266.21232590150566,
+          "baseline_exit": "TAKE_PROFIT",
+          "baseline_loss_type": null,
+          "executed": true,
+          "executed_net_usd": 266.21232590150566,
+          "executed_exit": "TAKE_PROFIT"
+        },
+        {
+          "id": "m10ds-958154c01b39/2026-11-13T07:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "trending",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": 281.06241780266214,
+          "baseline_exit": "TAKE_PROFIT",
+          "baseline_loss_type": null,
+          "executed": true,
+          "executed_net_usd": 281.06241780266214,
+          "executed_exit": "TAKE_PROFIT"
+        },
+        {
+          "id": "m10ds-958154c01b39/2026-11-14T21:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "trending",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": 293.04451363980644,
+          "baseline_exit": "TAKE_PROFIT",
+          "baseline_loss_type": null,
+          "executed": true,
+          "executed_net_usd": 293.04451363980644,
+          "executed_exit": "TAKE_PROFIT"
+        },
+        {
+          "id": "m10ds-958154c01b39/2026-11-20T17:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "trending",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": 62.05533317561601,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": null,
+          "executed": true,
+          "executed_net_usd": 62.05533317561601,
+          "executed_exit": "STOP_LOSS"
+        },
+        {
+          "id": "m10ds-958154c01b39/2026-11-22T03:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "volatile_chop",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": -119.76014738146202,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "price_loss",
+          "executed": true,
+          "executed_net_usd": -119.76014738146202,
+          "executed_exit": "STOP_LOSS"
+        },
+        {
+          "id": "m10ds-958154c01b39/2026-11-24T10:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "volatile_chop",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": 100.55853439054263,
+          "baseline_exit": "MANUAL",
+          "baseline_loss_type": null,
+          "executed": true,
+          "executed_net_usd": 100.55853439054263,
+          "executed_exit": "MANUAL"
+        },
+        {
+          "id": "m10ds-db5d1102dc11/2026-12-14T14:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "trending",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": 268.8657232691962,
+          "baseline_exit": "TAKE_PROFIT",
+          "baseline_loss_type": null,
+          "executed": true,
+          "executed_net_usd": 268.8657232691962,
+          "executed_exit": "TAKE_PROFIT"
+        },
+        {
+          "id": "m10ds-db5d1102dc11/2026-12-15T05:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "trending",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": -120.84229912416357,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "price_loss",
+          "executed": true,
+          "executed_net_usd": -120.84229912416357,
+          "executed_exit": "STOP_LOSS"
+        },
+        {
+          "id": "m10ds-db5d1102dc11/2026-12-16T09:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "trending",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": -111.49716258487062,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "price_loss",
+          "executed": true,
+          "executed_net_usd": -111.49716258487062,
+          "executed_exit": "STOP_LOSS"
+        },
+        {
+          "id": "m10ds-db5d1102dc11/2026-12-18T13:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "trending",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": -109.30399671159249,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "price_loss",
+          "executed": true,
+          "executed_net_usd": -109.30399671159249,
+          "executed_exit": "STOP_LOSS"
+        },
+        {
+          "id": "m10ds-db5d1102dc11/2026-12-21T10:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "trending",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": -201.7400570748803,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "price_loss",
+          "executed": true,
+          "executed_net_usd": -201.7400570748803,
+          "executed_exit": "STOP_LOSS"
+        },
+        {
+          "id": "m10ds-db5d1102dc11/2026-12-24T10:00:00+00:00",
+          "side": "LONG",
+          "regime_1h": "trending",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": -0.647053378467389,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "execution_flip",
+          "executed": true,
+          "executed_net_usd": -0.647053378467389,
+          "executed_exit": "STOP_LOSS"
+        },
+        {
+          "id": "m10ds-db5d1102dc11/2026-12-25T02:00:00+00:00",
+          "side": "LONG",
+          "regime_1h": "trending",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": -110.25939778664242,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "price_loss",
+          "executed": true,
+          "executed_net_usd": -110.25939778664242,
+          "executed_exit": "STOP_LOSS"
+        },
+        {
+          "id": "m10ds-db5d1102dc11/2026-12-30T16:00:00+00:00",
+          "side": "LONG",
+          "regime_1h": "trending",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": 256.93192017854994,
+          "baseline_exit": "TAKE_PROFIT",
+          "baseline_loss_type": null,
+          "executed": true,
+          "executed_net_usd": 256.93192017854994,
+          "executed_exit": "TAKE_PROFIT"
+        },
+        {
+          "id": "m10ds-db5d1102dc11/2026-12-31T07:00:00+00:00",
+          "side": "LONG",
+          "regime_1h": "trending",
+          "review": null,
+          "decision": "CONTROL",
+          "baseline_net_usd": -127.07762627141678,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "price_loss",
+          "executed": true,
+          "executed_net_usd": -127.07762627141678,
+          "executed_exit": "STOP_LOSS"
+        }
+      ],
+      "status": "CONTROL"
+    },
+    "qwen2.5-coder:3b": {
+      "periods": [
+        {
+          "dataset": "m10ds-9582f48121ef",
+          "standard": {
+            "trades": 3,
+            "wins": 2,
+            "losses": 1,
+            "net_usd": 534.4524546650829,
+            "return_pct": 5.344524546651046,
+            "max_drawdown_pct": 1.7315831738394079
+          },
+          "stress_2x": {
+            "trades": 3,
+            "wins": 2,
+            "losses": 1,
+            "net_usd": 506.72434591998206,
+            "return_pct": 5.06724345919969,
+            "max_drawdown_pct": 1.7488838502452382
+          }
+        },
+        {
+          "dataset": "m10ds-cb6a44205ebe",
+          "standard": {
+            "trades": 3,
+            "wins": 1,
+            "losses": 2,
+            "net_usd": -24.17480964372575,
+            "return_pct": -0.24174809643725892,
+            "max_drawdown_pct": 3.0693071517140993
+          },
+          "stress_2x": {
+            "trades": 3,
+            "wins": 1,
+            "losses": 2,
+            "net_usd": -66.58143446203579,
+            "return_pct": -0.6658143446203394,
+            "max_drawdown_pct": 3.2740750503976757
+          }
+        },
+        {
+          "dataset": "m10ds-958154c01b39",
+          "standard": {
+            "trades": 0,
+            "wins": 0,
+            "losses": 0,
+            "net_usd": 0.0,
+            "return_pct": 0.0,
+            "max_drawdown_pct": 0.0
+          },
+          "stress_2x": {
+            "trades": 0,
+            "wins": 0,
+            "losses": 0,
+            "net_usd": 0.0,
+            "return_pct": 0.0,
+            "max_drawdown_pct": 0.0
+          }
+        },
+        {
+          "dataset": "m10ds-db5d1102dc11",
+          "standard": {
+            "trades": 4,
+            "wins": 1,
+            "losses": 3,
+            "net_usd": 19.48267688657959,
+            "return_pct": 0.19482676886571426,
+            "max_drawdown_pct": 3.6367320969951975
+          },
+          "stress_2x": {
+            "trades": 4,
+            "wins": 1,
+            "losses": 3,
+            "net_usd": -21.246158397827013,
+            "return_pct": -0.21246158397825637,
+            "max_drawdown_pct": 3.8289378786488886
+          }
+        }
+      ],
+      "trades": 10,
+      "wins": 4,
+      "losses": 6,
+      "net_usd": 529.76,
+      "mean_return_pct": 1.3244,
+      "stress_net_usd": 418.9,
+      "worst_window_dd_pct": 3.6367,
+      "learning": {
+        "avoided_losses": 7,
+        "missed_winners": 7,
+        "avoided_loss_usd_at_control_size": 903.68,
+        "missed_profit_usd_at_control_size": 1318.0,
+        "blocked_after_approval": 0,
+        "by_context": [
+          {
+            "side": "LONG",
+            "regime_1h": "trending",
+            "opportunities": 10,
+            "held": 0,
+            "trades": 10,
+            "losses": 6,
+            "net_usd": 529.76
+          },
+          {
+            "side": "SHORT",
+            "regime_1h": "trending",
+            "opportunities": 11,
+            "held": 11,
+            "trades": 0,
+            "losses": 0,
+            "net_usd": 0.0
+          },
+          {
+            "side": "SHORT",
+            "regime_1h": "volatile_chop",
+            "opportunities": 3,
+            "held": 3,
+            "trades": 0,
+            "losses": 0,
+            "net_usd": 0.0
+          }
+        ]
+      },
+      "journal": [
+        {
+          "id": "m10ds-9582f48121ef/2026-08-14T10:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "volatile_chop",
+          "review": {
+            "analyst": "mixed",
+            "skeptic": "chop"
+          },
+          "decision": "HOLD",
+          "baseline_net_usd": -116.47766763018211,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "price_loss",
+          "executed": false,
+          "executed_net_usd": null,
+          "executed_exit": null
+        },
+        {
+          "id": "m10ds-9582f48121ef/2026-08-20T03:00:00+00:00",
+          "side": "LONG",
+          "regime_1h": "trending",
+          "review": {
+            "analyst": "support",
+            "skeptic": "clear"
+          },
+          "decision": "APPROVE",
+          "baseline_net_usd": 264.94720097422453,
+          "baseline_exit": "TAKE_PROFIT",
+          "baseline_loss_type": null,
+          "executed": true,
+          "executed_net_usd": 268.06961330626865,
+          "executed_exit": "TAKE_PROFIT"
+        },
+        {
+          "id": "m10ds-9582f48121ef/2026-08-21T00:00:00+00:00",
+          "side": "LONG",
+          "regime_1h": "trending",
+          "review": {
+            "analyst": "support",
+            "skeptic": "clear"
+          },
+          "decision": "APPROVE",
+          "baseline_net_usd": 272.30474186448976,
+          "baseline_exit": "TAKE_PROFIT",
+          "baseline_loss_type": null,
+          "executed": true,
+          "executed_net_usd": 275.513863081643,
+          "executed_exit": "TAKE_PROFIT"
+        },
+        {
+          "id": "m10ds-9582f48121ef/2026-08-21T12:00:00+00:00",
+          "side": "LONG",
+          "regime_1h": "trending",
+          "review": {
+            "analyst": "support",
+            "skeptic": "clear"
+          },
+          "decision": "APPROVE",
+          "baseline_net_usd": -9.024665711493139,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "execution_flip",
+          "executed": true,
+          "executed_net_usd": -9.131021722828793,
+          "executed_exit": "STOP_LOSS"
+        },
+        {
+          "id": "m10ds-cb6a44205ebe/2026-09-15T18:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "trending",
+          "review": {
+            "analyst": "oppose",
+            "skeptic": "chop"
+          },
+          "decision": "HOLD",
+          "baseline_net_usd": -124.057611504441,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "price_loss",
+          "executed": false,
+          "executed_net_usd": null,
+          "executed_exit": null
+        },
+        {
+          "id": "m10ds-cb6a44205ebe/2026-09-19T00:00:00+00:00",
+          "side": "LONG",
+          "regime_1h": "trending",
+          "review": {
+            "analyst": "support",
+            "skeptic": "clear"
+          },
+          "decision": "APPROVE",
+          "baseline_net_usd": 255.3325032263014,
+          "baseline_exit": "TAKE_PROFIT",
+          "baseline_loss_type": null,
+          "executed": true,
+          "executed_net_usd": 258.5398873162094,
+          "executed_exit": "TAKE_PROFIT"
+        },
+        {
+          "id": "m10ds-cb6a44205ebe/2026-09-21T22:00:00+00:00",
+          "side": "LONG",
+          "regime_1h": "trending",
+          "review": {
+            "analyst": "support",
+            "skeptic": "clear"
+          },
+          "decision": "APPROVE",
+          "baseline_net_usd": -158.49015808974377,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "price_loss",
+          "executed": true,
+          "executed_net_usd": -160.48104763588785,
+          "executed_exit": "STOP_LOSS"
+        },
+        {
+          "id": "m10ds-cb6a44205ebe/2026-10-02T06:00:00+00:00",
+          "side": "LONG",
+          "regime_1h": "trending",
+          "review": {
+            "analyst": "support",
+            "skeptic": "clear"
+          },
+          "decision": "APPROVE",
+          "baseline_net_usd": -120.71724786598601,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "price_loss",
+          "executed": true,
+          "executed_net_usd": -122.23364932404729,
+          "executed_exit": "STOP_LOSS"
+        },
+        {
+          "id": "m10ds-958154c01b39/2026-11-09T00:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "trending",
+          "review": {
+            "analyst": "mixed",
+            "skeptic": "chop"
+          },
+          "decision": "HOLD",
+          "baseline_net_usd": 46.19800251736545,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": null,
+          "executed": false,
+          "executed_net_usd": null,
+          "executed_exit": null
+        },
+        {
+          "id": "m10ds-958154c01b39/2026-11-12T12:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "trending",
+          "review": {
+            "analyst": "mixed",
+            "skeptic": "chop"
+          },
+          "decision": "HOLD",
+          "baseline_net_usd": 266.21232590150566,
+          "baseline_exit": "TAKE_PROFIT",
+          "baseline_loss_type": null,
+          "executed": false,
+          "executed_net_usd": null,
+          "executed_exit": null
+        },
+        {
+          "id": "m10ds-958154c01b39/2026-11-13T07:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "trending",
+          "review": {
+            "analyst": "mixed",
+            "skeptic": "chop"
+          },
+          "decision": "HOLD",
+          "baseline_net_usd": 281.06241780266214,
+          "baseline_exit": "TAKE_PROFIT",
+          "baseline_loss_type": null,
+          "executed": false,
+          "executed_net_usd": null,
+          "executed_exit": null
+        },
+        {
+          "id": "m10ds-958154c01b39/2026-11-14T21:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "trending",
+          "review": {
+            "analyst": "oppose",
+            "skeptic": "chop"
+          },
+          "decision": "HOLD",
+          "baseline_net_usd": 293.04451363980644,
+          "baseline_exit": "TAKE_PROFIT",
+          "baseline_loss_type": null,
+          "executed": false,
+          "executed_net_usd": null,
+          "executed_exit": null
+        },
+        {
+          "id": "m10ds-958154c01b39/2026-11-20T17:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "trending",
+          "review": {
+            "analyst": "mixed",
+            "skeptic": "chop"
+          },
+          "decision": "HOLD",
+          "baseline_net_usd": 62.05533317561601,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": null,
+          "executed": false,
+          "executed_net_usd": null,
+          "executed_exit": null
+        },
+        {
+          "id": "m10ds-958154c01b39/2026-11-22T03:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "volatile_chop",
+          "review": {
+            "analyst": "mixed",
+            "skeptic": "chop"
+          },
+          "decision": "HOLD",
+          "baseline_net_usd": -119.76014738146202,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "price_loss",
+          "executed": false,
+          "executed_net_usd": null,
+          "executed_exit": null
+        },
+        {
+          "id": "m10ds-958154c01b39/2026-11-24T10:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "volatile_chop",
+          "review": {
+            "analyst": "oppose",
+            "skeptic": "chop"
+          },
+          "decision": "HOLD",
+          "baseline_net_usd": 100.55853439054263,
+          "baseline_exit": "MANUAL",
+          "baseline_loss_type": null,
+          "executed": false,
+          "executed_net_usd": null,
+          "executed_exit": null
+        },
+        {
+          "id": "m10ds-db5d1102dc11/2026-12-14T14:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "trending",
+          "review": {
+            "analyst": "mixed",
+            "skeptic": "chop"
+          },
+          "decision": "HOLD",
+          "baseline_net_usd": 268.8657232691962,
+          "baseline_exit": "TAKE_PROFIT",
+          "baseline_loss_type": null,
+          "executed": false,
+          "executed_net_usd": null,
+          "executed_exit": null
+        },
+        {
+          "id": "m10ds-db5d1102dc11/2026-12-15T05:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "trending",
+          "review": {
+            "analyst": "oppose",
+            "skeptic": "chop"
+          },
+          "decision": "HOLD",
+          "baseline_net_usd": -120.84229912416357,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "price_loss",
+          "executed": false,
+          "executed_net_usd": null,
+          "executed_exit": null
+        },
+        {
+          "id": "m10ds-db5d1102dc11/2026-12-16T09:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "trending",
+          "review": {
+            "analyst": "mixed",
+            "skeptic": "chop"
+          },
+          "decision": "HOLD",
+          "baseline_net_usd": -111.49716258487062,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "price_loss",
+          "executed": false,
+          "executed_net_usd": null,
+          "executed_exit": null
+        },
+        {
+          "id": "m10ds-db5d1102dc11/2026-12-18T13:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "trending",
+          "review": {
+            "analyst": "mixed",
+            "skeptic": "chop"
+          },
+          "decision": "HOLD",
+          "baseline_net_usd": -109.30399671159249,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "price_loss",
+          "executed": false,
+          "executed_net_usd": null,
+          "executed_exit": null
+        },
+        {
+          "id": "m10ds-db5d1102dc11/2026-12-21T10:00:00+00:00",
+          "side": "SHORT",
+          "regime_1h": "trending",
+          "review": {
+            "analyst": "oppose",
+            "skeptic": "chop"
+          },
+          "decision": "HOLD",
+          "baseline_net_usd": -201.7400570748803,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "price_loss",
+          "executed": false,
+          "executed_net_usd": null,
+          "executed_exit": null
+        },
+        {
+          "id": "m10ds-db5d1102dc11/2026-12-24T10:00:00+00:00",
+          "side": "LONG",
+          "regime_1h": "trending",
+          "review": {
+            "analyst": "support",
+            "skeptic": "clear"
+          },
+          "decision": "APPROVE",
+          "baseline_net_usd": -0.647053378467389,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "execution_flip",
+          "executed": true,
+          "executed_net_usd": -0.6653175283691088,
+          "executed_exit": "STOP_LOSS"
+        },
+        {
+          "id": "m10ds-db5d1102dc11/2026-12-25T02:00:00+00:00",
+          "side": "LONG",
+          "regime_1h": "trending",
+          "review": {
+            "analyst": "support",
+            "skeptic": "clear"
+          },
+          "decision": "APPROVE",
+          "baseline_net_usd": -110.25939778664242,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "price_loss",
+          "executed": true,
+          "executed_net_usd": -113.37165132903192,
+          "executed_exit": "STOP_LOSS"
+        },
+        {
+          "id": "m10ds-db5d1102dc11/2026-12-30T16:00:00+00:00",
+          "side": "LONG",
+          "regime_1h": "trending",
+          "review": {
+            "analyst": "support",
+            "skeptic": "clear"
+          },
+          "decision": "APPROVE",
+          "baseline_net_usd": 256.93192017854994,
+          "baseline_exit": "TAKE_PROFIT",
+          "baseline_loss_type": null,
+          "executed": true,
+          "executed_net_usd": 264.18424782390866,
+          "executed_exit": "TAKE_PROFIT"
+        },
+        {
+          "id": "m10ds-db5d1102dc11/2026-12-31T07:00:00+00:00",
+          "side": "LONG",
+          "regime_1h": "trending",
+          "review": {
+            "analyst": "support",
+            "skeptic": "clear"
+          },
+          "decision": "APPROVE",
+          "baseline_net_usd": -127.07762627141678,
+          "baseline_exit": "STOP_LOSS",
+          "baseline_loss_type": "price_loss",
+          "executed": true,
+          "executed_net_usd": -130.66460207992804,
+          "executed_exit": "STOP_LOSS"
+        }
+      ],
+      "status": "EXPERIMENT",
+      "delta_usd": -407.86,
+      "better_windows": 3
+    },
+    "qwen3.5:4b": {
+      "status": "INCOMPLETE"
+    },
+    "nemotron-3-nano:4b": {
+      "status": "INCOMPLETE"
+    }
+  }
+}

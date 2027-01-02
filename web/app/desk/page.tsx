@@ -404,6 +404,75 @@ function DeskContent() {
                     ARSIP · {debateResult.symbol} · {historyTime} · {debateResult.strategy_profile}
                   </p>
                 )}
+                {(() => {
+                  const notes = Array.isArray(debateResult.notes) ? debateResult.notes : [];
+                  const llmFailedNotes = notes.filter((n) =>
+                    /LLM call failed|Fell back to deterministic/i.test(n),
+                  );
+                  const isLlmActive = debateResult.analysis_mode === "llm";
+                  const isFallback =
+                    !isLlmActive && (debateResult.mode !== "deterministic" || llmFailedNotes.length > 0);
+                  if (isLlmActive) {
+                    return (
+                      <div
+                        data-testid="desk-provider-status"
+                        className="p-2.5 border border-emerald-500/40 bg-emerald-950/25 text-emerald-200 text-[11px] space-y-1"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
+                          <span>LLM AKTIF · {debateResult.provider_used || debateResult.mode}</span>
+                          <span className="px-1.5 py-0.5 text-[10px] border border-emerald-500/40 bg-emerald-950/60 text-emerald-300">
+                            PAPER ONLY
+                          </span>
+                        </div>
+                        {notes.length > 0 && (
+                          <div className="text-[10px] text-emerald-100/80 leading-relaxed">
+                            {notes.join(" · ")}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+                  if (isFallback) {
+                    return (
+                      <div
+                        role="alert"
+                        data-testid="desk-provider-status"
+                        className="p-2.5 border border-amber-500/60 bg-amber-950/35 text-amber-200 text-[11px] space-y-1"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 font-bold text-amber-300">
+                          <span>
+                            FALLBACK DETERMINISTIK · Panggilan LLM ({debateResult.mode}) gagal
+                          </span>
+                          <span className="px-1.5 py-0.5 text-[10px] border border-amber-500/50 bg-amber-950/60 text-amber-200">
+                            PAPER ONLY
+                          </span>
+                        </div>
+                        {notes.length > 0 && (
+                          <div className="text-[10px] text-amber-100/90 leading-relaxed break-words">
+                            {notes.join(" · ")}
+                          </div>
+                        )}
+                        <div className="text-[10px] text-amber-200/80">
+                          Periksa kunci BYOK Google AI Studio di Pengaturan (/settings) atau kuota provider.
+                        </div>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div
+                      data-testid="desk-provider-status"
+                      className="px-2.5 py-2 border border-[#18202c] bg-[#070a0f] text-[#9fb0c7] text-[10px] flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <span>
+                        ENGINE: DETERMINISTIC (GRATIS · $0)
+                        {debateResult.strategy_profile ? ` · ${debateResult.strategy_profile}` : ""}
+                      </span>
+                      <span className="px-1.5 py-0.5 border border-[#243042] text-[#cbd5e1]">
+                        PAPER ONLY
+                      </span>
+                    </div>
+                  );
+                })()}
                 {/* Stage 1: Analyst */}
                 <div className="terminal-panel">
                   <div className="terminal-panel-header px-3 py-1.5 flex items-center justify-between">

@@ -36,7 +36,7 @@ from custom.storage.repos.base import RepositoryBase, _token_hex, _utc_now
 
 logger = get_logger(__name__)
 
-AI_TARIFF_VERSION: Final[str] = "tariff_2026_12_v1"
+AI_TARIFF_VERSION: Final[str] = "tariff_2027_01_v1"
 AI_DEFAULT_CURRENCY: Final[str] = "USD"
 MIN_EVALUATED_TRADE_SAMPLE: Final[int] = 5
 MIN_RETENTION_DAYS: Final[int] = 7
@@ -45,6 +45,8 @@ MAX_RETENTION_DAYS: Final[int] = 365
 # Versioned official per-1M-token rates in USD: (input_usd_per_1m, output_usd_per_1m).
 # Unknown models return None and MUST NOT have costs guessed or estimated.
 AI_MODEL_TARIFFS: Final[dict[str, tuple[float, float]]] = {
+    "gemini-3.5-flash-lite": (0.30, 2.50),
+    "gemini-helium": (1.50, 7.50),
     "gemini-2.5-flash": (0.15, 0.60),
     "gemini-2.0-flash": (0.10, 0.40),
     "gpt-4o-mini": (0.15, 0.60),

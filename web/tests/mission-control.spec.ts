@@ -233,6 +233,7 @@ async function setupMissionControlFixtures(page: Page, initial: FixtureConfig = 
     const path = url.pathname;
     requests.push({ method: req.method(), path, search: url.search });
 
+    if (path.endsWith("/m12/status")) return route.fulfill({ json: { state: "unavailable" } });
     if (path.endsWith("/auth/me")) {
       return route.fulfill({ status: state.authStatus, json: state.authBody });
     }
@@ -2348,5 +2349,66 @@ test("M9 connection stability tracks consecutive failures, recovery count, and f
     () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
   );
   expect(overflow).toBe(false);
+  expect(errors).toEqual([]);
+});
+
+test("M12 requires explicit start and confirmation to stop, isolated by session", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  const { errors } = await setupMissionControlFixtures(page);
+  const writes: string[] = [];
+  const book = { equity: 10000, net: 0, win_rate: null, closed: 0, wins: 0, open: 0, drawdown: 0, exits: [] };
+  const started = Math.floor(Date.now() / 1000);
+  let state = "ready";
+  await page.route("**/api/v1/m12/**", async (route) => {
+    const req = route.request();
+    const op = new URL(req.url()).pathname.split("/").pop();
+    expect(req.headers()["x-asteria-account"]).toBe("101");
+    if (op === "start" || op === "stop") {
+      expect(req.method()).toBe("POST");
+      writes.push(op);
+      state = op === "start" ? "running" : "stopped";
+    } else {
+      expect(req.method()).toBe("GET");
+    }
+    return route.fulfill({
+      json:
+        state === "ready"
+          ? { state }
+          : {
+              state,
+              started,
+              end: started + 86400,
+              probe: { price: 100000, at: started + 20 },
+              last: null,
+              next: state === "running" ? started + 2100 : null,
+              calls: 0,
+              tokens: 0,
+              missed: [],
+              pending: false,
+              error: null,
+              summary: { control: book, gemini: book, journal: [] },
+            },
+    });
+  });
+  await page.goto("/mission-control#live-paper");
+  const panel = page.getByRole("region", { name: /Live Paper/i });
+  const start = panel.getByRole("button", { name: "Mulai simulasi 24 jam" });
+  await expect(start).toBeEnabled();
+  expect(writes).toEqual([]);
+  await start.click();
+  await expect(panel.getByText(/Harga awal/)).toBeVisible();
+  await expect(panel.getByText(/Win rate.*—/)).toHaveCount(2);
+  await expect(panel.getByText("Tanpa AI")).toBeVisible();
+  await expect(panel.getByText("Filter Gemini")).toBeVisible();
+  expect(await panel.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
+  await page.reload();
+  await panel.getByRole("button", { name: "Hentikan uji" }).click();
+  await panel.getByRole("button", { name: "Batal" }).click();
+  expect(writes).toEqual(["start"]);
+  await panel.getByRole("button", { name: "Hentikan uji" }).click();
+  await panel.getByRole("button", { name: "Ya, hentikan" }).click();
+  await expect(panel.getByText("Dihentikan", { exact: true })).toBeVisible();
+  await expect(start).toHaveCount(0);
+  expect(writes).toEqual(["start", "stop"]);
   expect(errors).toEqual([]);
 });

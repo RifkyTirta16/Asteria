@@ -8,6 +8,7 @@ import { ActivityPanel } from "./activity-panel";
 import { AiBudgetPanel } from "./ai-budget-panel";
 import { BotControlPanel } from "./bot-control-panel";
 import { DecisionJournalPanel } from "./decision-journal-panel";
+import { ForwardPaperPanel } from "./forward-paper-panel";
 import { MobileMonitoringCard } from "./mobile-monitoring-card";
 import { PerformancePanel } from "./performance-panel";
 import { SnapshotFreshnessPanel } from "./snapshot-freshness-panel";
@@ -143,6 +144,10 @@ export function MissionControlView() {
           marketsError={mc.marketsError}
           onRetry={mc.refreshNow}
         />
+
+        {mc.sessionState === "authenticated" && mc.portfolio?.user_id != null && (
+          <ForwardPaperPanel key={mc.portfolio.user_id} userId={mc.portfolio.user_id} online={mc.isOnline} />
+        )}
 
         {/* Row 2: Institutional 12-Col Workspace (1 col on mobile/tablet, 7+5 on xl desktop) */}
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-3 items-start">

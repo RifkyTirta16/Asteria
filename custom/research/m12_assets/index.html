@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Asteria · Simulasi BTC 24 jam</title>
+<style>
+:root{color-scheme:dark;font:16px/1.55 system-ui;color:#f3f7fc;background:#09121d;--line:#2b4055;--quiet:#b3c6de;--mint:#7ae6c2}
+*{box-sizing:border-box}body{max-width:830px;margin:5vh auto;padding:0 22px 36px}header,.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{border-bottom:1px solid var(--line);padding-bottom:18px;font-size:.8rem;letter-spacing:.15em}small,dt{color:var(--quiet)}b,small.flag{color:var(--mint)}
+h1{font-size:clamp(27px,5vw,40px);line-height:1.12;letter-spacing:-.035em;margin:28px 0 12px}h2{font-size:19px;margin:0 0 8px}
+p{color:var(--quiet);margin:8px 0 16px}.panel{padding:clamp(14px,3vw,24px);border-radius:15px;background:#111e2c;border:1px solid var(--line);margin:18px 0}
+#login{max-width:520px}input,button{font:inherit;border:1px solid #435c73;padding:12px 16px;border-radius:9px;max-width:100%}
+label{display:block;color:var(--quiet);margin-bottom:12px}input{display:block;width:100%;background:#09121d}button{border-color:transparent;color:#061720;background:var(--mint);font-weight:700;cursor:pointer}
+button:hover{filter:brightness(1.12)}button:disabled{opacity:.6;cursor:wait}#stop{background:#291e29;color:#ffb4ae;border-color:#724253}
+#notice{color:#ffc583}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px}.grid .panel{margin:0}
+dl{display:grid;grid-template-columns:auto auto;gap:7px;font-size:.92rem}dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+strong{font-size:1.45rem;font-variant-numeric:tabular-nums}progress{accent-color:var(--mint);width:100%}
+article{padding:14px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}article p{margin:4px 0}
+[hidden]{display:none!important}@media(max-width:580px){.grid{grid-template-columns:1fr}.row{flex-wrap:wrap}body{padding:0 14px 25px}}
+</style>
+<script src="/study.js" defer></script>
+</head>
+<body>
+<header><b>✦ ASTERIA</b><small class="flag">M12 · PAPER ONLY</small></header>
+<h1>Simulasi BTC selama 24 jam</h1>
+<p>Harga pasar langsung · Sinyal 1 jam · Konfirmasi 4 jam · Tanpa order bursa</p>
+<section class="panel" id="login">
+<h2>Masuk ke Asteria</h2>
+<p>Gunakan akun yang menyimpan kunci Gemini. Kunci tetap di server.</p>
+<form id="auth" method="post" action="/api/v1/auth/login">
+<label>Email<input type="email" autocomplete="username" id="email" required></label>
+<label>Kata sandi<input type="password" autocomplete="current-password" id="password" required></label>
+<button id="enter">Masuk ke Asteria</button>
+</form>
+</section>
+<p role="status" id="notice"></p>
+<section id="begin" class="panel" hidden>
+<h2>Tanpa AI dan Gemini 3.5 Flash-Lite</h2>
+<p>Masing-masing mulai dengan USD 10.000 virtual. Gemini hanya menyaring kandidat yang lolos aturan risiko. Maksimal 24 panggilan dapat memakai kuota atau menimbulkan biaya Google sesuai paketmu.</p>
+<p>Antrean berjalan di server setelah tab ditutup. Uji ini satu kali. Kamu bisa menghentikannya kapan saja. Saldo akun utama dan bot produksi tetap terpisah.</p>
+<button id="start">Mulai simulasi 24 jam</button>
+</section>
+<main id="dashboard" hidden>
+<section class="panel">
+<div class="row"><h2 id="state"></h2><small class="flag" id="counter"></small></div>
+<progress id="progress" max="24" value="0"></progress>
+<p id="times"></p><p id="heartbeat"></p><small id="calls"></small>
+</section>
+<div class="grid"><section id="control" class="panel"></section><section id="gemini" class="panel"></section></div>
+<p><small>Win rate hanya menghitung transaksi tertutup. Ekuitas termasuk posisi terbuka, biaya simulasi dan funding. Biaya API Google terpisah.</small></p>
+<section class="panel"><h2>Jurnal keputusan</h2><div id="journal"></div></section>
+<div class="row"><button id="refresh">Perbarui hasil</button><button id="stop">Hentikan uji</button></div>
+</main>
+<footer><p><small>Waktu Indonesia Barat · Harga publik Hyperliquid · Batas rugi dan target laba diperiksa dari candle satu menit saat posisi aktif. Pemeriksaan berkala dapat terlambat.</small></p></footer>
+</body></html>
