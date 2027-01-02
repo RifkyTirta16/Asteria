@@ -8,6 +8,8 @@ Terminal riset **crypto perpetuals** untuk memantau pasar Hyperliquid, membaca a
 
 [Roadmap](ROADMAP.md) · [Arsitektur](docs/ARCHITECTURE.md) · [Tugas Gemini dan Codex](docs/DEVELOPMENT_TASKS.md) · [Panduan tes](docs/TESTING.md)
 
+[Simulasi M12 selama 24 jam](docs/M12_LIVE_PAPER.md) membandingkan dua portofolio BTC virtual di [Mission Control](https://asteria-psi-nine.vercel.app/mission-control#live-paper), dengan dan tanpa filter Gemini. [Panduan penjadwalan](DEPLOY.md#m12-di-mission-control) menjelaskan persiapan server.
+
 ## Mulai lokal
 
 Dari root repo, gunakan Python 3.14 dan Node.js 24. Contoh perintah memakai shell Linux atau macOS.
@@ -55,6 +57,8 @@ Untuk menguji ketahanan secara lokal, ikuti [panduan M9](docs/OPERATIONS_M9.md) 
 [Uji OpenCode lokal](docs/OPENCODE_TRIAL.md) menjalankan `python -m custom.research.opencode_trial` pada data historis BTC. Model di Ollama hanya boleh menahan atau menyetujui usulan yang telah lolos pemeriksaan risiko. Simulasi selesai setelah satu kali pemutaran data.
 
 [M11](docs/M11_LOCAL_AI_LAB.md) menyediakan CLI offline `custom.research.m11_lab` untuk membandingkan veto terstruktur `qwen2.5-coder:3b`, `qwen3.5:4b`, dan `nemotron-3-nano:4b` terhadap kontrol tanpa AI pada 4 periode BTC 1 jam ([hasil](../custom/reports/m11_local_ai.md)).
+
+[M11 dengan Gemini](docs/M11_GEMINI_PREVIEW.md) menguji 24 sinyal BTC di Preview terpisah. Pengujian memerlukan sesi pemilik BYOK. Siapkan paket dengan `python -m custom.scripts.package_m11_preview`.
 
 ### Konfigurasi dan data
 

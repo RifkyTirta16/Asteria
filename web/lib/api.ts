@@ -12,3 +12,5 @@ export * from "./api/health";
 export * from "./api/automation";
 export * from "./api/arena";
 export * from "./api/monitoring";
+
+export * from "./api/forward-paper";

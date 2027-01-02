@@ -28,6 +28,7 @@ from custom.api.services.access import enforce_csrf
 from custom.engine.copilot import LIVE_EXECUTION_HARD_DISABLED
 from custom.engine.paper_trader import PAPER_TRADING_ONLY
 from custom.storage.repositories import UserRepository
+from custom.storage.repos.m12 import follow_session_rotation
 
 router = APIRouter()
 
@@ -157,11 +158,12 @@ async def auth_refresh(request: Request, response: Response, session: DBSession)
     access_token = create_access_token(user.id, user.email)
     new_refresh = encode_refresh_token(user.id)
     csrf_token = generate_csrf_token()
-    await repo.create_refresh_session(
+    successor = await repo.create_refresh_session(
         user.id,
         hash_token(new_refresh),
         datetime.now(timezone.utc) + timedelta(seconds=7 * 24 * 60 * 60),
     )
+    await follow_session_rotation(session, user.id, active_session.id, successor.id)
     await session.commit()
     _set_auth_cookies(response, access_token, new_refresh, csrf_token)
     return {"status": "ok"}

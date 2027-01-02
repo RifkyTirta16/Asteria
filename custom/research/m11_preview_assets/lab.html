@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>Asteria · Uji Gemini M11</title>
+<style>
+:root{color-scheme:dark;font:16px/1.6 system-ui;background:#0b1119;color:#ecf1f8}body{max-width:670px;margin:5vh auto;padding:1.2em}section{padding:22px;background:#101d2b;border:1px solid #2e425b;border-radius:14px;margin-top:20px}p{color:#b5c6de}h1{font-size:clamp(26px,5vw,38px);margin:.4em 0;line-height:1.15}h2{font-size:19px;margin-top:0}small{color:#6be3ca;letter-spacing:1px}label{display:block;margin-bottom:12px}input,button{padding:12px;width:100%;box-sizing:border-box;border-radius:8px;border:1px solid #4c6682;font:inherit}input{background:#08111b}button{color:#061720;background:#61e1bf;font-weight:bold;cursor:pointer}button:disabled{opacity:.65}progress{width:100%;accent-color:#61e1bf}#notice{color:#f0c386}#result{white-space:pre-wrap;font-variant-numeric:tabular-nums}a{color:#86d3ff}[hidden]{display:none}
+</style><script src="/lab.js" defer></script></head>
+<body><small>ASTERIA &nbsp; / &nbsp; M11 &nbsp; / &nbsp; SIMULASI HISTORIS</small>
+<h1>Uji Gemini 3.5 Flash-Lite</h1>
+<p>BTC · Candle 1 jam · Empat periode terpisah · Modal simulasi USD 10.000 per periode.</p>
+<section id="login"><h2>Masuk dengan akun Asteria</h2>
+<p>Gunakan akun yang sudah menyimpan BYOK Gemini. Kunci tetap di server Vercel.</p>
+<form id="auth" method="post" action="/api/v1/auth/login">
+<label>Email<input type="email" id="email" autocomplete="username" required></label>
+<label>Kata sandi<input type="password" id="password" autocomplete="current-password" required></label>
+<button id="enter">Masuk ke Asteria</button></form></section>
+<section id="bench" hidden><h2>Perbandingan dengan strategi tanpa AI</h2>
+<p>Maksimal 24 panggilan memakai kuota akun Google. Hanya indikator pasar yang dikirim. Pengujian tidak membuka posisi atau mengubah bot.</p>
+<progress id="bar" value="0" max="24"></progress><p id="counter"></p>
+<button id="go" disabled>Uji 24 sinyal</button><div id="result"></div></section>
+<p role="status" aria-live="polite" id="notice"></p>
+<p>Biarkan tab ini terbuka sekitar 6 menit selama pengujian. Jika terputus, masuk lagi dan lanjutkan dari sinyal terakhir.</p>
+</body></html>

@@ -55,6 +55,10 @@ Jalankan [diagnosis transaksi](docs/M10_5_TRADE_DIAGNOSTICS.md) dengan `python -
 
 Untuk perbandingan terstruktur multi-model lokal tanpa sesi agen per sinyal, lihat [Lab AI lokal M11](docs/M11_LOCAL_AI_LAB.md) (`python -m custom.research.m11_lab report` berjalan offline tanpa memanggil Ollama).
 
+## Preview riset Gemini
+
+Gunakan [petunjuk paket terpisah M11](docs/M11_GEMINI_PREVIEW.md) dengan `python -m custom.scripts.package_m11_preview`. Paket hanya berjalan di Preview dan tidak berisi daemon maupun konfigurasi lokal.
+
 ## Layanan terpisah
 
 
@@ -155,3 +159,24 @@ Pasang reverse proxy HTTPS (Caddy / Nginx + Let's Encrypt) di depan port `3000` 
 2. `GET https://<backend>/readyz` → `{"status":"ready",...}` (memastikan PostgreSQL aktif dan migrasi sampai `fb08` sukses)
 3. Buka `https://<frontend>/register`, buat akun baru, login di `/login`, pastikan header menampilkan email + `LOGOUT` + `PAPER ONLY`.
 4. Cek `/dashboard`, `/screener` (170+ kontrak live), `/terminal` (OHLCV + Top-5 L2 Ladder + `2×2 QUAD`), `/analytics`, `/news`, `/alerts`, `/desk`, `/research`, dan `/portfolio`.
+
+## M12 di Mission Control
+
+Deploy layanan aplikasi lengkap dari root. FastAPI tetap memakai `custom.api.main:app`. Sertakan `requirements.txt` dan `Dockerfile.telegram`. Di dalam kontainer, `ASTERIA_M12_DAEMON=1` menjalankan `custom.workers.m12_dispatch` berdampingan dengan Telegram. Jadwal disimpan di database oleh API dan dibaca ulang oleh daemon setelah restart. Preview layanan gabungan tidak menjalankan daemon. Server memerlukan konfigurasi database, enkripsi dan autentikasi yang sudah ada, HTTPS dan variabel sistem `VERCEL_ENV` serta `VERCEL_DEPLOYMENT_ID`. Tidak diperlukan kunci Google global, migrasi baru, cron atau daemon tambahan.
+
+Periksa build produksi sebelum promosi. Periksa konfigurasi daemon saat inspeksi. Pastikan `/healthz`, `/readyz` dan `/mission-control` merespons 200, serta `/api/v1/m12/status` merespons 401 tanpa sesi. Sesudah promosi periksa ulang domain dan daemon Telegram. Aktivasi hanya melalui tombol di [Mission Control](docs/M12_LIVE_PAPER.md) dengan persetujuan pemilik sesi. Periksa satu instance daemon siap, log `M12 paper scheduler ready` dan harga awal di halaman setelah aktivasi. Jangan mengaktifkan penjadwal produksi di mesin pengembangan.
+
+## Preview M12
+
+Untuk pengujian terisolasi, paket opsional berikut tetap tersedia. Jangan gunakan paket ini untuk merilis aplikasi lengkap.
+
+
+[Simulasi M12](docs/M12_LIVE_PAPER.md) memakai satu FastAPI terpisah dan satu subscriber privat [Vercel Queues untuk Python](https://vercel.com/docs/queues/python-sdk). Siapkan paket di folder baru dari root checkout.
+
+```sh
+.venv/bin/python -m custom.scripts.package_m12_preview --out runtime/m12-preview
+```
+
+Entrypoint HTTP adalah `custom.api.m12_preview:app`. Paket menetapkan `custom.workers.m12_queue` sebagai subscriber dan menyertakan `vercel-queue==0.11.6`. Deploy hanya isi folder paket ke target **Preview terproteksi**. Jangan promosikan ke production atau mengubah domain utama. Paket tidak memuat daemon Telegram, kumpulan data lokal atau berkas konfigurasi rahasia.
+
+Gunakan konfigurasi Preview yang sudah disiapkan pemilik untuk akun BYOK. Server memerlukan `DATABASE_URL`, `ASTERIA_MASTER_KEY`, `API_JWT_SECRET`, cookie HTTPS dan variabel sistem Vercel termasuk `VERCEL_DEPLOYMENT_ID`. Jangan menyalin atau mencetak nilai rahasia. Tidak ada migrasi atau registrasi pengguna di Preview. Pastikan `/healthz` menampilkan batas 24 jam dan 24 panggilan, `/api/m12/status` mengembalikan 401 tanpa sesi, dan subscriber muncul pada hasil inspeksi deployment. Sesudah aktivasi, periksa harga awal di halaman pemilik.

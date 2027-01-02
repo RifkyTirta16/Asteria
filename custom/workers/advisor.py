@@ -16,7 +16,7 @@ from custom.storage.models import AutomationDecision, AutomationDecisionEvaluati
 from custom.storage.repositories import BYOKRepository
 from custom.workers.autonomous_core import AIAdviceOutcome, _default_proposal_evaluator
 
-MODELS = {"gemini": "gemini-2.5-flash", "openai": "gpt-4o-mini", "deepseek": "deepseek-chat"}
+MODELS = {"gemini": "gemini-3.5-flash-lite", "openai": "gpt-4o-mini", "deepseek": "deepseek-chat"}
 OUTPUT_LIMIT = 64
 
 
@@ -29,8 +29,7 @@ async def request_vote(provider, secret, prompt, *, transport=None):
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {
                 "maxOutputTokens": OUTPUT_LIMIT,
-                "temperature": 0,
-                "thinkingConfig": {"thinkingBudget": 0},
+                "thinkingConfig": {"thinkingLevel": "MINIMAL"},
             },
         }
     else:
@@ -53,7 +52,14 @@ async def request_vote(provider, secret, prompt, *, transport=None):
         response.raise_for_status()
         data = response.json()
     if provider == "gemini":
-        vote = data["candidates"][0]["content"]["parts"][0]["text"]
+        parts = data["candidates"][0]["content"]["parts"]
+        vote = "".join(
+            str(p.get("text", ""))
+            for p in parts
+            if isinstance(p, dict) and not p.get("thought")
+        )
+        if not vote.strip():
+            raise ValueError("Empty Gemini vote")
         usage = data["usageMetadata"]
         inputs = usage["promptTokenCount"]
         outputs = usage["totalTokenCount"] - inputs
